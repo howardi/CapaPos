@@ -9,6 +9,8 @@ import { useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
+import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
+import { ResponsiveTable } from '../components/ResponsiveTable';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { PrintSettings, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
@@ -484,7 +486,21 @@ function BackupCard() {
         </div>
       </div>
 
-      <Modal open={pendingRestore !== null} onClose={() => setPendingRestore(null)} title="Restore backup?">
+      <Modal
+        open={pendingRestore !== null}
+        onClose={() => setPendingRestore(null)}
+        title="Restore backup?"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button className="btn-ghost" onClick={() => setPendingRestore(null)} disabled={restoring}>
+              Cancel
+            </button>
+            <button className="btn-danger" onClick={() => void confirmRestore()} disabled={restoring}>
+              {restoring ? 'Restoring…' : 'Replace local data'}
+            </button>
+          </div>
+        }
+      >
         <p className="text-sm text-slate-300">
           Restoring <span className="font-mono text-slate-100">{pendingRestore?.name}</span> will{' '}
           <strong className="text-amber-300">replace all local data</strong> on this device — products, sales, credit,
@@ -493,14 +509,6 @@ function BackupCard() {
         <p className="mt-2 text-xs text-slate-500">
           Pending (unsynced) events in the backup will sync to the server on the next sync. This cannot be undone.
         </p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button className="btn-ghost" onClick={() => setPendingRestore(null)} disabled={restoring}>
-            Cancel
-          </button>
-          <button className="btn-danger" onClick={() => void confirmRestore()} disabled={restoring}>
-            {restoring ? 'Restoring…' : 'Replace local data'}
-          </button>
-        </div>
       </Modal>
     </>
   );
@@ -700,9 +708,9 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-navy-600 bg-navy-850 shadow-2xl">
+      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Test Receipt</h2>
           <div className="flex items-center gap-2">
@@ -722,7 +730,9 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
         <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
           <div id="receipt-print-area" className="mx-auto space-y-4">
             {Array.from({ length: copies }).map((_, index) => (
-              <ReceiptView key={index} sale={TEST_SALE} format={format} settingsOverride={settingsOverride} />
+              <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
+                <ReceiptView sale={TEST_SALE} format={format} settingsOverride={settingsOverride} />
+              </ScaledPreview>
             ))}
           </div>
         </div>
@@ -800,48 +810,83 @@ function UsersManagement() {
           </button>
         </div>
 
-        <table className="w-full">
-          <thead>
-            <tr>
-              <th className="th">Name</th>
-              <th className="th">Username</th>
-              <th className="th">Role</th>
-              <th className="th">Status</th>
-              <th className="th" />
-            </tr>
-          </thead>
-          <tbody>
-            {merged.map((u) => (
-              <tr key={u.id} className="hover:bg-navy-800/50">
-                <td className="td">
-                  <span className="text-slate-200">{u.display_name}</span>
+        <ResponsiveTable
+          data={merged}
+          columns={[
+            {
+              key: 'name',
+              header: 'Name',
+              render: (u) => (
+                <span className="text-slate-200">
+                  {u.display_name}
                   {u.id === user!.id && <span className="badge ml-2 bg-navy-700 text-slate-400">you</span>}
-                </td>
-                <td className="td font-mono text-xs">{u.username}</td>
-                <td className="td">
-                  <span className="badge bg-navy-700 text-slate-300">{u.role.replace('_', ' ')}</span>
-                </td>
-                <td className="td">
-                  <span className={`badge ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
-                    {u.active ? 'active' : 'disabled'}
-                  </span>
-                </td>
-                <td className="td text-right">
-                  <button
-                    className="btn-ghost !py-0.5 text-xs"
-                    onClick={() => {
-                      setEditUser(u);
-                      setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
-                    }}
-                  >
-                    <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {merged.length === 0 && <p className="py-6 text-center text-xs text-slate-500">No staff accounts cached on this terminal yet.</p>}
+                </span>
+              ),
+            },
+            { key: 'username', header: 'Username', nowrap: true, render: (u) => <span className="font-mono text-xs">{u.username}</span> },
+            {
+              key: 'role',
+              header: 'Role',
+              render: (u) => <span className="badge bg-navy-700 text-slate-300">{u.role.replace('_', ' ')}</span>,
+            },
+            {
+              key: 'status',
+              header: 'Status',
+              nowrap: true,
+              render: (u) => (
+                <span className={`badge ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
+                  {u.active ? 'active' : 'disabled'}
+                </span>
+              ),
+            },
+            {
+              key: 'actions',
+              header: '',
+              align: 'right' as const,
+              nowrap: true,
+              render: (u) => (
+                <button
+                  className="btn-ghost !py-0.5 text-xs"
+                  onClick={() => {
+                    setEditUser(u);
+                    setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
+                  }}
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
+                </button>
+              ),
+            },
+          ]}
+          rowKey={(u) => u.id}
+          minWidth="640px"
+          emptyState={<p className="py-6 text-center text-xs text-slate-500">No staff accounts cached on this terminal yet.</p>}
+          mobileCard={(u) => (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-sm font-medium text-slate-200">{u.display_name}</span>
+                  {u.id === user!.id && <span className="badge ml-2 bg-navy-700 text-slate-400">you</span>}
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500">{u.username}</div>
+                </div>
+                <span className={`badge shrink-0 ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
+                  {u.active ? 'active' : 'disabled'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="badge bg-navy-700 text-slate-300">{u.role.replace('_', ' ')}</span>
+                <button
+                  className="btn-secondary !px-3 !py-1.5 text-xs"
+                  onClick={() => {
+                    setEditUser(u);
+                    setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
+                  }}
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
+                </button>
+              </div>
+            </div>
+          )}
+        />
       </div>
 
       {showAdd && (

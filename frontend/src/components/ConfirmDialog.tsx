@@ -20,22 +20,28 @@ export function ConfirmDialog({
   danger,
 }: ConfirmDialogProps) {
   return (
-    <Modal open={open} onClose={onClose} title={title}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className={danger ? 'btn-danger' : 'btn-primary'}
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      }
+    >
       <p className="text-sm text-slate-300">{message}</p>
-      <div className="mt-5 flex justify-end gap-2">
-        <button className="btn-secondary" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          className={danger ? 'btn-danger' : 'btn-primary'}
-          onClick={() => {
-            onConfirm();
-            onClose();
-          }}
-        >
-          {confirmLabel}
-        </button>
-      </div>
     </Modal>
   );
 }

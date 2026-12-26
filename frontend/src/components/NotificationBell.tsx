@@ -121,7 +121,7 @@ export function NotificationBell() {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-2 max-h-[70vh] w-96 overflow-y-auto rounded-xl border border-navy-600 bg-navy-850 p-2 shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-2 max-h-[70vh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-navy-600 bg-navy-850 p-2 shadow-xl sm:w-96">
           <div className="flex items-center justify-between px-3 pb-2 pt-1">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Alerts</h3>
             <span className="text-[10px] text-slate-500">{total} active</span>

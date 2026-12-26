@@ -3,6 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import { FileDown, Lock, Search } from 'lucide-react';
 import { db } from '../db/dexie';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import type { AuditLogEntry } from '../lib/types';
 import { formatDateTime } from '../lib/utils';
 
 const ACTION_STYLES: Record<string, string> = {
@@ -63,6 +65,47 @@ export function AuditPage() {
     XLSX.writeFile(wb, `uchpos-audit-${new Date().toISOString().slice(0, 10)}.xlsx`);
   }
 
+  const columns: Column<AuditLogEntry>[] = [
+    { key: 'date', header: 'Date / Time', nowrap: true, render: (entry) => <span className="text-xs">{formatDateTime(entry.created_at)}</span> },
+    { key: 'actor', header: 'Actor', nowrap: true, render: (entry) => <span className="text-xs font-medium text-slate-200">{entry.actor_name}</span> },
+    {
+      key: 'action',
+      header: 'Action',
+      nowrap: true,
+      render: (entry) => (
+        <span className={`badge ${ACTION_STYLES[entry.action] ?? 'bg-navy-700 text-slate-300'}`}>{entry.action}</span>
+      ),
+    },
+    { key: 'entity', header: 'Entity', render: (entry) => <span className="text-xs text-slate-400">{entry.entity_type}</span> },
+    {
+      key: 'entity_id',
+      header: 'Entity ID',
+      render: (entry) => (
+        <span className="block max-w-48 truncate font-mono text-[11px] text-slate-500" title={entry.entity_id}>
+          {entry.entity_id || '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'reason',
+      header: 'Reason',
+      render: (entry) => (
+        <span className="block max-w-56 truncate text-xs text-slate-400" title={entry.reason}>
+          {entry.reason || '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'details',
+      header: 'Details',
+      render: (entry) => (
+        <span className="block max-w-64 truncate font-mono text-[11px] text-slate-500" title={details(entry)}>
+          {details(entry)}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-5">
       <div className="card flex items-center gap-3 border-navy-600 p-4">
@@ -117,47 +160,47 @@ export function AuditPage() {
       </div>
 
       <div className="card">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px]">
-            <thead>
-              <tr>
-                <th className="th">Date / Time</th>
-                <th className="th">Actor</th>
-                <th className="th">Action</th>
-                <th className="th">Entity</th>
-                <th className="th">Entity ID</th>
-                <th className="th">Reason</th>
-                <th className="th">Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((entry) => (
-                <tr key={entry.id} className="hover:bg-navy-800/40">
-                  <td className="td whitespace-nowrap text-xs">{formatDateTime(entry.created_at)}</td>
-                  <td className="td text-xs font-medium text-slate-200">{entry.actor_name}</td>
-                  <td className="td">
-                    <span className={`badge ${ACTION_STYLES[entry.action] ?? 'bg-navy-700 text-slate-300'}`}>
-                      {entry.action}
-                    </span>
-                  </td>
-                  <td className="td text-xs text-slate-400">{entry.entity_type}</td>
-                  <td className="td max-w-48 truncate font-mono text-[11px] text-slate-500" title={entry.entity_id}>
-                    {entry.entity_id || '—'}
-                  </td>
-                  <td className="td max-w-56 truncate text-xs text-slate-400" title={entry.reason}>
-                    {entry.reason || '—'}
-                  </td>
-                  <td className="td max-w-64 truncate font-mono text-[11px] text-slate-500" title={details(entry)}>
-                    {details(entry)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {filtered.length === 0 && (
-            <p className="px-3 py-10 text-center text-xs text-slate-500">No audit entries match the current filters.</p>
+        <ResponsiveTable
+          data={filtered}
+          columns={columns}
+          rowKey={(entry) => entry.id}
+          minWidth="860px"
+          emptyState={<p className="px-3 py-10 text-center text-xs text-slate-500">No audit entries match the current filters.</p>}
+          mobileCard={(entry) => (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <span className={`badge ${ACTION_STYLES[entry.action] ?? 'bg-navy-700 text-slate-300'}`}>{entry.action}</span>
+                <span className="text-[10px] text-slate-500">{formatDateTime(entry.created_at)}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <div className="text-[10px] text-slate-500">Actor</div>
+                  <div className="text-xs font-medium text-slate-200">{entry.actor_name}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">Entity</div>
+                  <div className="text-xs text-slate-400">{entry.entity_type}</div>
+                </div>
+                <div className="col-span-2">
+                  <div className="text-[10px] text-slate-500">Entity ID</div>
+                  <div className="break-all font-mono text-[11px] text-slate-500">{entry.entity_id || '—'}</div>
+                </div>
+                {entry.reason && (
+                  <div className="col-span-2">
+                    <div className="text-[10px] text-slate-500">Reason</div>
+                    <div className="text-xs text-slate-400">{entry.reason}</div>
+                  </div>
+                )}
+                {details(entry) && (
+                  <div className="col-span-2">
+                    <div className="text-[10px] text-slate-500">Details</div>
+                    <div className="break-all font-mono text-[10px] text-slate-500">{details(entry)}</div>
+                  </div>
+                )}
+              </div>
+            </div>
           )}
-        </div>
+        />
       </div>
     </div>
   );

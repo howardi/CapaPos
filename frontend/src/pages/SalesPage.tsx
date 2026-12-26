@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import type { ReturnedItem, Sale, SaleItem } from '../lib/types';
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
@@ -34,6 +35,77 @@ export function SalesPage() {
     });
   }, [sales, search, statusFilter]);
 
+  const columns: Column<Sale>[] = [
+    {
+      key: 'receipt',
+      header: 'Receipt',
+      nowrap: true,
+      render: (sale) => <span className="font-mono text-xs">{sale.receipt_no}</span>,
+    },
+    {
+      key: 'date',
+      header: 'Date',
+      nowrap: true,
+      render: (sale) => <span className="text-xs">{formatDateTime(sale.created_at)}</span>,
+    },
+    { key: 'customer', header: 'Customer', render: (sale) => sale.customer_name ?? 'Walk-in' },
+    {
+      key: 'items',
+      header: 'Items',
+      render: (sale) => (
+        <div className="space-y-0.5">
+          {sale.items.map((item, index) => (
+            <div key={index} className="truncate text-xs text-slate-400">
+              {item.qty}× {item.name}
+            </div>
+          ))}
+        </div>
+      ),
+    },
+    {
+      key: 'total',
+      header: 'Total',
+      align: 'right',
+      nowrap: true,
+      render: (sale) => <span className="font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (sale) => (
+        <span
+          className={`badge ${
+            sale.status === 'returned' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
+          }`}
+        >
+          {sale.status === 'returned' ? 'Returned' : 'Completed'}
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      header: '',
+      align: 'right',
+      nowrap: true,
+      render: (sale) => (
+        <div className="flex justify-end gap-1">
+          <button className="btn-ghost !p-1" title="View receipt" onClick={() => setViewing(sale)}>
+            <Eye className="h-4 w-4" />
+          </button>
+          {canReturn && sale.status === 'completed' && (
+            <button
+              className="btn-ghost !p-1 text-amber-400 hover:text-amber-300"
+              title="Return / refund"
+              onClick={() => setReturning(sale)}
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
   if (sales.length === 0) {
     return (
       <EmptyState
@@ -46,85 +118,69 @@ export function SalesPage() {
 
   return (
     <div className="card">
-      <div className="flex items-center gap-2 border-b border-navy-700 p-3">
-        <div className="relative">
+      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:items-center">
+        <div className="relative sm:w-72">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
           <input
-            className="input w-72 pl-9"
+            className="input w-full pl-9"
             placeholder="Receipt, IMEI or customer…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <select className="input w-40" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}>
+        <select className="input w-full sm:w-40" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}>
           <option value="all">All statuses</option>
           <option value="completed">Completed</option>
           <option value="returned">Returned</option>
         </select>
-        <div className="flex-1" />
+        <div className="hidden flex-1 sm:block" />
         <span className="text-xs text-slate-500">{filtered.length} sale{filtered.length === 1 ? '' : 's'}</span>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[820px]">
-          <thead>
-            <tr>
-              <th className="th">Receipt</th>
-              <th className="th">Date</th>
-              <th className="th">Customer</th>
-              <th className="th">Items</th>
-              <th className="th text-right">Total</th>
-              <th className="th">Status</th>
-              <th className="th" />
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((sale) => (
-              <tr key={sale.id} className="hover:bg-navy-800/50">
-                <td className="td font-mono text-xs">{sale.receipt_no}</td>
-                <td className="td text-xs">{formatDateTime(sale.created_at)}</td>
-                <td className="td">{sale.customer_name ?? 'Walk-in'}</td>
-                <td className="td">
-                  {sale.items.map((item, index) => (
-                    <div key={index} className="truncate text-xs text-slate-400">
-                      {item.qty}× {item.name}
-                    </div>
-                  ))}
-                </td>
-                <td className="td text-right font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</td>
-                <td className="td">
-                  <span
-                    className={`badge ${
-                      sale.status === 'returned' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
-                    }`}
-                  >
-                    {sale.status === 'returned' ? 'Returned' : 'Completed'}
-                  </span>
-                </td>
-                <td className="td">
-                  <div className="flex justify-end gap-1">
-                    <button className="btn-ghost !p-1" title="View receipt" onClick={() => setViewing(sale)}>
-                      <Eye className="h-4 w-4" />
-                    </button>
-                    {canReturn && sale.status === 'completed' && (
-                      <button
-                        className="btn-ghost !p-1 text-amber-400 hover:text-amber-300"
-                        title="Return / refund"
-                        onClick={() => setReturning(sale)}
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {filtered.length === 0 && (
-          <p className="px-3 py-8 text-center text-xs text-slate-500">No sales match the current filters.</p>
+      <ResponsiveTable
+        data={filtered}
+        columns={columns}
+        rowKey={(sale) => sale.id}
+        minWidth="820px"
+        emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">No sales match the current filters.</p>}
+        mobileCard={(sale) => (
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono text-sm font-semibold text-slate-100">{sale.receipt_no}</div>
+                <div className="mt-0.5 text-[11px] text-slate-500">{formatDateTime(sale.created_at)}</div>
+              </div>
+              <span
+                className={`badge shrink-0 ${
+                  sale.status === 'returned' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                {sale.status === 'returned' ? 'Returned' : 'Completed'}
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+              <span className="text-slate-500">Customer</span>
+              <span className="truncate text-right text-slate-300">{sale.customer_name ?? 'Walk-in'}</span>
+              <span className="text-slate-500">Items</span>
+              <span className="truncate text-right text-slate-300">
+                {sale.items.map((item) => `${item.qty}× ${item.name}`).join(', ')}
+              </span>
+              <span className="text-slate-500">Total</span>
+              <span className="text-right font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>
+            </div>
+            <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-navy-700 pt-2">
+              <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setViewing(sale)}>
+                <Eye className="h-3.5 w-3.5" /> Receipt
+              </button>
+              {canReturn && sale.status === 'completed' && (
+                <button className="btn-secondary !px-3 !py-1.5 text-xs !text-amber-400" onClick={() => setReturning(sale)}>
+                  <RotateCcw className="h-3.5 w-3.5" /> Return
+                </button>
+              )}
+            </div>
+          </div>
         )}
-      </div>
+      />
 
       {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
       {returning && (
@@ -181,10 +237,11 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
           </a>
         </div>
       )}
-      <table className="w-full">
-        <thead>
-          <tr>
-            <th className="th">Item</th>
+      <div className="overflow-x-auto">
+        <table className="w-full" style={{ minWidth: '440px' }}>
+          <thead>
+            <tr>
+              <th className="th">Item</th>
             <th className="th">Qty</th>
             <th className="th text-right">Price</th>
             <th className="th text-right">Line total</th>
@@ -206,6 +263,7 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
           ))}
         </tbody>
       </table>
+      </div>
       <div className="mt-3 space-y-1 border-t border-navy-700 pt-3 text-sm">
         <div className="flex justify-between text-slate-400">
           <span>Subtotal</span>
@@ -310,11 +368,32 @@ function ReturnModal({
   }
 
   return (
-    <Modal open onClose={onClose} title={`Return / Refund — ${sale.receipt_no}`} wide>
-      <table className="w-full">
-        <thead>
-          <tr>
-            <th className="th">Return?</th>
+    <Modal
+      open
+      onClose={onClose}
+      title={`Return / Refund — ${sale.receipt_no}`}
+      wide
+      footer={
+        <div className="flex justify-end gap-2">
+          <button className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="btn-danger"
+            disabled={busy || !selections.some((s) => s.selected)}
+            onClick={() => void submit()}
+          >
+            <RotateCcw className="h-4 w-4" />
+            {busy ? 'Processing…' : `Confirm Return (${formatMoney(netRefund, symbol)})`}
+          </button>
+        </div>
+      }
+    >
+      <div className="overflow-x-auto">
+        <table className="w-full" style={{ minWidth: '460px' }}>
+          <thead>
+            <tr>
+              <th className="th">Return?</th>
             <th className="th">Item</th>
             <th className="th">Restock as</th>
           </tr>
@@ -367,25 +446,13 @@ function ReturnModal({
           ))}
         </tbody>
       </table>
+      </div>
       <div className="mt-4 flex items-center justify-between rounded-lg bg-navy-800 p-3">
         <div className="text-xs text-slate-400">
           Item total {formatMoney(refundTotal, symbol)}
           {discountShare > 0 && <> − discount share {formatMoney(discountShare, symbol)}</>}
         </div>
         <div className="text-sm font-bold text-emerald-300">Refund: {formatMoney(netRefund, symbol)}</div>
-      </div>
-      <div className="mt-4 flex justify-end gap-2">
-        <button className="btn-secondary" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          className="btn-danger"
-          disabled={busy || !selections.some((s) => s.selected)}
-          onClick={() => void submit()}
-        >
-          <RotateCcw className="h-4 w-4" />
-          {busy ? 'Processing…' : `Confirm Return (${formatMoney(netRefund, symbol)})`}
-        </button>
       </div>
     </Modal>
   );

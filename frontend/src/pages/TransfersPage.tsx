@@ -16,7 +16,8 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
-import type { TransferItem, TransferStatus } from '../lib/types';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import type { Transfer, TransferItem, TransferStatus } from '../lib/types';
 import { formatDateTime } from '../lib/utils';
 
 function statusBadge(status: TransferStatus) {
@@ -51,6 +52,84 @@ export function TransfersPage() {
       .catch((error: Error) => toast('error', error.message));
   };
 
+  const transferColumns: Column<Transfer>[] = [
+    {
+      key: 'reference',
+      header: 'Reference',
+      nowrap: true,
+      render: (t) => (
+        <div>
+          <div className="font-mono text-xs text-emerald-300">{t.reference}</div>
+          {t.notes && <div className="text-[10px] text-slate-500">{t.notes}</div>}
+        </div>
+      ),
+    },
+    {
+      key: 'route',
+      header: 'Route',
+      render: (t) => (
+        <div>
+          <div className="flex items-center gap-1.5 text-xs text-slate-300">
+            {t.from_branch_name} <ArrowRight className="h-3 w-3 shrink-0 text-slate-500" /> {t.to_branch_name}
+          </div>
+          <div className="text-[10px] text-slate-500">by {t.created_by_name ?? '—'}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'items',
+      header: 'Items',
+      render: (t) => (
+        <div className="flex max-w-72 flex-wrap gap-1">
+          {t.items.map((item, index) => (
+            <span key={`${item.entity_id}-${index}`} className="badge bg-navy-700 text-slate-300">
+              {item.qty > 1 ? `${item.qty}× ` : ''}
+              {item.serial_or_sku}
+            </span>
+          ))}
+        </div>
+      ),
+    },
+    { key: 'status', header: 'Status', render: (t) => statusBadge(t.status) },
+    { key: 'created', header: 'Created', nowrap: true, render: (t) => <span className="text-xs text-slate-400">{formatDateTime(t.created_at)}</span> },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right' as const,
+      nowrap: true,
+      render: (t) => (
+        <div className="flex justify-end gap-1">
+          {tab === 'outgoing' && t.status === 'pending' && (
+            <button
+              className="btn-secondary !px-2 !py-1 text-xs"
+              onClick={() => run(() => markTransferInTransit(t.id), 'Transfer marked in transit')}
+            >
+              <Truck className="h-3.5 w-3.5" /> In Transit
+            </button>
+          )}
+          {tab === 'incoming' && t.status === 'in_transit' && (
+            <button
+              className="btn-primary !px-2 !py-1 text-xs"
+              onClick={() =>
+                run(() => receiveTransfer(t.id, user!.id, settings.branch_id), 'Transfer received — stock is now in this branch')
+              }
+            >
+              <PackageCheck className="h-3.5 w-3.5" /> Receive
+            </button>
+          )}
+          {(t.status === 'pending' || t.status === 'in_transit') && (
+            <button
+              className="btn-ghost !px-2 !py-1 text-xs text-red-400 hover:text-red-300"
+              onClick={() => run(() => cancelTransfer(t.id), 'Transfer cancelled — stock returned')}
+            >
+              <X className="h-3.5 w-3.5" /> Cancel
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -72,7 +151,7 @@ export function TransfersPage() {
             <Truck className="h-4 w-4" /> Incoming
           </button>
         </div>
-        <div className="flex-1" />
+        <div className="hidden flex-1 sm:block" />
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowCreate(true)}>
           <Plus className="h-4 w-4" /> New Transfer
         </button>
@@ -90,81 +169,80 @@ export function TransfersPage() {
         />
       ) : (
         <div className="card">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px]">
-              <thead>
-                <tr>
-                  <th className="th">Reference</th>
-                  <th className="th">Route</th>
-                  <th className="th">Items</th>
-                  <th className="th">Status</th>
-                  <th className="th">Created</th>
-                  <th className="th text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((t) => (
-                  <tr key={t.id} className="hover:bg-navy-800/50">
-                    <td className="td">
+          <ResponsiveTable
+            data={visible}
+            columns={transferColumns}
+            rowKey={(t) => t.id}
+            minWidth="900px"
+            emptyState={
+              <p className="px-3 py-8 text-center text-xs text-slate-500">No {tab} transfers recorded yet.</p>
+            }
+            mobileCard={(t) => {
+              const actions = (
+                <div className="flex flex-wrap justify-end gap-2">
+                  {tab === 'outgoing' && t.status === 'pending' && (
+                    <button
+                      className="btn-secondary !px-3 !py-1.5 text-xs"
+                      onClick={() => run(() => markTransferInTransit(t.id), 'Transfer marked in transit')}
+                    >
+                      <Truck className="h-3.5 w-3.5" /> In Transit
+                    </button>
+                  )}
+                  {tab === 'incoming' && t.status === 'in_transit' && (
+                    <button
+                      className="btn-primary !px-3 !py-1.5 text-xs"
+                      onClick={() => run(() => receiveTransfer(t.id, user!.id, settings.branch_id), 'Transfer received — stock is now in this branch')}
+                    >
+                      <PackageCheck className="h-3.5 w-3.5" /> Receive
+                    </button>
+                  )}
+                  {(t.status === 'pending' || t.status === 'in_transit') && (
+                    <button
+                      className="btn-secondary !px-3 !py-1.5 text-xs !text-red-400"
+                      onClick={() => run(() => cancelTransfer(t.id), 'Transfer cancelled — stock returned')}
+                    >
+                      <X className="h-3.5 w-3.5" /> Cancel
+                    </button>
+                  )}
+                </div>
+              );
+              return (
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
                       <div className="font-mono text-xs text-emerald-300">{t.reference}</div>
                       {t.notes && <div className="text-[10px] text-slate-500">{t.notes}</div>}
-                    </td>
-                    <td className="td">
-                      <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                        {t.from_branch_name} <ArrowRight className="h-3 w-3 text-slate-500" /> {t.to_branch_name}
+                    </div>
+                    {statusBadge(t.status)}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="text-[10px] text-slate-500">Route</div>
+                      <div className="text-xs text-slate-300">
+                        {t.from_branch_name} → {t.to_branch_name}
                       </div>
-                      <div className="text-[10px] text-slate-500">by {t.created_by_name ?? '—'}</div>
-                    </td>
-                    <td className="td">
-                      <div className="flex max-w-72 flex-wrap gap-1">
-                        {t.items.map((item, index) => (
-                          <span key={`${item.entity_id}-${index}`} className="badge bg-navy-700 text-slate-300">
-                            {item.qty > 1 ? `${item.qty}× ` : ''}
-                            {item.serial_or_sku}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="td">{statusBadge(t.status)}</td>
-                    <td className="td text-xs text-slate-400">{formatDateTime(t.created_at)}</td>
-                    <td className="td text-right">
-                      <div className="flex justify-end gap-1">
-                        {tab === 'outgoing' && t.status === 'pending' && (
-                          <button
-                            className="btn-secondary !px-2 !py-1 text-xs"
-                            onClick={() => run(() => markTransferInTransit(t.id), 'Transfer marked in transit')}
-                          >
-                            <Truck className="h-3.5 w-3.5" /> In Transit
-                          </button>
-                        )}
-                        {tab === 'incoming' && t.status === 'in_transit' && (
-                          <button
-                            className="btn-primary !px-2 !py-1 text-xs"
-                            onClick={() =>
-                              run(
-                                () => receiveTransfer(t.id, user!.id, settings.branch_id),
-                                'Transfer received — stock is now in this branch',
-                              )
-                            }
-                          >
-                            <PackageCheck className="h-3.5 w-3.5" /> Receive
-                          </button>
-                        )}
-                        {(t.status === 'pending' || t.status === 'in_transit') && (
-                          <button
-                            className="btn-ghost !px-2 !py-1 text-xs text-red-400 hover:text-red-300"
-                            onClick={() => run(() => cancelTransfer(t.id), 'Transfer cancelled — stock returned')}
-                          >
-                            <X className="h-3.5 w-3.5" /> Cancel
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Created</div>
+                      <div className="text-xs text-slate-400">{formatDateTime(t.created_at)}</div>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Items</div>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {t.items.map((item, index) => (
+                        <span key={`${item.entity_id}-${index}`} className="badge bg-navy-700 text-slate-300">
+                          {item.qty > 1 ? `${item.qty}× ` : ''}
+                          {item.serial_or_sku}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  {actions}
+                </div>
+              );
+            }}
+          />
         </div>
       )}
 
@@ -295,8 +373,23 @@ function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => 
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={`New Transfer from ${settings.branch_name}`} wide>
-      <form onSubmit={submit} className="space-y-4">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`New Transfer from ${settings.branch_name}`}
+      wide
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="new-transfer-form" className="btn-primary" disabled={busy}>
+            <ScanBarcode className="h-4 w-4" /> {busy ? 'Creating…' : 'Create Transfer'}
+          </button>
+        </div>
+      }
+    >
+      <form id="new-transfer-form" onSubmit={submit} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label className="label">Destination branch ID *</label>
@@ -431,14 +524,6 @@ function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => 
         </div>
 
         {error && <p className="text-xs text-red-300">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            <ScanBarcode className="h-4 w-4" /> {busy ? 'Creating…' : 'Create Transfer'}
-          </button>
-        </div>
       </form>
     </Modal>
   );

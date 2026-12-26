@@ -152,7 +152,7 @@ export function ZReportPage() {
           <label className="label">To</label>
           <input type="date" className="input w-40" value={toDate} onChange={(e) => setToDate(e.target.value)} />
         </div>
-        <div className="flex-1" />
+        <div className="hidden flex-1 sm:block" />
         <div className="flex rounded-lg bg-navy-800 p-0.5">
           <button
             onClick={() => setWidth80(true)}

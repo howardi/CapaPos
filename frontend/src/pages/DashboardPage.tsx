@@ -15,7 +15,9 @@ import { useLowStockAlerts } from '../lib/lowStock';
 import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { formatDateTime, formatMoney, startOfDayIso } from '../lib/utils';
+import type { Sale } from '../lib/types';
 
 export function DashboardPage() {
   const { user, settings } = useAuth();
@@ -52,6 +54,20 @@ export function DashboardPage() {
         s.discount_amount,
       0,
     ) ?? 0;
+
+  const recentColumns: Column<Sale>[] = [
+    { key: 'receipt', header: 'Receipt', nowrap: true, render: (sale) => <span className="font-mono text-xs">{sale.receipt_no}</span> },
+    { key: 'time', header: 'Time', nowrap: true, render: (sale) => <span className="text-xs text-slate-400">{formatDateTime(sale.created_at)}</span> },
+    { key: 'customer', header: 'Customer', render: (sale) => sale.customer_name ?? 'Walk-in' },
+    { key: 'items', header: 'Items', align: 'right' as const, render: (sale) => sale.items.reduce((n, i) => n + i.qty, 0) },
+    {
+      key: 'total',
+      header: 'Total',
+      align: 'right' as const,
+      nowrap: true,
+      render: (sale) => <span className="font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>,
+    },
+  ];
 
   const stats: { label: string; value: string; icon: typeof TrendingUp; tone: string; to?: string }[] = [
     { label: "Today's Sales", value: formatMoney(totalToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
@@ -128,30 +144,25 @@ export function DashboardPage() {
               No sales yet. Open the POS terminal to record your first sale.
             </p>
           ) : (
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th className="th">Receipt</th>
-                  <th className="th">Time</th>
-                  <th className="th">Customer</th>
-                  <th className="th">Items</th>
-                  <th className="th text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentSales.map((sale) => (
-                  <tr key={sale.id} className="hover:bg-navy-800/50">
-                    <td className="td font-mono text-xs">{sale.receipt_no}</td>
-                    <td className="td">{formatDateTime(sale.created_at)}</td>
-                    <td className="td">{sale.customer_name ?? 'Walk-in'}</td>
-                    <td className="td">{sale.items.reduce((n, i) => n + i.qty, 0)}</td>
-                    <td className="td text-right font-semibold text-emerald-300">
-                      {formatMoney(sale.total, symbol)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ResponsiveTable
+              data={recentSales}
+              columns={recentColumns}
+              rowKey={(sale) => sale.id}
+              minWidth="620px"
+              mobileCard={(sale) => (
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-mono text-xs text-slate-300">{sale.receipt_no}</span>
+                    <span className="text-sm font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                    <span>{formatDateTime(sale.created_at)}</span>
+                    <span>{sale.customer_name ?? 'Walk-in'}</span>
+                    <span>{sale.items.reduce((n, i) => n + i.qty, 0)} item{sale.items.reduce((n, i) => n + i.qty, 0) === 1 ? '' : 's'}</span>
+                  </div>
+                </div>
+              )}
+            />
           )}
         </div>
 

@@ -7,6 +7,7 @@ import { useToast } from '../context/ToastContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { formatDateTime } from '../lib/utils';
 import type { SyncEvent } from '../lib/types';
 
@@ -97,6 +98,36 @@ export function SyncPage() {
 
   const conflicts = useMemo(() => (events ?? []).filter((e) => e.status === 'conflict'), [events]);
 
+  const queueColumns: Column<SyncEvent>[] = [
+    { key: 'event', header: 'Event', render: (event) => <span className="text-xs text-slate-200">{eventSummary(event)}</span> },
+    {
+      key: 'entity',
+      header: 'Entity',
+      nowrap: true,
+      render: (event) => (
+        <span className="badge bg-navy-700 text-slate-300">
+          {event.entity_type}/{event.action}
+        </span>
+      ),
+    },
+    { key: 'created', header: 'Created', nowrap: true, render: (event) => <span className="text-xs text-slate-400">{formatDateTime(event.created_at)}</span> },
+    {
+      key: 'status',
+      header: 'Status',
+      nowrap: true,
+      render: (event) => <span className={`badge ${STATUS_STYLES[event.status]}`}>{event.status}</span>,
+    },
+    {
+      key: 'message',
+      header: 'Server message',
+      render: (event) => (
+        <span className="block max-w-72 truncate text-xs text-slate-500" title={event.server_message}>
+          {event.server_message ?? '—'}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-5">
       <div className="grid gap-4 sm:grid-cols-3">
@@ -137,7 +168,7 @@ export function SyncPage() {
           <span className="text-slate-200">{syncState.lastSyncAt ? formatDateTime(syncState.lastSyncAt) : 'never'}</span>
         </div>
         {syncState.lastError && <div className="text-xs text-red-300">{syncState.lastError}</div>}
-        <div className="flex-1" />
+        <div className="hidden flex-1 sm:block" />
         <button
           className="btn-primary"
           onClick={() => void syncEngine.syncNow().then(() => toast('success', 'Sync finished'))}
@@ -198,41 +229,28 @@ export function SyncPage() {
             Every local change is recorded here first (outbox pattern) and pushed to the server when online.
           </p>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px]">
-            <thead>
-              <tr>
-                <th className="th">Event</th>
-                <th className="th">Entity</th>
-                <th className="th">Created</th>
-                <th className="th">Status</th>
-                <th className="th">Server message</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(events ?? []).map((event) => (
-                <tr key={event.client_event_id} className="hover:bg-navy-800/40">
-                  <td className="td text-xs">{eventSummary(event)}</td>
-                  <td className="td">
-                    <span className="badge bg-navy-700 text-slate-300">
-                      {event.entity_type}/{event.action}
-                    </span>
-                  </td>
-                  <td className="td text-xs">{formatDateTime(event.created_at)}</td>
-                  <td className="td">
-                    <span className={`badge ${STATUS_STYLES[event.status]}`}>{event.status}</span>
-                  </td>
-                  <td className="td max-w-72 truncate text-xs text-slate-500" title={event.server_message}>
-                    {event.server_message ?? '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {(events ?? []).length === 0 && (
-            <p className="px-3 py-8 text-center text-xs text-slate-500">The sync queue is empty.</p>
+        <ResponsiveTable
+          data={events ?? []}
+          columns={queueColumns}
+          rowKey={(event) => event.client_event_id}
+          minWidth="720px"
+          emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">The sync queue is empty.</p>}
+          mobileCard={(event) => (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-sm font-medium text-slate-200">{eventSummary(event)}</div>
+                <span className={`badge shrink-0 ${STATUS_STYLES[event.status]}`}>{event.status}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="badge bg-navy-700 text-slate-300">
+                  {event.entity_type}/{event.action}
+                </span>
+                <span className="text-slate-500">{formatDateTime(event.created_at)}</span>
+              </div>
+              {event.server_message && <p className="break-words text-xs text-slate-500">{event.server_message}</p>}
+            </div>
           )}
-        </div>
+        />
       </div>
 
       <ConfirmDialog

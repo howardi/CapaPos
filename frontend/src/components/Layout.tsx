@@ -200,7 +200,7 @@ export function Layout() {
   );
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex min-h-screen overflow-x-hidden">
       <aside
         className={`fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-navy-700 bg-navy-950 lg:flex ${
           collapsed ? 'w-16' : 'w-56'
@@ -209,16 +209,23 @@ export function Layout() {
         {sidebarContent}
       </aside>
 
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 flex w-64 flex-col border-r border-navy-700 bg-navy-950 shadow-2xl">
-            {sidebarContent}
-          </aside>
-        </div>
-      )}
+      <div
+        className={`fixed inset-0 z-50 transition-opacity duration-200 lg:hidden ${
+          sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+        aria-hidden={!sidebarOpen}
+      >
+        <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />
+        <aside
+          className={`absolute inset-y-0 left-0 flex w-64 max-w-[85vw] flex-col border-r border-navy-700 bg-navy-950 shadow-2xl transition-transform duration-200 ease-out ${
+            sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          {sidebarContent}
+        </aside>
+      </div>
 
-      <div className={`flex min-h-screen flex-1 flex-col ${collapsed ? 'lg:ml-16' : 'lg:ml-56'}`}>
+      <div className={`flex min-h-screen min-w-0 flex-1 flex-col ${collapsed ? 'lg:ml-16' : 'lg:ml-56'}`}>
         <header className="sticky top-0 z-30 flex items-center justify-between border-b border-navy-700 bg-navy-900/95 px-4 py-3 backdrop-blur lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -256,7 +263,7 @@ export function Layout() {
             <SyncBadge />
           </div>
         </header>
-        <main className="flex-1 p-4 lg:p-6">
+        <main className="min-w-0 flex-1 p-3 sm:p-4 lg:p-6">
           <Outlet />
         </main>
       </div>

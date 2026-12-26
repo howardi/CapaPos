@@ -17,8 +17,16 @@ import { useToast } from '../context/ToastContext';
 import { creditAccountDisplayStatus, db, recordCreditPayment, updateCreditAccount } from '../db/dexie';
 import { buildCreditReminderMessage, buildCreditStatementMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 
 const PLAN_OPTIONS: InstallmentPlan[] = ['Custom', 'Weekly', 'Bi-Weekly', 'Monthly'];
+
+interface CreditRow {
+  account: CreditAccount;
+  status: 'paid_off' | 'overdue' | 'partial';
+  payments: CreditPayment[];
+}
 
 const STATUS_STYLES: Record<'paid_off' | 'overdue' | 'partial', string> = {
   paid_off: 'bg-emerald-500/15 text-emerald-300',
@@ -48,7 +56,7 @@ export function CreditPage() {
     return map;
   }, [payments]);
 
-  const rows = useMemo(() => {
+  const rows = useMemo<CreditRow[]>(() => {
     const now = new Date();
     return (accounts ?? []).map((account) => ({
       account,
@@ -66,6 +74,70 @@ export function CreditPage() {
   });
 
   const totalOutstanding = round2((rows ?? []).reduce((sum, row) => sum + row.account.remaining_balance, 0));
+
+  const creditColumns: Column<CreditRow>[] = [
+    {
+      key: 'customer',
+      header: 'Customer',
+      render: (row) => (
+        <div>
+          <div className="font-medium text-slate-200">{row.account.customer_name}</div>
+          <div className="text-[11px] text-slate-500">{row.account.customer_phone}</div>
+        </div>
+      ),
+    },
+    { key: 'total', header: 'Total', align: 'right' as const, nowrap: true, render: (row) => formatMoney(row.account.total_amount, symbol) },
+    {
+      key: 'balance',
+      header: 'Balance',
+      align: 'right' as const,
+      nowrap: true,
+      render: (row) => <span className="font-semibold text-amber-300">{formatMoney(row.account.remaining_balance, symbol)}</span>,
+    },
+    { key: 'plan', header: 'Plan', render: (row) => <span className="text-xs">{row.account.installment_plan}</span> },
+    { key: 'due', header: 'Due date', nowrap: true, render: (row) => <span className="text-xs">{formatDate(row.account.due_date)}</span> },
+    {
+      key: 'status',
+      header: 'Status',
+      nowrap: true,
+      render: (row) => <span className={`badge ${STATUS_STYLES[row.status]}`}>{row.status.replace('_', ' ')}</span>,
+    },
+    { key: 'payments', header: 'Payments', render: (row) => <span className="text-xs text-slate-400">{row.payments.length}</span> },
+    {
+      key: 'actions',
+      header: '',
+      align: 'right' as const,
+      nowrap: true,
+      render: (row) => {
+        const { account } = row;
+        const restockable = account.remaining_balance > 0 && account.payment_status !== 'returned';
+        return (
+          <div className="flex justify-end gap-1.5">
+            <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => setStatement(account)} title="Statement & receipt">
+              <Printer className="h-3.5 w-3.5" /> Statement
+            </button>
+            {restockable && (
+              <button className="btn-primary !px-2.5 !py-1 text-xs" onClick={() => setPaying(account)} title="Record payment">
+                <Banknote className="h-3.5 w-3.5" /> Payment
+              </button>
+            )}
+            {isManager && account.payment_status !== 'returned' && (
+              <>
+                <button className="btn-ghost !px-2 !py-1 text-xs text-sky-400" onClick={() => setEditing(account)} title="Edit terms">
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+                {account.remaining_balance > 0 && (
+                  <button className="btn-ghost !px-2 !py-1 text-xs text-red-400" onClick={() => setWaiving(account)} title="Waive balance">
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
 
   return (
     <div className="space-y-5">
@@ -153,87 +225,76 @@ export function CreditPage() {
             Balances, due dates and payment history. Payments recorded here work offline and sync when online.
           </p>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px]">
-            <thead>
-              <tr>
-                <th className="th">Customer</th>
-                <th className="th text-right">Total</th>
-                <th className="th text-right">Balance</th>
-                <th className="th">Plan</th>
-                <th className="th">Due date</th>
-                <th className="th">Status</th>
-                <th className="th">Payments</th>
-                <th className="th" />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.account.id} className="hover:bg-navy-800/40">
-                  <td className="td">
-                    <div className="font-medium text-slate-200">{row.account.customer_name}</div>
-                    <div className="text-[11px] text-slate-500">{row.account.customer_phone}</div>
-                  </td>
-                  <td className="td text-right">{formatMoney(row.account.total_amount, symbol)}</td>
-                  <td className="td text-right font-semibold text-amber-300">
-                    {formatMoney(row.account.remaining_balance, symbol)}
-                  </td>
-                  <td className="td text-xs">{row.account.installment_plan}</td>
-                  <td className="td text-xs">{formatDate(row.account.due_date)}</td>
-                  <td className="td">
-                    <span className={`badge ${STATUS_STYLES[row.status]}`}>{row.status.replace('_', ' ')}</span>
-                  </td>
-                  <td className="td text-xs text-slate-400">{row.payments.length}</td>
-                  <td className="td">
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        className="btn-secondary !px-2.5 !py-1 text-xs"
-                        onClick={() => setStatement(row.account)}
-                        title="Statement & receipt"
-                      >
-                        <Printer className="h-3.5 w-3.5" /> Statement
-                      </button>
-                      {row.account.remaining_balance > 0 && row.account.payment_status !== 'returned' && (
-                        <button
-                          className="btn-primary !px-2.5 !py-1 text-xs"
-                          onClick={() => setPaying(row.account)}
-                          title="Record payment"
-                        >
-                          <Banknote className="h-3.5 w-3.5" /> Payment
-                        </button>
-                      )}
-                      {isManager && row.account.payment_status !== 'returned' && (
-                        <>
-                          <button
-                            className="btn-ghost !px-2 !py-1 text-xs text-sky-400"
-                            onClick={() => setEditing(row.account)}
-                            title="Edit terms"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          {row.account.remaining_balance > 0 && (
-                            <button
-                              className="btn-ghost !px-2 !py-1 text-xs text-red-400"
-                              onClick={() => setWaiving(row.account)}
-                              title="Waive balance"
-                            >
-                              <ShieldAlert className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {rows.length === 0 && (
+        <ResponsiveTable
+          data={rows}
+          columns={creditColumns}
+          rowKey={(row) => row.account.id}
+          minWidth="820px"
+          emptyState={
             <p className="px-3 py-10 text-center text-xs text-slate-500">
               No credit sales yet. Enable “Credit / Installment” in the POS terminal to sell on credit.
             </p>
-          )}
-        </div>
+          }
+          mobileCard={(row) => {
+            const { account } = row;
+            const restockable = account.remaining_balance > 0 && account.payment_status !== 'returned';
+            return (
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-slate-200">{account.customer_name}</div>
+                    <div className="text-[11px] text-slate-500">{account.customer_phone}</div>
+                  </div>
+                  <span className={`badge shrink-0 ${STATUS_STYLES[row.status]}`}>{row.status.replace('_', ' ')}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <div className="text-[10px] text-slate-500">Total</div>
+                    <div className="text-xs text-slate-300">{formatMoney(account.total_amount, symbol)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Balance</div>
+                    <div className="text-xs font-semibold text-amber-300">{formatMoney(account.remaining_balance, symbol)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Payments</div>
+                    <div className="text-xs text-slate-300">{row.payments.length}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Plan</div>
+                    <div className="text-xs text-slate-300">{account.installment_plan}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-[10px] text-slate-500">Due date</div>
+                    <div className="text-xs text-slate-300">{formatDate(account.due_date)}</div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap justify-end gap-2 border-t border-navy-700 pt-2">
+                  <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setStatement(account)}>
+                    <Printer className="h-3.5 w-3.5" /> Statement
+                  </button>
+                  {restockable && (
+                    <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={() => setPaying(account)}>
+                      <Banknote className="h-3.5 w-3.5" /> Payment
+                    </button>
+                  )}
+                  {isManager && account.payment_status !== 'returned' && (
+                    <>
+                      <button className="btn-secondary !px-3 !py-1.5 text-xs !text-sky-400" onClick={() => setEditing(account)}>
+                        <Pencil className="h-3.5 w-3.5" /> Edit
+                      </button>
+                      {account.remaining_balance > 0 && (
+                        <button className="btn-secondary !px-3 !py-1.5 text-xs !text-red-400" onClick={() => setWaiving(account)}>
+                          <ShieldAlert className="h-3.5 w-3.5" /> Waive
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          }}
+        />
       </div>
 
       {paying && (
@@ -320,8 +381,22 @@ function PaymentModal({
   }
 
   return (
-    <Modal open onClose={onClose} title={`Record payment — ${account.customer_name}`}>
-      <form onSubmit={submit}>
+    <Modal
+      open
+      onClose={onClose}
+      title={`Record payment — ${account.customer_name}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="credit-payment-form" className="btn-primary" disabled={busy || !(Number(amount) > 0)}>
+            {busy ? 'Saving…' : 'Record Payment'}
+          </button>
+        </div>
+      }
+    >
+      <form id="credit-payment-form" onSubmit={submit}>
         <div className="space-y-3">
           <div className="rounded-lg bg-navy-800 px-3 py-2 text-xs text-slate-400">
             Balance: <span className="font-semibold text-amber-300">{formatMoney(account.remaining_balance, symbol)}</span>
@@ -360,14 +435,6 @@ function PaymentModal({
             </select>
           </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy || !(Number(amount) > 0)}>
-            {busy ? 'Saving…' : 'Record Payment'}
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -402,8 +469,22 @@ function EditTermsModal({
   }
 
   return (
-    <Modal open onClose={onClose} title={`Edit terms — ${account.customer_name}`}>
-      <form onSubmit={submit}>
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit terms — ${account.customer_name}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="credit-terms-form" className="btn-primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Save Terms'}
+          </button>
+        </div>
+      }
+    >
+      <form id="credit-terms-form" onSubmit={submit}>
         <div className="space-y-3">
           <div>
             <label className="label">Installment plan</label>
@@ -419,14 +500,6 @@ function EditTermsModal({
             <label className="label">Due date</label>
             <input type="date" className="input" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
           </div>
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            {busy ? 'Saving…' : 'Save Terms'}
-          </button>
         </div>
       </form>
     </Modal>
@@ -466,8 +539,27 @@ function WaiveModal({
   }
 
   return (
-    <Modal open onClose={onClose} title={`Waive balance — ${account.customer_name}`}>
-      <form onSubmit={submit}>
+    <Modal
+      open
+      onClose={onClose}
+      title={`Waive balance — ${account.customer_name}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="credit-waive-form"
+            className="btn-danger"
+            disabled={busy || !(Number(amount) > 0) || !reason.trim()}
+          >
+            {busy ? 'Saving…' : 'Waive Balance'}
+          </button>
+        </div>
+      }
+    >
+      <form id="credit-waive-form" onSubmit={submit}>
         <div className="space-y-3">
           <p className="rounded-lg bg-red-950/40 px-3 py-2 text-xs text-red-200/80">
             Waiving reduces the customer's balance permanently. This action is recorded in the audit trail.
@@ -496,14 +588,6 @@ function WaiveModal({
               required
             />
           </div>
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-danger" disabled={busy || !(Number(amount) > 0) || !reason.trim()}>
-            {busy ? 'Saving…' : 'Waive Balance'}
-          </button>
         </div>
       </form>
     </Modal>
@@ -542,9 +626,9 @@ function StatementModal({ account, onClose }: { account: CreditAccount; onClose:
   const whatsappPhone = account.customer_phone;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-navy-600 bg-navy-850 shadow-2xl">
+      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Installment statement — {account.customer_name}</h2>
           <div className="flex items-center gap-2">
@@ -593,14 +677,15 @@ function StatementModal({ account, onClose }: { account: CreditAccount; onClose:
         <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
           <div id="credit-statement-print-area" className="mx-auto space-y-4">
             {Array.from({ length: printCopies }).map((_, index) => (
-              <CreditStatementView
-                key={index}
-                account={account}
-                sale={sale}
-                payments={payments ?? []}
-                format={format}
-                status={status}
-              />
+              <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
+                <CreditStatementView
+                  account={account}
+                  sale={sale}
+                  payments={payments ?? []}
+                  format={format}
+                  status={status}
+                />
+              </ScaledPreview>
             ))}
           </div>
         </div>

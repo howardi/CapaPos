@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard } from 'lucide-react';
+import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard, ChevronUp } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { CreditAccount, InstallmentPlan, Payment, PaymentMethod, ReceiptFormat, Sale, SaleItem, TradeInDetail } from '../lib/types';
+import type { CreditAccount, InstallmentPlan, Payment, PaymentMethod, Product, ReceiptFormat, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
 import { formatMoney, pinHashMatches, uuid } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -10,6 +10,7 @@ import { checkoutSale, createCustomer, db, logAudit, round2 } from '../db/dexie'
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
+import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 
 interface ReceiptModalProps {
   sale: Sale;
@@ -59,9 +60,9 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-navy-600 bg-navy-850 shadow-2xl">
+      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Receipt {sale.receipt_no}</h2>
           <div className="flex items-center gap-2">
@@ -100,7 +101,9 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
         <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
           <div id="receipt-print-area" className="mx-auto space-y-4">
             {Array.from({ length: printCopies }).map((_, index) => (
-              <ReceiptView key={index} sale={sale} format={format} />
+              <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
+                <ReceiptView sale={sale} format={format} />
+              </ScaledPreview>
             ))}
           </div>
         </div>
@@ -180,6 +183,8 @@ export function PosPage() {
   const [dueDate, setDueDate] = useState(() => restored?.dueDate ?? defaultDueDate());
   const [customerPhone, setCustomerPhone] = useState(() => restored?.customerPhone ?? '');
   const [overrideReason, setOverrideReason] = useState<string | null>(null);
+  const [browseCategory, setBrowseCategory] = useState('All');
+  const [showCartSheet, setShowCartSheet] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -248,6 +253,43 @@ export function PosPage() {
     return units.slice(0, 8);
   }, [q]);
 
+  const inStockProducts = useLiveQuery(
+    () => db.products.filter((p) => p.quantity_on_hand > 0).toArray(),
+    [],
+    [],
+  );
+
+  const categories = useMemo(
+    () =>
+      Array.from(
+        new Set((inStockProducts ?? []).map((p) => p.category).filter((c) => c && c.trim() !== '')),
+      ).sort(),
+    [inStockProducts],
+  );
+
+  const browseCells = useLiveQuery(
+    async () => {
+      const empty = { products: [] as Product[], units: [] as SerializedUnit[], totalUnits: 0 };
+      if (q.length >= 2) return empty;
+      if (browseCategory === 'Devices') {
+        const units = (await db.serialized_units.where('status').equals('in_stock').toArray()).sort((a, b) =>
+          b.updated_at.localeCompare(a.updated_at),
+        );
+        return { products: [] as Product[], units: units.slice(0, 36), totalUnits: units.length };
+      }
+      const products = (
+        await db.products
+          .filter((p) => p.quantity_on_hand > 0 && (browseCategory === 'All' || p.category === browseCategory))
+          .toArray()
+      )
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .slice(0, 120);
+      return { products, units: [] as SerializedUnit[], totalUnits: 0 };
+    },
+    [browseCategory, q],
+    { products: [] as Product[], units: [] as SerializedUnit[], totalUnits: 0 },
+  );
+
   useEffect(() => {
     searchRef.current?.focus();
   }, []);
@@ -312,6 +354,9 @@ export function PosPage() {
       } else if (event.key === 'F8') {
         event.preventDefault();
         void completeSaleRef.current();
+      } else if (event.key === 'Escape' && showCartSheet) {
+        event.preventDefault();
+        setShowCartSheet(false);
       } else if (event.key === 'Escape' && receiptSale) {
         event.preventDefault();
         setReceiptSale(null);
@@ -320,7 +365,7 @@ export function PosPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [receiptSale]);
+  }, [receiptSale, showCartSheet]);
 
   const completeSaleRef = useRef(completeSale);
   completeSaleRef.current = completeSale;
@@ -529,10 +574,336 @@ export function PosPage() {
     }
   }
 
+  const cartCardNode = (
+    <div className="card p-4">
+      <h2 className="mb-3 text-sm font-semibold text-slate-200">Cart ({cart.length})</h2>
+      {cart.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-navy-600 px-4 py-8 text-center text-xs text-slate-500">
+          Cart is empty — scan an item or search above.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full" style={{ minWidth: '400px' }}>
+            <thead>
+              <tr>
+                <th className="th">Item</th>
+                <th className="th">Qty</th>
+                <th className="th text-right">Price</th>
+                <th className="th text-right">Line</th>
+                <th className="th" />
+              </tr>
+            </thead>
+            <tbody>
+              {cart.map((item) => (
+                <tr key={item.cart_key}>
+                  <td className="td">
+                    <div className="max-w-[150px] truncate font-medium text-slate-200">{item.name}</div>
+                    <div className="max-w-[150px] truncate font-mono text-[10px] text-slate-500">
+                      {item.type === 'serialized' ? `IMEI/SN ${item.serial_or_sku}` : `SKU ${item.serial_or_sku}`}
+                    </div>
+                  </td>
+                  <td className="td">
+                    {item.type === 'accessory' ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          className="btn-ghost !p-1"
+                          onClick={() =>
+                            setCart((c) =>
+                              c.map((row) =>
+                                row.cart_key === item.cart_key
+                                  ? { ...row, qty: Math.max(1, row.qty - 1) }
+                                  : row,
+                              ),
+                            )
+                          }
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="w-6 text-center text-sm">{item.qty}</span>
+                        <button
+                          className="btn-ghost !p-1"
+                          onClick={() =>
+                            setCart((c) =>
+                              c.map((row) =>
+                                row.cart_key === item.cart_key ? { ...row, qty: row.qty + 1 } : row,
+                              ),
+                            )
+                          }
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-sm text-slate-400">1</span>
+                    )}
+                  </td>
+                  <td className="td text-right">
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      title="Price override"
+                      className="input !w-24 !py-1 text-right text-sm"
+                      value={item.unit_price}
+                      onChange={(e) =>
+                        setCart((c) =>
+                          c.map((row) =>
+                            row.cart_key === item.cart_key ? { ...row, unit_price: Number(e.target.value) || 0 } : row,
+                          ),
+                        )
+                      }
+                    />
+                  </td>
+                  <td className="td text-right font-semibold">
+                    {formatMoney(item.unit_price * item.qty, symbol)}
+                  </td>
+                  <td className="td text-right">
+                    <button
+                      className="btn-ghost !p-1 text-red-400 hover:text-red-300"
+                      onClick={() => setCart((c) => c.filter((row) => row.cart_key !== item.cart_key))}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="mt-4 grid gap-4 border-t border-navy-700 pt-4 sm:grid-cols-3">
+        <div>
+          <label className="label">Discount type</label>
+          <select className="input" value={discountType} onChange={(e) => setDiscountType(e.target.value as typeof discountType)}>
+            <option value="none">None</option>
+            <option value="fixed">Fixed ({symbol})</option>
+            <option value="percent">Percent (%)</option>
+          </select>
+        </div>
+        {discountType !== 'none' && (
+          <div>
+            <label className="label">{discountType === 'fixed' ? 'Amount' : 'Percent'}</label>
+            <input
+              type="number"
+              min={0}
+              step={discountType === 'percent' ? 1 : 0.01}
+              className="input"
+              value={discountValue}
+              onChange={(e) => setDiscountValue(e.target.value)}
+            />
+          </div>
+        )}
+        <div>
+          <label className="label">Customer</label>
+          <div className="flex gap-2">
+            <CustomerPicker value={customerId} name={customerName} onChange={(id, name, phone) => {
+              setCustomerId(id);
+              setCustomerName(name);
+              setCustomerPhone(phone);
+            }} />
+            <button className="btn-secondary !px-3" title="New customer" onClick={() => setShowCustomerModal(true)}>
+              <UserIcon className="h-4 w-4" />
+            </button>
+          </div>
+          {creditMode && (
+            <input
+              className="input mt-2"
+              placeholder="Customer phone (required for credit)"
+              value={customerPhone}
+              onChange={(e) => setCustomerPhone(e.target.value)}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  const paymentCardNode = (
+    <div className="card p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-200">Payment</h2>
+        <div className="flex items-center gap-2">
+          <button
+            className={`btn-secondary !px-3 !py-1.5 text-xs ${creditMode ? '!border-emerald-600 !bg-emerald-600/30 !text-emerald-300' : ''}`}
+            onClick={() => setCreditMode((v) => !v)}
+          >
+            <CreditCard className="h-3.5 w-3.5" /> Credit / Installment
+          </button>
+          <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowTradeIn(true)}>
+            <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap <Kbd>F4</Kbd>
+          </button>
+        </div>
+      </div>
+      <div className="space-y-1.5 text-sm">
+        <div className="flex justify-between text-slate-400">
+          <span>Subtotal</span>
+          <span>{formatMoney(subtotal, symbol)}</span>
+        </div>
+        {discountAmount > 0 && (
+          <div className="flex justify-between text-amber-300">
+            <span>Discount</span>
+            <span>-{formatMoney(discountAmount, symbol)}</span>
+          </div>
+        )}
+        <div className="flex justify-between text-base font-bold text-slate-100">
+          <span>Total</span>
+          <span>{formatMoney(total, symbol)}</span>
+        </div>
+        {tradeInValue > 0 && (
+          <div className="flex justify-between text-emerald-300">
+            <span>Trade-In Credit</span>
+            <span>-{formatMoney(tradeInValue, symbol)}</span>
+          </div>
+        )}
+        <div className="flex justify-between text-emerald-300">
+          <span>{creditMode ? 'Down payment' : 'Paid'}</span>
+          <span>{formatMoney(paid, symbol)}</span>
+        </div>
+        <div className={`flex justify-between ${remaining > 0 ? 'text-red-300' : 'text-emerald-300'}`}>
+          <span>{creditMode ? 'Balance to finance' : 'Remaining'}</span>
+          <span>{formatMoney(remaining, symbol)}</span>
+        </div>
+      </div>
+
+      {creditMode && (
+        <div className="mt-4 space-y-2 rounded-lg border border-emerald-700/50 bg-emerald-900/20 p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Installment terms</h3>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="label">Plan</label>
+              <select
+                className="input"
+                value={installmentPlan}
+                onChange={(e) => setInstallmentPlan(e.target.value as InstallmentPlan)}
+              >
+                <option value="Custom">Custom</option>
+                <option value="Weekly">Weekly</option>
+                <option value="Bi-Weekly">Bi-Weekly</option>
+                <option value="Monthly">Monthly</option>
+              </select>
+            </div>
+            <div>
+              <label className="label">Due date</label>
+              <input type="date" className="input" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Payments below are the down payment; the balance ({formatMoney(remaining, symbol)}) is financed.
+          </p>
+        </div>
+      )}
+
+      <div className="mt-4 space-y-2">
+        {payments.map((payment, index) => (
+          <div key={index} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
+            <span className="text-slate-300">{payment.method}</span>
+            <span className="font-semibold">{formatMoney(payment.amount, symbol)}</span>
+            <button
+              className="btn-ghost !p-1 text-red-400"
+              onClick={() => setPayments((current) => current.filter((_, i) => i !== index))}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {tradeIns.length > 0 && (
+        <div className="mt-4 space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Traded-in devices</h3>
+          {tradeIns.map((t) => (
+            <div key={t.unit_id} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
+              <span className="text-slate-300">
+                {t.brand} {t.model}
+                <span className="ml-1.5 font-mono text-[10px] text-emerald-400">{t.imei_1}</span>
+              </span>
+              <span className="font-semibold">{formatMoney(t.agreed_value, symbol)}</span>
+              <button
+                className="btn-ghost !p-1 text-red-400"
+                onClick={() => setTradeIns((current) => current.filter((row) => row.unit_id !== t.unit_id))}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-3 flex gap-2">
+        <select className="input w-28 shrink-0 sm:w-40" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}>
+          <option value="Cash">Cash</option>
+          <option value="Bank Transfer">Bank Transfer</option>
+          <option value="POS Card">POS Card</option>
+        </select>
+        <input
+          type="number"
+          min={0}
+          step={0.01}
+          className="input min-w-0 flex-1"
+          placeholder={remaining > 0 ? formatMoney(remaining, symbol) : 'Amount'}
+          value={paymentAmount}
+          onChange={(e) => setPaymentAmount(e.target.value)}
+        />
+        <button className="btn-secondary shrink-0" onClick={addPayment}>
+          Add
+        </button>
+      </div>
+      {remaining > 0 && !creditMode && (
+        <button
+          className="btn-ghost mt-2 w-full text-xs text-emerald-400"
+          onClick={() => setPayments((c) => [...c, { method: paymentMethod, amount: Math.round(remaining * 100) / 100 }])}
+        >
+          Fill remaining with {paymentMethod}
+        </button>
+      )}
+    </div>
+  );
+
+  const completeButton = (
+    <button
+      className="btn-primary w-full py-3 text-base"
+      disabled={cart.length === 0}
+      onClick={() => {
+        setShowCartSheet(false);
+        void completeSale();
+      }}
+    >
+      {creditMode ? 'Complete Credit Sale' : 'Complete Sale'} {total > 0 && `— ${formatMoney(total, symbol)}`}
+      <Kbd className="!border-navy-950/40 !bg-navy-950/20 !text-navy-950">F8</Kbd>
+    </button>
+  );
+
+  const tipsCardNode = (
+    <div className="card p-4 text-[11px] leading-relaxed text-slate-500">
+      <p>
+        <span className="font-semibold text-slate-400">Scanner tip:</span> USB/Bluetooth barcode scanners act as
+        keyboards — just scan into the search box. Exact barcode, IMEI or serial matches are added instantly.
+      </p>
+      <p className="mt-1">Works fully offline. Sales queue locally and sync automatically when online.</p>
+      <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-semibold text-slate-400">Shortcuts:</span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>F2</Kbd> search
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>F4</Kbd> trade-in
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>F8</Kbd> complete sale
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>Esc</Kbd> close dialogs
+        </span>
+      </p>
+    </div>
+  );
+
   return (
-    <div className="grid gap-6 xl:grid-cols-5">
-      <div className="space-y-4 xl:col-span-3">
-        <div className="card p-4">
+    <div className="pb-24 lg:pb-0">
+      <div className="lg:flex lg:items-start lg:gap-6">
+        <div className="min-w-0 flex-1 space-y-4">
+        <div className="card sticky top-[57px] z-20 p-4 lg:static">
           <div className="relative">
             <ScanBarcode className="pointer-events-none absolute left-3 top-3 h-5 w-5 text-emerald-400" />
             <input
@@ -604,320 +975,175 @@ export function PosPage() {
               )}
             </div>
           )}
-        </div>
-
-        <div className="card p-4">
-          <h2 className="mb-3 text-sm font-semibold text-slate-200">Cart ({cart.length})</h2>
-          {cart.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-navy-600 px-4 py-8 text-center text-xs text-slate-500">
-              Cart is empty — scan an item or search above.
-            </p>
-          ) : (
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th className="th">Item</th>
-                  <th className="th">Qty</th>
-                  <th className="th text-right">Price</th>
-                  <th className="th text-right">Line</th>
-                  <th className="th" />
-                </tr>
-              </thead>
-              <tbody>
-                {cart.map((item) => (
-                  <tr key={item.cart_key}>
-                    <td className="td">
-                      <div className="font-medium text-slate-200">{item.name}</div>
-                      <div className="font-mono text-[10px] text-slate-500">
-                        {item.type === 'serialized' ? `IMEI/SN ${item.serial_or_sku}` : `SKU ${item.serial_or_sku}`}
-                      </div>
-                    </td>
-                    <td className="td">
-                      {item.type === 'accessory' ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            className="btn-ghost !p-1"
-                            onClick={() =>
-                              setCart((c) =>
-                                c.map((row) =>
-                                  row.cart_key === item.cart_key
-                                    ? { ...row, qty: Math.max(1, row.qty - 1) }
-                                    : row,
-                                ),
-                              )
-                            }
-                          >
-                            <Minus className="h-3.5 w-3.5" />
-                          </button>
-                          <span className="w-6 text-center text-sm">{item.qty}</span>
-                          <button
-                            className="btn-ghost !p-1"
-                            onClick={() =>
-                              setCart((c) =>
-                                c.map((row) =>
-                                  row.cart_key === item.cart_key ? { ...row, qty: row.qty + 1 } : row,
-                                ),
-                              )
-                            }
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-sm text-slate-400">1</span>
-                      )}
-                    </td>
-                    <td className="td text-right">
-                      <input
-                        type="number"
-                        min={0}
-                        step={0.01}
-                        title="Price override"
-                        className="input !w-24 !py-1 text-right text-sm"
-                        value={item.unit_price}
-                        onChange={(e) =>
-                          setCart((c) =>
-                            c.map((row) =>
-                              row.cart_key === item.cart_key ? { ...row, unit_price: Number(e.target.value) || 0 } : row,
-                            ),
-                          )
-                        }
-                      />
-                    </td>
-                    <td className="td text-right font-semibold">
-                      {formatMoney(item.unit_price * item.qty, symbol)}
-                    </td>
-                    <td className="td text-right">
-                      <button
-                        className="btn-ghost !p-1 text-red-400 hover:text-red-300"
-                        onClick={() => setCart((c) => c.filter((row) => row.cart_key !== item.cart_key))}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          <div className="mt-4 grid gap-4 border-t border-navy-700 pt-4 sm:grid-cols-3">
-            <div>
-              <label className="label">Discount type</label>
-              <select className="input" value={discountType} onChange={(e) => setDiscountType(e.target.value as typeof discountType)}>
-                <option value="none">None</option>
-                <option value="fixed">Fixed ({symbol})</option>
-                <option value="percent">Percent (%)</option>
-              </select>
-            </div>
-            {discountType !== 'none' && (
-              <div>
-                <label className="label">{discountType === 'fixed' ? 'Amount' : 'Percent'}</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={discountType === 'percent' ? 1 : 0.01}
-                  className="input"
-                  value={discountValue}
-                  onChange={(e) => setDiscountValue(e.target.value)}
-                />
-              </div>
-            )}
-            <div>
-              <label className="label">Customer</label>
-              <div className="flex gap-2">
-                <CustomerPicker value={customerId} name={customerName} onChange={(id, name, phone) => {
-                  setCustomerId(id);
-                  setCustomerName(name);
-                  setCustomerPhone(phone);
-                }} />
-                <button className="btn-secondary !px-3" title="New customer" onClick={() => setShowCustomerModal(true)}>
-                  <UserIcon className="h-4 w-4" />
-                </button>
-              </div>
-              {creditMode && (
-                <input
-                  className="input mt-2"
-                  placeholder="Customer phone (required for credit)"
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="space-y-4 xl:col-span-2">
-        <div className="card p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-200">Payment</h2>
-            <div className="flex items-center gap-2">
+          <div className="mt-3 flex gap-2 overflow-x-auto whitespace-nowrap no-scrollbar">
+            {['All', 'Devices', ...categories].map((category) => (
               <button
-                className={`btn-secondary !px-3 !py-1.5 text-xs ${creditMode ? '!border-emerald-600 !bg-emerald-600/30 !text-emerald-300' : ''}`}
-                onClick={() => setCreditMode((v) => !v)}
+                key={category}
+                onClick={() => setBrowseCategory(category)}
+                className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  browseCategory === category
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                    : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+                }`}
               >
-                <CreditCard className="h-3.5 w-3.5" /> Credit / Installment
+                {category}
               </button>
-              <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowTradeIn(true)}>
-                <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap <Kbd>F4</Kbd>
-              </button>
-            </div>
-          </div>
-          <div className="space-y-1.5 text-sm">
-            <div className="flex justify-between text-slate-400">
-              <span>Subtotal</span>
-              <span>{formatMoney(subtotal, symbol)}</span>
-            </div>
-            {discountAmount > 0 && (
-              <div className="flex justify-between text-amber-300">
-                <span>Discount</span>
-                <span>-{formatMoney(discountAmount, symbol)}</span>
-              </div>
-            )}
-            <div className="flex justify-between text-base font-bold text-slate-100">
-              <span>Total</span>
-              <span>{formatMoney(total, symbol)}</span>
-            </div>
-            {tradeInValue > 0 && (
-              <div className="flex justify-between text-emerald-300">
-                <span>Trade-In Credit</span>
-                <span>-{formatMoney(tradeInValue, symbol)}</span>
-              </div>
-            )}
-            <div className="flex justify-between text-emerald-300">
-              <span>{creditMode ? 'Down payment' : 'Paid'}</span>
-              <span>{formatMoney(paid, symbol)}</span>
-            </div>
-            <div className={`flex justify-between ${remaining > 0 ? 'text-red-300' : 'text-emerald-300'}`}>
-              <span>{creditMode ? 'Balance to finance' : 'Remaining'}</span>
-              <span>{formatMoney(remaining, symbol)}</span>
-            </div>
-          </div>
-
-          {creditMode && (
-            <div className="mt-4 space-y-2 rounded-lg border border-emerald-700/50 bg-emerald-900/20 p-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Installment terms</h3>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="label">Plan</label>
-                  <select
-                    className="input"
-                    value={installmentPlan}
-                    onChange={(e) => setInstallmentPlan(e.target.value as InstallmentPlan)}
-                  >
-                    <option value="Custom">Custom</option>
-                    <option value="Weekly">Weekly</option>
-                    <option value="Bi-Weekly">Bi-Weekly</option>
-                    <option value="Monthly">Monthly</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="label">Due date</label>
-                  <input type="date" className="input" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-                </div>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Payments below are the down payment; the balance ({formatMoney(remaining, symbol)}) is financed.
-              </p>
-            </div>
-          )}
-
-          <div className="mt-4 space-y-2">
-            {payments.map((payment, index) => (
-              <div key={index} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
-                <span className="text-slate-300">{payment.method}</span>
-                <span className="font-semibold">{formatMoney(payment.amount, symbol)}</span>
-                <button
-                  className="btn-ghost !p-1 text-red-400"
-                  onClick={() => setPayments((current) => current.filter((_, i) => i !== index))}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
             ))}
           </div>
+        </div>
 
-          {tradeIns.length > 0 && (
-            <div className="mt-4 space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Traded-in devices</h3>
-              {tradeIns.map((t) => (
-                <div key={t.unit_id} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
-                  <span className="text-slate-300">
-                    {t.brand} {t.model}
-                    <span className="ml-1.5 font-mono text-[10px] text-emerald-400">{t.imei_1}</span>
-                  </span>
-                  <span className="font-semibold">{formatMoney(t.agreed_value, symbol)}</span>
-                  <button
-                    className="btn-ghost !p-1 text-red-400"
-                    onClick={() => setTradeIns((current) => current.filter((row) => row.unit_id !== t.unit_id))}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
+        {q.length < 2 && (
+          <div className="card p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-200">
+                {browseCategory === 'Devices'
+                  ? 'Devices in stock'
+                  : browseCategory === 'All'
+                    ? 'Browse products'
+                    : browseCategory}
+              </h2>
+              <span className="text-[11px] text-slate-500">
+                {browseCells.products.length + browseCells.units.length} shown
+              </span>
             </div>
-          )}
-
-          <div className="mt-3 flex gap-2">
-            <select className="input w-40" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}>
-              <option value="Cash">Cash</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-              <option value="POS Card">POS Card</option>
-            </select>
-            <input
-              type="number"
-              min={0}
-              step={0.01}
-              className="input"
-              placeholder={remaining > 0 ? formatMoney(remaining, symbol) : 'Amount'}
-              value={paymentAmount}
-              onChange={(e) => setPaymentAmount(e.target.value)}
-            />
-            <button className="btn-secondary" onClick={addPayment}>
-              Add
-            </button>
+            {browseCells.products.length === 0 && browseCells.units.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-navy-600 px-4 py-8 text-center text-xs text-slate-500">
+                Nothing in stock here — scan or search for an item instead.
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+                  {browseCells.units.map((unit) => (
+                    <div key={unit.id} className="card flex flex-col gap-2 border-navy-600 p-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-slate-200">
+                          {unit.brand} {unit.model}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-[10px] text-emerald-400">
+                            {unit.imei_1 || unit.serial_number}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-navy-800 px-1.5 py-0.5 text-[9px] font-semibold text-slate-400">
+                            {unit.condition}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">
+                        <span className="text-sm font-bold text-emerald-300">
+                          {formatMoney(unit.selling_price, symbol)}
+                        </span>
+                        <button
+                          className="btn-primary !px-3 !py-1.5 text-xs"
+                          onClick={() =>
+                            addToCart({
+                              type: 'serialized',
+                              entity_id: unit.id,
+                              name: `${unit.brand} ${unit.model}`,
+                              serial_or_sku: unit.imei_1 || unit.serial_number || '',
+                              qty: 1,
+                              unit_price: unit.selling_price,
+                              cost_price: unit.cost_price,
+                              warranty_months: unit.warranty_months,
+                              catalog_price: unit.selling_price,
+                            })
+                          }
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {browseCells.products.map((product) => (
+                    <div key={product.id} className="card flex flex-col gap-2 border-navy-600 p-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-slate-200">{product.name}</div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-[10px] text-sky-400">{product.sku}</span>
+                          <span className="shrink-0 text-[10px] text-slate-500">
+                            {product.quantity_on_hand} in stock
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">
+                        <span className="text-sm font-bold text-emerald-300">
+                          {formatMoney(product.selling_price, symbol)}
+                        </span>
+                        <button
+                          className="btn-primary !px-3 !py-1.5 text-xs"
+                          onClick={() =>
+                            addToCart({
+                              type: 'accessory',
+                              entity_id: product.id,
+                              name: product.name,
+                              serial_or_sku: product.sku,
+                              qty: 1,
+                              unit_price: product.selling_price,
+                              cost_price: product.cost_price,
+                              catalog_price: product.selling_price,
+                            })
+                          }
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {browseCategory === 'Devices' && browseCells.totalUnits > browseCells.units.length && (
+                  <p className="mt-3 text-center text-[11px] text-slate-500">
+                    Showing the {browseCells.units.length} newest devices — type in the search box to find a specific
+                    IMEI.
+                  </p>
+                )}
+              </>
+            )}
           </div>
-          {remaining > 0 && !creditMode && (
-            <button
-              className="btn-ghost mt-2 w-full text-xs text-emerald-400"
-              onClick={() => setPayments((c) => [...c, { method: paymentMethod, amount: Math.round(remaining * 100) / 100 }])}
-            >
-              Fill remaining with {paymentMethod}
-            </button>
-          )}
-
-          <button className="btn-primary mt-4 w-full py-3 text-base" disabled={cart.length === 0} onClick={() => void completeSale()}>
-            {creditMode ? 'Complete Credit Sale' : 'Complete Sale'} {total > 0 && `— ${formatMoney(total, symbol)}`}
-            <Kbd className="!border-navy-950/40 !bg-navy-950/20 !text-navy-950">F8</Kbd>
-          </button>
-        </div>
-
-        <div className="card p-4 text-[11px] leading-relaxed text-slate-500">
-          <p>
-            <span className="font-semibold text-slate-400">Scanner tip:</span> USB/Bluetooth barcode scanners act as
-            keyboards — just scan into the search box. Exact barcode, IMEI or serial matches are added instantly.
-          </p>
-          <p className="mt-1">Works fully offline. Sales queue locally and sync automatically when online.</p>
-          <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-semibold text-slate-400">Shortcuts:</span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>F2</Kbd> search
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>F4</Kbd> trade-in
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>F8</Kbd> complete sale
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>Esc</Kbd> close dialogs
-            </span>
-          </p>
-        </div>
+        )}
       </div>
 
-      <CustomerModal
+      <div className="sticky top-[57px] hidden max-h-[calc(100dvh-93px)] w-96 shrink-0 space-y-4 overflow-y-auto lg:block xl:w-[420px]">
+        {cartCardNode}
+        {paymentCardNode}
+        {completeButton}
+        {tipsCardNode}
+      </div>
+    </div>
+
+    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-navy-700 bg-navy-900/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+      <button className="btn-primary w-full justify-between py-3" onClick={() => setShowCartSheet(true)}>
+        <span>
+          {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatMoney(total, symbol)}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          View Cart / Checkout <ChevronUp className="h-4 w-4" />
+        </span>
+      </button>
+    </div>
+
+    {showCartSheet && (
+      <div className="fixed inset-0 z-50 lg:hidden">
+        <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setShowCartSheet(false)} />
+        <div className="animate-sheet-up absolute inset-x-0 bottom-0 top-10 flex flex-col overflow-hidden rounded-t-2xl border border-b-0 border-navy-600 bg-navy-900 shadow-2xl">
+          <div className="flex shrink-0 items-center justify-between border-b border-navy-700 px-4 py-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-100">Cart & Checkout</h2>
+              <p className="truncate text-[11px] text-slate-500">
+                {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatMoney(total, symbol)}
+              </p>
+            </div>
+            <button className="btn-ghost !p-2" onClick={() => setShowCartSheet(false)} aria-label="Close cart">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            {cartCardNode}
+            {paymentCardNode}
+          </div>
+          <div className="shrink-0 border-t border-navy-700 bg-navy-900 p-4">{completeButton}</div>
+        </div>
+      </div>
+    )}
+        <CustomerModal
         open={showCustomerModal}
         name={newCustomerName}
         phone={newCustomerPhone}
@@ -1016,8 +1242,22 @@ function TradeInModal({ open, onClose, onAdd }: TradeInModalProps) {
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Trade-In / Swap">
-      <form onSubmit={submit}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Trade-In / Swap"
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="tradein-form" className="btn-primary" disabled={!valid}>
+            Add Trade-In
+          </button>
+        </div>
+      }
+    >
+      <form id="tradein-form" onSubmit={submit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label className="label">Customer name *</label>
@@ -1101,14 +1341,6 @@ function TradeInModal({ open, onClose, onAdd }: TradeInModalProps) {
           The traded-in device enters inventory as “pending check” with cost price = agreed value. A manager approves
           it (and sets the selling price) from Inventory before it can be sold.
         </p>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={!valid}>
-            Add Trade-In
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -1177,8 +1409,22 @@ function ManagerPinModal({
   }
 
   return (
-    <Modal open={open} onClose={onCancel} title="Manager approval required">
-      <form onSubmit={submit}>
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title="Manager approval required"
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" form="manager-pin-form" className="btn-primary" disabled={busy || !userId || pin.length === 0}>
+            {busy ? 'Checking…' : 'Approve Sale'}
+          </button>
+        </div>
+      }
+    >
+      <form id="manager-pin-form" onSubmit={submit}>
         <p className="text-sm text-slate-300">
           This sale needs manager approval: <span className="font-semibold text-amber-300">{reason}</span>. The
           override is recorded in the audit trail with the approving manager&apos;s name.
@@ -1208,14 +1454,6 @@ function ManagerPinModal({
             />
           </div>
           {error && <p className="text-xs text-red-300">{error}</p>}
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onCancel}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy || !userId || pin.length === 0}>
-            {busy ? 'Checking…' : 'Approve Sale'}
-          </button>
         </div>
       </form>
     </Modal>
@@ -1278,8 +1516,22 @@ function CustomerModal({ open, name, phone, onName, onPhone, onClose, onCreated 
     }
   }
   return (
-    <Modal open={open} onClose={onClose} title="New Customer">
-      <form onSubmit={submit}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="New Customer"
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="pos-customer-form" className="btn-primary" disabled={busy || !name.trim()}>
+            {busy ? 'Saving…' : 'Save Customer'}
+          </button>
+        </div>
+      }
+    >
+      <form id="pos-customer-form" onSubmit={submit}>
         <div className="space-y-3">
           <div>
             <label className="label">Name</label>
@@ -1289,14 +1541,6 @@ function CustomerModal({ open, name, phone, onName, onPhone, onClose, onCreated 
             <label className="label">Phone</label>
             <input className="input" value={phone} onChange={(e) => onPhone(e.target.value)} />
           </div>
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy || !name.trim()}>
-            {busy ? 'Saving…' : 'Save Customer'}
-          </button>
         </div>
       </form>
     </Modal>

@@ -37,6 +37,7 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LabelModal, type LabelData } from '../components/LabelModal';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { ACCESSORY_CATEGORIES } from '../lib/categories';
 import { unitModelKey, useLowStockAlerts, type LowStockAlert } from '../lib/lowStock';
 import type { CarrierLock, Product, SerializedUnit, UnitCondition } from '../lib/types';
@@ -219,13 +220,13 @@ function LowStockTab() {
 
   return (
     <div className="card">
-      <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
-        <div className="flex gap-1 rounded-lg bg-navy-800 p-1">
+      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="flex gap-1 self-start rounded-lg bg-navy-800 p-1 sm:self-auto">
           {stockPill('out', 'Out of stock')}
           {stockPill('low', 'Low stock')}
         </div>
         <select
-          className="input !w-44"
+          className="input w-full sm:w-44"
           value={kindParam ?? 'all'}
           onChange={(e) => setFilter('kind', e.target.value === 'all' ? '' : e.target.value)}
         >
@@ -233,7 +234,7 @@ function LowStockTab() {
           <option value="accessory">Accessories</option>
           <option value="model">Serialized models</option>
         </select>
-        <select className="input !w-40" value={branch} onChange={(e) => setBranch(e.target.value)}>
+        <select className="input w-full sm:w-40" value={branch} onChange={(e) => setBranch(e.target.value)}>
           <option value="">All branches</option>
           {branches.map((b) => (
             <option key={b} value={b}>
@@ -241,16 +242,18 @@ function LowStockTab() {
             </option>
           ))}
         </select>
-        <div className="flex-1" />
-        <button className="btn-secondary !py-1.5 text-xs" onClick={copyWhatsApp} disabled={filtered.length === 0}>
-          <ClipboardCopy className="h-3.5 w-3.5" /> WhatsApp
-        </button>
-        <button className="btn-secondary !py-1.5 text-xs" onClick={exportCsv} disabled={filtered.length === 0}>
-          <Download className="h-3.5 w-3.5" /> .csv
-        </button>
-        <button className="btn-primary !py-1.5 text-xs" onClick={exportXlsx} disabled={filtered.length === 0}>
-          <FileSpreadsheet className="h-3.5 w-3.5" /> .xlsx
-        </button>
+        <div className="hidden flex-1 sm:block" />
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-secondary !py-1.5 text-xs" onClick={copyWhatsApp} disabled={filtered.length === 0}>
+            <ClipboardCopy className="h-3.5 w-3.5" /> WhatsApp
+          </button>
+          <button className="btn-secondary !py-1.5 text-xs" onClick={exportCsv} disabled={filtered.length === 0}>
+            <Download className="h-3.5 w-3.5" /> .csv
+          </button>
+          <button className="btn-primary !py-1.5 text-xs" onClick={exportXlsx} disabled={filtered.length === 0}>
+            <FileSpreadsheet className="h-3.5 w-3.5" /> .xlsx
+          </button>
+        </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -264,67 +267,120 @@ function LowStockTab() {
           }
         />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px]">
-            <thead>
-              <tr>
-                <th className="th">Item</th>
-                <th className="th">Type</th>
-                <th className="th">Branch</th>
-                <th className="th">Status</th>
-                <th className="th text-right">On hand</th>
-                <th className="th text-right">Threshold</th>
-                <th className="th text-right">Suggested order</th>
-                <th className="th" />
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((alert) => (
-                <tr key={alert.key} className="hover:bg-navy-800/50">
-                  <td className="td">
-                    <div className="font-medium text-slate-200">{alert.name}</div>
-                    {alert.kind === 'accessory' && <div className="font-mono text-[10px] text-slate-500">{alert.detail}</div>}
-                  </td>
-                  <td className="td">{alert.kind === 'accessory' ? 'Accessory' : 'Serialized'}</td>
-                  <td className="td">{alert.branch_id}</td>
-                  <td className="td">
-                    <span
-                      className={`badge ${alert.status === 'out' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}
-                    >
-                      {alert.status === 'out' ? 'Out of stock' : 'Low stock'}
-                    </span>
-                  </td>
-                  <td className="td text-right font-semibold text-slate-200">{alert.qty_on_hand}</td>
-                  <td className="td text-right text-slate-500">{alert.threshold}</td>
-                  <td className="td text-right font-semibold text-emerald-300">{alert.suggested_qty}</td>
-                  <td className="td">
-                    <div className="flex justify-end gap-1">
-                      {alert.kind === 'accessory' && (
-                        <button className="btn-primary !px-2 !py-1 text-xs" onClick={() => setRestocking(alert)}>
-                          <Plus className="h-3.5 w-3.5" /> Restock
-                        </button>
-                      )}
-                      {alert.kind === 'model' && (
-                        <>
-                          <button
-                            className="btn-secondary !px-2 !py-1 text-xs"
-                            title="Set the minimum stock threshold for this model"
-                            onClick={() => setThresholdEdit(alert)}
-                          >
-                            Threshold
-                          </button>
-                          <button className="btn-primary !px-2 !py-1 text-xs" onClick={() => setIntake(alert)}>
-                            <ScanBarcode className="h-3.5 w-3.5" /> IMEI intake
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ResponsiveTable
+          data={filtered}
+          rowKey={(alert) => alert.key}
+          minWidth="860px"
+          columns={[
+            {
+              key: 'item',
+              header: 'Item',
+              render: (alert) => (
+                <div>
+                  <div className="font-medium text-slate-200">{alert.name}</div>
+                  {alert.kind === 'accessory' && <div className="font-mono text-[10px] text-slate-500">{alert.detail}</div>}
+                </div>
+              ),
+            },
+            { key: 'type', header: 'Type', render: (alert) => (alert.kind === 'accessory' ? 'Accessory' : 'Serialized') },
+            { key: 'branch', header: 'Branch', render: (alert) => alert.branch_id },
+            {
+              key: 'status',
+              header: 'Status',
+              render: (alert) => (
+                <span
+                  className={`badge ${alert.status === 'out' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}
+                >
+                  {alert.status === 'out' ? 'Out of stock' : 'Low stock'}
+                </span>
+              ),
+            },
+            {
+              key: 'onhand',
+              header: 'On hand',
+              align: 'right',
+              render: (alert) => <span className="font-semibold text-slate-200">{alert.qty_on_hand}</span>,
+            },
+            { key: 'threshold', header: 'Threshold', align: 'right', render: (alert) => <span className="text-slate-500">{alert.threshold}</span> },
+            {
+              key: 'suggested',
+              header: 'Suggested order',
+              align: 'right',
+              render: (alert) => <span className="font-semibold text-emerald-300">{alert.suggested_qty}</span>,
+            },
+            {
+              key: 'actions',
+              header: '',
+              align: 'right',
+              nowrap: true,
+              render: (alert) => (
+                <div className="flex justify-end gap-1">
+                  {alert.kind === 'accessory' && (
+                    <button className="btn-primary !px-2 !py-1 text-xs" onClick={() => setRestocking(alert)}>
+                      <Plus className="h-3.5 w-3.5" /> Restock
+                    </button>
+                  )}
+                  {alert.kind === 'model' && (
+                    <>
+                      <button
+                        className="btn-secondary !px-2 !py-1 text-xs"
+                        title="Set the minimum stock threshold for this model"
+                        onClick={() => setThresholdEdit(alert)}
+                      >
+                        Threshold
+                      </button>
+                      <button className="btn-primary !px-2 !py-1 text-xs" onClick={() => setIntake(alert)}>
+                        <ScanBarcode className="h-3.5 w-3.5" /> IMEI intake
+                      </button>
+                    </>
+                  )}
+                </div>
+              ),
+            },
+          ]}
+          mobileCard={(alert) => (
+            <div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-slate-100">{alert.name}</div>
+                  {alert.kind === 'accessory' && (
+                    <div className="truncate font-mono text-[10px] text-slate-500">{alert.detail}</div>
+                  )}
+                </div>
+                <span
+                  className={`badge shrink-0 ${alert.status === 'out' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}
+                >
+                  {alert.status === 'out' ? 'Out of stock' : 'Low stock'}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-x-2 gap-y-1 text-xs">
+                <span className="text-slate-500">On hand</span>
+                <span className="text-slate-500">Threshold</span>
+                <span className="text-slate-500">Order</span>
+                <span className="font-semibold text-slate-200">{alert.qty_on_hand}</span>
+                <span className="text-slate-400">{alert.threshold}</span>
+                <span className="font-semibold text-emerald-300">{alert.suggested_qty}</span>
+              </div>
+              <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-navy-700 pt-2">
+                {alert.kind === 'accessory' && (
+                  <button className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={() => setRestocking(alert)}>
+                    <Plus className="h-3.5 w-3.5" /> Restock
+                  </button>
+                )}
+                {alert.kind === 'model' && (
+                  <>
+                    <button className="btn-secondary !px-2.5 !py-1.5 text-xs" onClick={() => setThresholdEdit(alert)}>
+                      Threshold
+                    </button>
+                    <button className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={() => setIntake(alert)}>
+                      <ScanBarcode className="h-3.5 w-3.5" /> IMEI intake
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        />
       )}
 
       {restocking && <RestockAccessoryModal alert={restocking} onClose={() => setRestocking(null)} />}
@@ -358,8 +414,22 @@ function RestockAccessoryModal({ alert, onClose }: { alert: LowStockAlert; onClo
   }
 
   return (
-    <Modal open onClose={onClose} title={`Restock — ${alert.name}`}>
-      <form onSubmit={submit} className="space-y-3">
+    <Modal
+      open
+      onClose={onClose}
+      title={`Restock — ${alert.name}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="restock-form" className="btn-primary" disabled={busy}>
+            {busy ? 'Restocking…' : 'Restock'}
+          </button>
+        </div>
+      }
+    >
+      <form id="restock-form" onSubmit={submit} className="space-y-3">
         <div>
           <label className="label">Quantity to add</label>
           <input type="number" min={1} className="input" value={qty} onChange={(e) => setQty(e.target.value)} autoFocus />
@@ -368,14 +438,6 @@ function RestockAccessoryModal({ alert, onClose }: { alert: LowStockAlert; onClo
           Current on hand: <span className="font-semibold text-slate-300">{alert.qty_on_hand}</span> · Suggested order:{' '}
           <span className="font-semibold text-emerald-300">{alert.suggested_qty}</span>
         </p>
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            {busy ? 'Restocking…' : 'Restock'}
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -431,8 +493,23 @@ function ModelIntakeModal({ alert, onClose }: { alert: LowStockAlert; onClose: (
   }
 
   return (
-    <Modal open onClose={onClose} title={`IMEI intake — ${alert.name}`} wide>
-      <form onSubmit={submit} className="space-y-3">
+    <Modal
+      open
+      onClose={onClose}
+      title={`IMEI intake — ${alert.name}`}
+      wide
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="model-intake-form" className="btn-primary" disabled={busy}>
+            <ScanBarcode className="h-4 w-4" /> {busy ? 'Adding…' : `Add ${parsed.length || ''} Unit${parsed.length === 1 ? '' : 's'}`}
+          </button>
+        </div>
+      }
+    >
+      <form id="model-intake-form" onSubmit={submit} className="space-y-3">
         <div>
           <label className="label">IMEI / serial numbers — one per line *</label>
           <textarea
@@ -450,14 +527,6 @@ function ModelIntakeModal({ alert, onClose }: { alert: LowStockAlert; onClose: (
           </p>
         )}
         {error && <p className="text-xs text-red-300">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            <ScanBarcode className="h-4 w-4" /> {busy ? 'Adding…' : `Add ${parsed.length || ''} Unit${parsed.length === 1 ? '' : 's'}`}
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -487,8 +556,22 @@ function ThresholdModal({ alert, onClose }: { alert: LowStockAlert; onClose: () 
   }
 
   return (
-    <Modal open onClose={onClose} title={`Stock threshold — ${alert.name}`}>
-      <form onSubmit={submit} className="space-y-3">
+    <Modal
+      open
+      onClose={onClose}
+      title={`Stock threshold — ${alert.name}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="threshold-form" className="btn-primary" disabled={busy}>
+            Save threshold
+          </button>
+        </div>
+      }
+    >
+      <form id="threshold-form" onSubmit={submit} className="space-y-3">
         <div>
           <label className="label">Minimum units to keep in stock</label>
           <input type="number" min={0} className="input" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
@@ -497,14 +580,6 @@ function ThresholdModal({ alert, onClose }: { alert: LowStockAlert; onClose: () 
           An alert appears when saleable units of this model reach this number. Default is{' '}
           <span className="font-semibold text-slate-300">{settings.min_model_stock ?? 2}</span> — this overrides it per model.
         </p>
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            Save threshold
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -572,14 +647,14 @@ function SerializedTab() {
 
   return (
     <div className="card">
-      <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
+      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:flex-wrap sm:items-center">
         <input
-          className="input w-64"
+          className="input w-full sm:w-64"
           placeholder="Search IMEI / serial / model…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className="input w-40" value={brand} onChange={(e) => setBrand(e.target.value)}>
+        <select className="input w-full sm:w-40" value={brand} onChange={(e) => setBrand(e.target.value)}>
           <option value="">All brands</option>
           {brands.map((b) => (
             <option key={b} value={b}>
@@ -587,7 +662,7 @@ function SerializedTab() {
             </option>
           ))}
         </select>
-        <select className="input w-40" value={condition} onChange={(e) => setCondition(e.target.value)}>
+        <select className="input w-full sm:w-40" value={condition} onChange={(e) => setCondition(e.target.value)}>
           <option value="">All conditions</option>
           {CONDITION_OPTIONS.map((c) => (
             <option key={c} value={c}>
@@ -595,7 +670,7 @@ function SerializedTab() {
             </option>
           ))}
         </select>
-        <select className="input w-40" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select className="input w-full sm:w-40" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">All statuses</option>
           {STATUS_OPTIONS.map((s) => (
             <option key={s} value={s}>
@@ -607,65 +682,91 @@ function SerializedTab() {
           <input type="checkbox" checked={lowBattery} onChange={(e) => setLowBattery(e.target.checked)} />
           <Battery className="h-3.5 w-3.5 text-amber-400" /> Battery &lt; 80%
         </label>
-        <div className="flex-1" />
+        <div className="hidden flex-1 sm:block" />
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
           <PackagePlus className="h-4 w-4" /> Add Stock
         </button>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[900px]">
-          <thead>
-            <tr>
-              <th className="th">IMEI / Serial</th>
-              <th className="th">Device</th>
-              <th className="th">Condition</th>
-              <th className="th">Battery</th>
-              <th className="th">Carrier</th>
-              {canViewCosts && <th className="th text-right">Cost</th>}
-              <th className="th text-right">Price</th>
-              <th className="th">Status</th>
-              <th className="th">Updated</th>
-              {canManage && <th className="th" />}
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((unit) => (
-              <tr key={unit.id} className="hover:bg-navy-800/50">
-                <td className="td">
-                  <div className="font-mono text-xs text-emerald-300">{unit.imei_1 || unit.serial_number || '—'}</div>
-                  {unit.imei_2 && <div className="font-mono text-[10px] text-slate-500">2nd: {unit.imei_2}</div>}
-                </td>
-                <td className="td">
-                  <div className="font-medium text-slate-200">
-                    {unit.brand} {unit.model}
-                  </div>
-                  <div className="text-[10px] text-slate-500">
-                    {[unit.storage, unit.ram, unit.color].filter(Boolean).join(' • ')}
-                  </div>
-                  {unit.trade_in_customer && (
-                    <div className="text-[10px] text-fuchsia-300">Trade-in from {unit.trade_in_customer}</div>
-                  )}
-                </td>
-                <td className="td">{unit.condition}</td>
-                <td className="td">
-                  {unit.battery_health_pct != null ? (
-                    <span className={unit.battery_health_pct < 80 ? 'text-amber-300' : 'text-slate-300'}>
-                      {unit.battery_health_pct}%
-                    </span>
-                  ) : (
-                    '—'
-                  )}
-                </td>
-                <td className="td">{unit.carrier_lock_status}</td>
-                {canViewCosts && <td className="td text-right">{formatMoney(unit.cost_price, symbol)}</td>}
-                <td className="td text-right font-semibold text-emerald-300">
-                  {formatMoney(unit.selling_price, symbol)}
-                </td>
-                <td className="td">{statusBadge(unit.status)}</td>
-                <td className="td text-xs">{formatDateTime(unit.updated_at)}</td>
-                {canManage && (
-                  <td className="td text-right">
+      <ResponsiveTable
+        data={filtered}
+        rowKey={(unit) => unit.id}
+        minWidth="900px"
+        emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">No devices match the current filters.</p>}
+        columns={[
+          {
+            key: 'imei',
+            header: 'IMEI / Serial',
+            nowrap: true,
+            render: (unit) => (
+              <div>
+                <div className="font-mono text-xs text-emerald-300">{unit.imei_1 || unit.serial_number || '—'}</div>
+                {unit.imei_2 && <div className="font-mono text-[10px] text-slate-500">2nd: {unit.imei_2}</div>}
+              </div>
+            ),
+          },
+          {
+            key: 'device',
+            header: 'Device',
+            render: (unit) => (
+              <div>
+                <div className="font-medium text-slate-200">
+                  {unit.brand} {unit.model}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {[unit.storage, unit.ram, unit.color].filter(Boolean).join(' • ')}
+                </div>
+                {unit.trade_in_customer && (
+                  <div className="text-[10px] text-fuchsia-300">Trade-in from {unit.trade_in_customer}</div>
+                )}
+              </div>
+            ),
+          },
+          { key: 'condition', header: 'Condition', render: (unit) => unit.condition },
+          {
+            key: 'battery',
+            header: 'Battery',
+            render: (unit) =>
+              unit.battery_health_pct != null ? (
+                <span className={unit.battery_health_pct < 80 ? 'text-amber-300' : 'text-slate-300'}>
+                  {unit.battery_health_pct}%
+                </span>
+              ) : (
+                '—'
+              ),
+          },
+          { key: 'carrier', header: 'Carrier', render: (unit) => unit.carrier_lock_status },
+          ...(canViewCosts
+            ? ([
+                {
+                  key: 'cost',
+                  header: 'Cost',
+                  align: 'right' as const,
+                  render: (unit: SerializedUnit) => formatMoney(unit.cost_price, symbol),
+                },
+              ] as Column<SerializedUnit>[])
+            : []),
+          {
+            key: 'price',
+            header: 'Price',
+            align: 'right',
+            render: (unit) => <span className="font-semibold text-emerald-300">{formatMoney(unit.selling_price, symbol)}</span>,
+          },
+          { key: 'status', header: 'Status', render: (unit) => statusBadge(unit.status) },
+          {
+            key: 'updated',
+            header: 'Updated',
+            nowrap: true,
+            render: (unit) => <span className="text-xs">{formatDateTime(unit.updated_at)}</span>,
+          },
+          ...(canManage
+            ? ([
+                {
+                  key: 'actions',
+                  header: '',
+                  align: 'right' as const,
+                  nowrap: true,
+                  render: (unit: SerializedUnit) => (
                     <div className="flex justify-end gap-1">
                       <button
                         className="btn-ghost !p-1"
@@ -694,11 +795,7 @@ function SerializedTab() {
                           <CheckCircle2 className="h-3.5 w-3.5" /> Approve
                         </button>
                       )}
-                      <button
-                        className="btn-ghost !p-1"
-                        title="Edit"
-                        onClick={() => setEditing(unit)}
-                      >
+                      <button className="btn-ghost !p-1" title="Edit" onClick={() => setEditing(unit)}>
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
                       {unit.status === 'in_stock' && (
@@ -711,16 +808,91 @@ function SerializedTab() {
                         </button>
                       )}
                     </div>
-                  </td>
+                  ),
+                },
+              ] as Column<SerializedUnit>[])
+            : []),
+        ]}
+        mobileCard={(unit) => (
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold text-slate-100">
+                  {unit.brand} {unit.model}
+                </div>
+                <div className="truncate font-mono text-[11px] text-emerald-300">
+                  {unit.imei_1 || unit.serial_number || '—'}
+                </div>
+              </div>
+              {statusBadge(unit.status)}
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+              <span className="text-slate-500">Condition</span>
+              <span className="text-right text-slate-300">{unit.condition}</span>
+              <span className="text-slate-500">Battery</span>
+              <span className="text-right text-slate-300">
+                {unit.battery_health_pct != null ? `${unit.battery_health_pct}%` : '—'}
+              </span>
+              <span className="text-slate-500">Carrier</span>
+              <span className="text-right text-slate-300">{unit.carrier_lock_status}</span>
+              {canViewCosts && (
+                <>
+                  <span className="text-slate-500">Cost</span>
+                  <span className="text-right text-slate-300">{formatMoney(unit.cost_price, symbol)}</span>
+                </>
+              )}
+              <span className="text-slate-500">Price</span>
+              <span className="text-right font-semibold text-emerald-300">{formatMoney(unit.selling_price, symbol)}</span>
+              {unit.imei_2 && (
+                <>
+                  <span className="text-slate-500">IMEI 2</span>
+                  <span className="truncate text-right font-mono text-[10px] text-slate-400">{unit.imei_2}</span>
+                </>
+              )}
+            </div>
+            {unit.trade_in_customer && (
+              <p className="mt-1 text-[10px] text-fuchsia-300">Trade-in from {unit.trade_in_customer}</p>
+            )}
+            {canManage && (
+              <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-navy-700 pt-2">
+                <button
+                  className="btn-secondary !px-2.5 !py-1.5 text-xs"
+                  onClick={() =>
+                    setLabel({
+                      title: `${unit.brand} ${unit.model}`,
+                      subtitle: [unit.storage, unit.color].filter(Boolean).join(' • ') || unit.condition,
+                      barcode: unit.imei_1 || unit.serial_number || unit.id,
+                      price: unit.selling_price,
+                    })
+                  }
+                >
+                  <Printer className="h-3.5 w-3.5" /> Label
+                </button>
+                {unit.status === 'trade_in_pending_check' && (
+                  <button
+                    className="btn-primary !px-2.5 !py-1.5 text-xs"
+                    onClick={() => {
+                      updateSerializedUnit(unit.id, { status: 'in_stock' })
+                        .then(() => toast('success', 'Trade-in approved — device is now in stock'))
+                        .catch((error: Error) => toast('error', error.message));
+                    }}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                  </button>
                 )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {filtered.length === 0 && (
-          <p className="px-3 py-8 text-center text-xs text-slate-500">No devices match the current filters.</p>
+                <button className="btn-secondary !px-2.5 !py-1.5 text-xs" onClick={() => setEditing(unit)}>
+                  <Pencil className="h-3.5 w-3.5" /> Edit
+                </button>
+                {unit.status === 'in_stock' && (
+                  <button className="btn-danger !px-2.5 !py-1.5 text-xs" onClick={() => setRemoving(unit)}>
+                    <Trash2 className="h-3.5 w-3.5" /> Remove
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
-      </div>
+      />
 
       <AddStockModal open={showAdd} onClose={() => setShowAdd(false)} />
       {editing && (
@@ -834,8 +1006,23 @@ function AddStockModal({ open, onClose }: { open: boolean; onClose: () => void }
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Add Stock — Serialized Devices" wide>
-      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-3">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Add Stock — Serialized Devices"
+      wide
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="add-stock-form" className="btn-primary" disabled={busy}>
+            <ScanBarcode className="h-4 w-4" /> {busy ? 'Adding…' : `Add ${parsed.length || ''} Device${parsed.length === 1 ? '' : 's'}`}
+          </button>
+        </div>
+      }
+    >
+      <form id="add-stock-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-3">
         <div>
           <label className="label">Brand *</label>
           <input className="input" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Apple, Samsung, HP…" />
@@ -903,14 +1090,6 @@ function AddStockModal({ open, onClose }: { open: boolean; onClose: () => void }
           </p>
         </div>
         {error && <p className="text-xs text-red-300 sm:col-span-3">{error}</p>}
-        <div className="flex justify-end gap-2 sm:col-span-3">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            <ScanBarcode className="h-4 w-4" /> {busy ? 'Adding…' : `Add ${parsed.length || ''} Device${parsed.length === 1 ? '' : 's'}`}
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -950,8 +1129,22 @@ function EditUnitModal({
   }
 
   return (
-    <Modal open onClose={onClose} title={`Edit ${unit.brand} ${unit.model}`}>
-      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit ${unit.brand} ${unit.model}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="edit-unit-form" className="btn-primary" disabled={busy}>
+            Save
+          </button>
+        </div>
+      }
+    >
+      <form id="edit-unit-form" onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className="label">Selling price</label>
           <input type="number" min={0} step={0.01} className="input" value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} />
@@ -983,14 +1176,6 @@ function EditUnitModal({
         <div>
           <label className="label">Battery health %</label>
           <input type="number" min={1} max={100} className="input" value={battery} onChange={(e) => setBattery(e.target.value)} />
-        </div>
-        <div className="flex items-end justify-end gap-2 sm:col-span-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            Save
-          </button>
         </div>
       </form>
     </Modal>
@@ -1047,16 +1232,133 @@ function AccessoriesTab() {
     );
   }
 
+  const accessoryActions = (product: Product) => (
+    <div className="flex items-center justify-end gap-1">
+      <button
+        className="btn-secondary !px-2 !py-1 text-xs"
+        title="Print label"
+        onClick={() =>
+          setLabel({
+            title: product.name,
+            subtitle: product.category,
+            barcode: product.barcode || product.sku,
+            price: product.selling_price,
+          })
+        }
+      >
+        <Printer className="h-3.5 w-3.5" /> Label
+      </button>
+      <button
+        className="btn-secondary !px-2 !py-1 text-xs text-emerald-400"
+        title="Quick restock (+1)"
+        onClick={() =>
+          void adjustStock(product.id, 1, 'restock', settings.branch_id).then(() => toast('success', `+1 ${product.name}`))
+        }
+      >
+        <Plus className="h-4 w-4" /> +1
+      </button>
+      {canManage && (
+        <>
+          <button
+            className="btn-secondary !px-2 !py-1 text-xs"
+            title="Stock adjustment"
+            onClick={() => setAdjusting({ product, mode: 'adjust' })}
+          >
+            <Wrench className="h-3.5 w-3.5" /> Adjust
+          </button>
+          <button className="btn-secondary !px-2 !py-1 text-xs" title="Edit" onClick={() => setEditing(product)}>
+            <Edit3 className="h-3.5 w-3.5" /> Edit
+          </button>
+        </>
+      )}
+    </div>
+  );
+
+  const accessoryColumns: Column<Product>[] = [
+    {
+      key: 'sku',
+      header: 'SKU / Barcode',
+      nowrap: true,
+      render: (product) => (
+        <div>
+          <div className="font-mono text-xs text-sky-300">{product.sku}</div>
+          {product.barcode && <div className="font-mono text-[10px] text-slate-500">{product.barcode}</div>}
+        </div>
+      ),
+    },
+    {
+      key: 'name',
+      header: 'Name',
+      render: (product) => (
+        <div>
+          <div className="font-medium text-slate-200">{product.name}</div>
+          <div className="text-[10px] text-slate-500">{product.category}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'compatible',
+      header: 'Compatible with',
+      render: (product) => (
+        <div className="flex max-w-64 flex-wrap gap-1">
+          {(product.compatible_models ?? []).slice(0, 3).map((model) => (
+            <span key={model} className="badge bg-navy-700 text-slate-300">
+              {model}
+            </span>
+          ))}
+          {(product.compatible_models ?? []).length > 3 && (
+            <span className="badge bg-navy-700 text-slate-400">+{(product.compatible_models ?? []).length - 3}</span>
+          )}
+          {(product.compatible_models ?? []).length === 0 && <span className="text-xs text-slate-600">—</span>}
+        </div>
+      ),
+    },
+    ...(canViewCosts
+      ? ([
+          {
+            key: 'cost',
+            header: 'Cost',
+            align: 'right' as const,
+            render: (product: Product) => formatMoney(product.cost_price, symbol),
+          },
+        ] as Column<Product>[])
+      : []),
+    {
+      key: 'price',
+      header: 'Price',
+      align: 'right' as const,
+      nowrap: true,
+      render: (product) => <span className="font-semibold text-emerald-300">{formatMoney(product.selling_price, symbol)}</span>,
+    },
+    {
+      key: 'qty',
+      header: 'Qty',
+      align: 'right' as const,
+      nowrap: true,
+      render: (product) => {
+        const low = product.quantity_on_hand <= product.reorder_level;
+        return (
+          <>
+            <span className={`font-bold ${low ? 'text-red-300' : 'text-slate-200'}`}>{product.quantity_on_hand}</span>
+            {low && <span className="badge ml-1 bg-red-500/15 text-red-300">low</span>}
+          </>
+        );
+      },
+    },
+    { key: 'reorder', header: 'Reorder at', align: 'right' as const, render: (product) => <span className="text-slate-500">{product.reorder_level}</span> },
+    { key: 'actions', header: '', align: 'right' as const, nowrap: true, render: (product) => accessoryActions(product) },
+  ];
+
   return (
     <div className="card">
-      <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
+      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:flex-wrap sm:items-center">
         <input
-          className="input w-72"
+          className="input w-full sm:w-72"
           placeholder="Search name / SKU / barcode…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className="input !w-56" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+        <select className="input w-full sm:w-56" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
           <option value="">All categories</option>
           {categoryOptions.map((category) => (
             <option key={category} value={category}>
@@ -1064,110 +1366,67 @@ function AccessoriesTab() {
             </option>
           ))}
         </select>
-        <div className="flex-1" />
+        <div className="hidden flex-1 sm:block" />
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
           <Plus className="h-4 w-4" /> Add Accessory
         </button>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[820px]">
-          <thead>
-            <tr>
-              <th className="th">SKU / Barcode</th>
-              <th className="th">Name</th>
-              <th className="th">Compatible with</th>
-              {canViewCosts && <th className="th text-right">Cost</th>}
-              <th className="th text-right">Price</th>
-              <th className="th text-right">Qty</th>
-              <th className="th text-right">Reorder at</th>
-              <th className="th" />
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((product) => {
-              const low = product.quantity_on_hand <= product.reorder_level;
-              return (
-                <tr key={product.id} className="hover:bg-navy-800/50">
-                  <td className="td">
-                    <div className="font-mono text-xs text-sky-300">{product.sku}</div>
-                    {product.barcode && <div className="font-mono text-[10px] text-slate-500">{product.barcode}</div>}
-                  </td>
-                  <td className="td">
-                    <div className="font-medium text-slate-200">{product.name}</div>
-                    <div className="text-[10px] text-slate-500">{product.category}</div>
-                  </td>
-                  <td className="td">
-                    <div className="flex max-w-64 flex-wrap gap-1">
-                      {(product.compatible_models ?? []).slice(0, 3).map((model) => (
-                        <span key={model} className="badge bg-navy-700 text-slate-300">
-                          {model}
-                        </span>
-                      ))}
-                      {(product.compatible_models ?? []).length > 3 && (
-                        <span className="badge bg-navy-700 text-slate-400">+{(product.compatible_models ?? []).length - 3}</span>
-                      )}
-                    </div>
-                  </td>
-                  {canViewCosts && <td className="td text-right">{formatMoney(product.cost_price, symbol)}</td>}
-                  <td className="td text-right font-semibold text-emerald-300">{formatMoney(product.selling_price, symbol)}</td>
-                  <td className="td text-right">
-                    <span className={`font-bold ${low ? 'text-red-300' : 'text-slate-200'}`}>{product.quantity_on_hand}</span>
-                    {low && <span className="badge ml-1 bg-red-500/15 text-red-300">low</span>}
-                  </td>
-                  <td className="td text-right text-slate-500">{product.reorder_level}</td>
-                  <td className="td">
-                    <div className="flex justify-end gap-1">
-                      <button
-                        className="btn-ghost !p-1"
-                        title="Print label"
-                        onClick={() =>
-                          setLabel({
-                            title: product.name,
-                            subtitle: product.category,
-                            barcode: product.barcode || product.sku,
-                            price: product.selling_price,
-                          })
-                        }
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        className="btn-ghost !p-1 text-emerald-400"
-                        title="Quick restock (+1)"
-                        onClick={() =>
-                          void adjustStock(product.id, 1, 'restock', settings.branch_id).then(() =>
-                            toast('success', `+1 ${product.name}`),
-                          )
-                        }
-                      >
-                        <Plus className="h-4 w-4" />
-                      </button>
-                      {canManage && (
-                        <button
-                          className="btn-ghost !p-1"
-                          title="Stock adjustment"
-                          onClick={() => setAdjusting({ product, mode: 'adjust' })}
-                        >
-                          <Wrench className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      {canManage && (
-                        <button className="btn-ghost !p-1" title="Edit" onClick={() => setEditing(product)}>
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {filtered.length === 0 && (
-          <p className="px-3 py-8 text-center text-xs text-slate-500">No accessories match the current search.</p>
-        )}
-      </div>
+      <ResponsiveTable
+        data={filtered}
+        columns={accessoryColumns}
+        rowKey={(product) => product.id}
+        minWidth="820px"
+        emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">No accessories match the current search.</p>}
+        mobileCard={(product) => {
+          const low = product.quantity_on_hand <= product.reorder_level;
+          return (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-mono text-xs text-sky-300">{product.sku}</div>
+                  <div className="font-medium text-slate-200">{product.name}</div>
+                  <div className="text-[10px] text-slate-500">{product.category}</div>
+                </div>
+                {low && <span className="badge shrink-0 bg-red-500/15 text-red-300">low</span>}
+              </div>
+              {(product.compatible_models ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {(product.compatible_models ?? []).slice(0, 4).map((model) => (
+                    <span key={model} className="badge bg-navy-700 text-slate-300">
+                      {model}
+                    </span>
+                  ))}
+                  {(product.compatible_models ?? []).length > 4 && (
+                    <span className="badge bg-navy-700 text-slate-400">+{(product.compatible_models ?? []).length - 4}</span>
+                  )}
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <div className="text-[10px] text-slate-500">Price</div>
+                  <div className="text-xs font-semibold text-emerald-300">{formatMoney(product.selling_price, symbol)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">Qty</div>
+                  <div className={`text-xs font-bold ${low ? 'text-red-300' : 'text-slate-200'}`}>{product.quantity_on_hand}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">Reorder at</div>
+                  <div className="text-xs text-slate-400">{product.reorder_level}</div>
+                </div>
+                {canViewCosts && (
+                  <div className="col-span-3">
+                    <div className="text-[10px] text-slate-500">Cost</div>
+                    <div className="text-xs text-slate-400">{formatMoney(product.cost_price, symbol)}</div>
+                  </div>
+                )}
+              </div>
+              <div className="border-t border-navy-700 pt-2">{accessoryActions(product)}</div>
+            </div>
+          );
+        }}
+      />
 
       <AddAccessoryModal open={showAdd} onClose={() => setShowAdd(false)} />
       {editing && (
@@ -1253,8 +1512,22 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Add Accessory">
-      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Add Accessory"
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="add-accessory-form" className="btn-primary" disabled={busy}>
+            {busy ? 'Adding…' : 'Add Accessory'}
+          </button>
+        </div>
+      }
+    >
+      <form id="add-accessory-form" onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className="label">SKU *</label>
           <input className="input" value={sku} onChange={(e) => setSku(e.target.value)} placeholder="CHG-USB-C-20W" />
@@ -1314,14 +1587,6 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
           />
         </div>
         {error && <p className="text-xs text-red-300 sm:col-span-2">{error}</p>}
-        <div className="flex justify-end gap-2 sm:col-span-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            {busy ? 'Adding…' : 'Add Accessory'}
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -1365,8 +1630,22 @@ function EditAccessoryModal({
   }
 
   return (
-    <Modal open onClose={onClose} title={`Edit ${product.sku}`}>
-      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit ${product.sku}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="edit-accessory-form" className="btn-primary" disabled={busy}>
+            Save
+          </button>
+        </div>
+      }
+    >
+      <form id="edit-accessory-form" onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
           <label className="label">Name</label>
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
@@ -1407,14 +1686,6 @@ function EditAccessoryModal({
             placeholder={`${Number(reorder) * 2 || 10} (default: reorder × 2)`}
           />
         </div>
-        <div className="flex justify-end gap-2 sm:col-span-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            Save
-          </button>
-        </div>
       </form>
     </Modal>
   );
@@ -1449,8 +1720,22 @@ function AdjustStockModal({
   }
 
   return (
-    <Modal open onClose={onClose} title={`${mode === 'restock' ? 'Restock' : 'Adjust stock'} — ${product.name}`}>
-      <form onSubmit={submit} className="space-y-3">
+    <Modal
+      open
+      onClose={onClose}
+      title={`${mode === 'restock' ? 'Restock' : 'Adjust stock'} — ${product.name}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="adjust-stock-form" className="btn-primary" disabled={busy}>
+            Apply
+          </button>
+        </div>
+      }
+    >
+      <form id="adjust-stock-form" onSubmit={submit} className="space-y-3">
         <div>
           <label className="label">{mode === 'restock' ? 'Quantity to add' : 'Change (+intake / −adjustment)'}</label>
           <input type="number" step={1} className="input" value={qty} onChange={(e) => setQty(e.target.value)} autoFocus />
@@ -1463,14 +1748,6 @@ function AdjustStockModal({
           Current on hand: <span className="font-semibold text-slate-300">{product.quantity_on_hand}</span> →{' '}
           <span className="font-semibold text-emerald-300">{product.quantity_on_hand + (Number(qty) || 0)}</span>
         </p>
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy}>
-            Apply
-          </button>
-        </div>
       </form>
     </Modal>
   );
