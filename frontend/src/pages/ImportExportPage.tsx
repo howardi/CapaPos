@@ -183,7 +183,7 @@ function exportWorkbook(
   const completed = sales.filter((s) => s.status === 'completed');
   const gross = completed.reduce((sum, s) => sum + s.total, 0);
   const summary = [
-    ['CapaPOS Export'],
+    ['UchPOS Export'],
     ['Store', settings.store_name],
     ['Branch', settings.branch_name],
     ['Generated', new Date().toISOString()],
@@ -229,7 +229,7 @@ function exportWorkbook(
   }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(paymentRows), 'Payments');
 
-  XLSX.writeFile(wb, `capapos-export-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `uchpos-export-${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
 function downloadTemplate(kind: 'serialized' | 'accessory'): void {
@@ -240,7 +240,7 @@ function downloadTemplate(kind: 'serialized' | 'accessory'): void {
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Serialized Units');
-    XLSX.writeFile(wb, 'capapos-serialized-import-template.xlsx');
+    XLSX.writeFile(wb, 'uchpos-serialized-import-template.xlsx');
   } else {
     const rows = [
       ['sku', 'barcode', 'name', 'category', 'compatible_models', 'cost_price', 'selling_price', 'quantity_on_hand', 'reorder_level', 'branch_name'],
@@ -250,7 +250,7 @@ function downloadTemplate(kind: 'serialized' | 'accessory'): void {
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Accessories');
-    XLSX.writeFile(wb, 'capapos-accessories-import-template.xlsx');
+    XLSX.writeFile(wb, 'uchpos-accessories-import-template.xlsx');
   }
 }
 

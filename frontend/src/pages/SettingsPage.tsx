@@ -408,7 +408,7 @@ function BackupCard() {
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `capapos-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.download = `uchpos-backup-${new Date().toISOString().slice(0, 10)}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
       toast('success', 'Local backup downloaded — keep it somewhere safe');
@@ -435,7 +435,7 @@ function BackupCard() {
         action: 'backup_restored',
         entity_type: 'settings',
         after: { exported_at: (parsed as { exported_at?: string }).exported_at ?? '' },
-        reason: 'Local data replaced from a CapaPOS backup file',
+        reason: 'Local data replaced from a UchPOS backup file',
         actorId: user?.id ?? 'unknown',
         actorName: user?.display_name ?? 'Unknown',
       });

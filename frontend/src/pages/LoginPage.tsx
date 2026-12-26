@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CloudOff, KeyRound, Lock, LogIn, ScanBarcode, User, Wifi } from 'lucide-react';
+import { CloudOff, KeyRound, Lock, LogIn, User, Wifi } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../db/dexie';
 import { useSyncState } from '../context/SyncContext';
+import { BrandLogo } from '../components/BrandLogo';
 
 export function LoginPage() {
   const { login, offlineLogin } = useAuth();
@@ -69,13 +70,7 @@ export function LoginPage() {
     <div className="flex min-h-screen items-center justify-center bg-navy-950 p-4">
       <div className="w-full max-w-md">
         <div className="mb-6 flex items-center justify-center gap-3">
-          <div className="rounded-xl bg-emerald-500/10 p-3">
-            <ScanBarcode className="h-9 w-9 text-emerald-400" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold tracking-wide text-slate-100">CapaPOS</h1>
-            <p className="text-xs text-slate-500">Offline-first inventory & POS</p>
-          </div>
+          <BrandLogo variant="full" subtitle="Offline-first inventory & POS" />
         </div>
 
         <div className="card p-6">

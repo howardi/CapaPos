@@ -1,5 +1,6 @@
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../context/AuthContext';
+import { UchPOSMark } from './BrandLogo';
 import { formatDate, formatDateTime, formatMoney, warrantyExpiry } from '../lib/utils';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { PrintSettings, ReceiptFormat, Sale, StoreSettings } from '../lib/types';
@@ -38,7 +39,7 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
   };
 
   const divider = <div style={{ borderTop: '1px dashed #000', margin: '5px 0' }} />;
-  const receiptRef = `CapaPOS|${sale.receipt_no}|${sale.total}`;
+  const receiptRef = `UchPOS|${sale.receipt_no}|${sale.total}`;
 
   const line = (label: string, value: string, bold = false, size?: number) => (
     <div
@@ -57,9 +58,24 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
 
   const header = (
     <div style={{ textAlign: 'center' }}>
-      {print.show_logo && store.logo && (
-        <img src={store.logo} alt="logo" style={{ maxHeight: 40, margin: '0 auto 3px' }} />
-      )}
+      {print.show_logo &&
+        (store.logo ? (
+          <img src={store.logo} alt="logo" style={{ maxHeight: 40, margin: '0 auto 3px' }} />
+        ) : (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 5,
+              color: '#000',
+              marginBottom: 2,
+            }}
+          >
+            <UchPOSMark size={22} monochrome />
+            <span style={{ fontWeight: 700, fontSize: 16 }}>UchPOS</span>
+          </div>
+        ))}
       <div style={{ fontWeight: 'bold', fontSize: Math.round(fontSize * 1.25) }}>{store.store_name}</div>
       {print.header_subtitle && <div>{print.header_subtitle}</div>}
       {!print.header_subtitle && store.branch_name !== store.store_name && <div>{store.branch_name}</div>}
@@ -80,7 +96,7 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
   const tradeInBlock = (
     <>
       <div style={{ fontWeight: 'bold', marginTop: 2 }}>TRADE-IN / SWAP</div>
-      {sale.trade_ins!.map((t, index) => (
+      {(sale.trade_ins ?? []).map((t, index) => (
         <div key={index} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
           <span>
             Old: {t.brand} {t.model} ({t.imei_1})
@@ -97,7 +113,7 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
       </div>
       {line(
         'Balance paid',
-        formatMoney(sale.total - sale.trade_ins!.reduce((sum, t) => sum + t.agreed_value, 0), symbol),
+        formatMoney(sale.total - (sale.trade_ins ?? []).reduce((sum, t) => sum + t.agreed_value, 0), symbol),
       )}
     </>
   );
@@ -144,9 +160,7 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
         )}
         {divider}
         {print.show_warranty_terms && store.warranty_terms && <div>{store.warranty_terms}</div>}
-        {store.receipt_footer && (
-          <div style={{ textAlign: 'center', marginTop: 3 }}>{store.receipt_footer}</div>
-        )}
+        <div style={{ textAlign: 'center', marginTop: 3 }}>{store.receipt_footer || 'Powered by UchPOS'}</div>
         {print.show_qr_code && (
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: 5 }}>
             <QRCodeSVG value={receiptRef} size={format === 'thermal_80mm' ? 64 : 52} />
@@ -188,9 +202,15 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
     <div className="receipt invoice-a4" style={containerStyle}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, borderBottom: '2px solid #000', paddingBottom: 8 }}>
         <div>
-          {print.show_logo && store.logo && (
-            <img src={store.logo} alt="logo" style={{ maxHeight: 56, marginBottom: 4 }} />
-          )}
+          {print.show_logo &&
+            (store.logo ? (
+              <img src={store.logo} alt="logo" style={{ maxHeight: 56, marginBottom: 4 }} />
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#000', marginBottom: 4 }}>
+                <UchPOSMark size={30} monochrome />
+                <span style={{ fontWeight: 700, fontSize: fontSize + 3 }}>UchPOS</span>
+              </div>
+            ))}
           <div style={{ fontWeight: 'bold', fontSize: fontSize + 5 }}>{store.store_name}</div>
           {print.header_subtitle && <div>{print.header_subtitle}</div>}
           {!print.header_subtitle && store.branch_name !== store.store_name && <div>{store.branch_name}</div>}
@@ -247,7 +267,7 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 'auto', paddingTop: 28 }}>
         <div style={{ textAlign: 'center', fontSize: fontSize - 1 }}>
-          {store.receipt_footer && <div>{store.receipt_footer}</div>}
+          <div>{store.receipt_footer || 'Powered by UchPOS'}</div>
           {print.show_signature_line && (
             <div style={{ marginTop: 40 }}>
               <div style={{ width: 200, borderTop: '1px solid #000', paddingTop: 2 }}>Customer signature</div>

@@ -186,7 +186,7 @@ function LowStockTab() {
 
   function copyWhatsApp() {
     const text = [
-      '*CapaPOS Reorder List*',
+      '*UchPOS Reorder List*',
       ...filtered.map(
         (alert) =>
           `• ${alert.kind === 'accessory' ? '' : 'Model: '}${alert.name} (${alert.branch_id}) — ${

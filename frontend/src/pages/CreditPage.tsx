@@ -689,9 +689,7 @@ function CreditStatementView({
         </>
       )}
       {settings.warranty_terms && <div>{settings.warranty_terms}</div>}
-      {settings.receipt_footer && (
-        <div style={{ textAlign: 'center', marginTop: 3 }}>{settings.receipt_footer}</div>
-      )}
+      <div style={{ textAlign: 'center', marginTop: 3 }}>{settings.receipt_footer || 'Powered by UchPOS'}</div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 32 }}>
         <div style={{ width: 180, borderTop: '1px solid #000', paddingTop: 2, textAlign: 'center' }}>
           Customer signature

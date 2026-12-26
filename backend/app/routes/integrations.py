@@ -142,7 +142,7 @@ async def _build_export_tabs(db, user: dict[str, Any]) -> list[tuple[str, list[l
         (
             "Summary",
             [
-                ["CapaPOS Export"],
+                ["UchPOS Export"],
                 ["Generated", now_iso()],
                 [],
                 ["Completed sales", sales_total],
@@ -273,7 +273,7 @@ async def google_sheets_oauth_callback(
         await _save_token(get_db(), json.loads(creds.to_json()))
         body = (
             "<h3>Google Sheets connected</h3>"
-            "<p>CapaPOS can now export to and import from Google Sheets. "
+            "<p>UchPOS can now export to and import from Google Sheets. "
             "You can close this window.</p>"
         )
     except Exception as exc:  # noqa: BLE001
@@ -311,7 +311,7 @@ async def google_sheets_export(
             except HTTPException:
                 created = (
                     service.spreadsheets()
-                    .create(body={"properties": {"title": "CapaPOS Data"}})
+                    .create(body={"properties": {"title": "UchPOS Data"}})
                     .execute()
                 )
                 sheet_id = created["spreadsheetId"]

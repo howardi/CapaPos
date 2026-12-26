@@ -1209,7 +1209,7 @@ export async function exportBackup(): Promise<BackupFile> {
     db.audit_logs.toArray(),
   ]);
   return {
-    app: 'CapaPOS',
+    app: 'UchPOS',
     format_version: 3,
     exported_at: new Date().toISOString(),
     products,
@@ -1230,8 +1230,8 @@ export async function exportBackup(): Promise<BackupFile> {
 
 export async function restoreBackup(raw: unknown): Promise<void> {
   const file = raw as Partial<BackupFile> | null;
-  if (!file || file.app !== 'CapaPOS') {
-    throw new CapaPosError('Not a CapaPOS backup file');
+  if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
+    throw new CapaPosError('Not a UchPOS backup file');
   }
   if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 3) {
     throw new CapaPosError('Unsupported backup format version');

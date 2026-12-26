@@ -11,8 +11,9 @@ import {
   LogOut,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
-  ScanBarcode,
   ScrollText,
   Settings,
   ShieldCheck,
@@ -27,6 +28,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { useLowStockAlerts } from '../lib/lowStock';
+import { BrandLogo } from './BrandLogo';
 import { SyncBadge } from './SyncBadge';
 import { NotificationBell } from './NotificationBell';
 
@@ -78,6 +80,7 @@ export function Layout() {
   const { resolved, toggle } = useTheme();
   const lowStockAlerts = useLowStockAlerts();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
 
   const isOnline = syncState.online && !offline;
@@ -87,23 +90,28 @@ export function Layout() {
     [user],
   );
 
-  const title = PAGE_TITLES[location.pathname] ?? 'CapaPOS';
+  const title = PAGE_TITLES[location.pathname] ?? 'UchPOS';
 
   const sidebarContent = (
     <>
-      <div className="flex items-center gap-2.5 border-b border-navy-700 px-4 py-4">
-        <ScanBarcode className="h-7 w-7 text-emerald-400" />
-        <div className="min-w-0">
-          <div className="text-sm font-bold tracking-wide text-slate-100">CapaPOS</div>
-          <div className="truncate text-[10px] text-slate-500">{settings.store_name}</div>
-        </div>
-        <button
-          className="btn-ghost ml-auto !px-2 lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-          aria-label="Close menu"
-        >
-          <X className="h-4 w-4" />
-        </button>
+      <div className={`flex items-center gap-2.5 border-b border-navy-700 py-4 ${collapsed ? 'justify-center px-2' : 'px-4'}`}>
+        {collapsed ? (
+          <BrandLogo variant="icon" size={28} />
+        ) : (
+          <>
+            <div className="min-w-0">
+              <BrandLogo variant="compact" />
+              <div className="mt-1 truncate text-[10px] text-slate-500">{settings.store_name}</div>
+            </div>
+            <button
+              className="btn-ghost ml-auto !px-2 lg:hidden"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close menu"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </>
+        )}
       </div>
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
         {navItems.map((item) => {
@@ -122,8 +130,11 @@ export function Layout() {
               to={item.to}
               end={item.to === '/'}
               onClick={() => setSidebarOpen(false)}
+              title={collapsed ? item.label : undefined}
               className={({ isActive }) =>
                 `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                  collapsed ? 'justify-center px-2' : ''
+                } ${
                   isActive
                     ? 'bg-emerald-500/15 font-semibold text-emerald-300'
                     : 'text-slate-400 hover:bg-navy-800 hover:text-slate-200'
@@ -131,8 +142,8 @@ export function Layout() {
               }
             >
               <Icon className="h-4 w-4 shrink-0" />
-              <span className="flex-1">{item.label}</span>
-              {count > 0 && (
+              {!collapsed && <span className="flex-1">{item.label}</span>}
+              {!collapsed && count > 0 && (
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
                     item.badge === 'conflicts' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'
@@ -146,7 +157,7 @@ export function Layout() {
         })}
       </nav>
       <div className="border-t border-navy-700 px-3 py-3">
-        <div className="mb-2 flex items-center gap-2 px-1">
+        <div className={`mb-2 flex items-center gap-2 px-1 ${collapsed ? 'justify-center' : ''}`}>
           <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy-700 text-xs font-bold text-emerald-300">
             {user?.display_name?.slice(0, 2).toUpperCase() ?? '??'}
             <span
@@ -156,17 +167,19 @@ export function Layout() {
               title={isOnline ? 'Online — syncing' : 'Offline — changes are queued locally'}
             />
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-slate-200">{user?.display_name}</div>
-            <div className="truncate text-[10px] text-slate-500">
-              {user?.role.replace('_', ' ')}
-              {isOnline ? '' : ' • offline'}
+          {!collapsed && (
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-slate-200">{user?.display_name}</div>
+              <div className="truncate text-[10px] text-slate-500">
+                {user?.role.replace('_', ' ')}
+                {isOnline ? '' : ' • offline'}
+              </div>
             </div>
-          </div>
+          )}
         </div>
-        <div className="flex gap-1">
-          <button className="btn-ghost flex-1" onClick={lock}>
-            <Lock className="h-4 w-4" /> Lock
+        <div className={`flex gap-1 ${collapsed ? 'flex-col' : ''}`}>
+          <button className="btn-ghost flex-1" onClick={lock} title={collapsed ? 'Lock' : undefined}>
+            <Lock className="h-4 w-4" /> {!collapsed && 'Lock'}
           </button>
           <button
             className="btn-ghost flex-1"
@@ -177,8 +190,9 @@ export function Layout() {
                 logout();
               }
             }}
+            title={collapsed ? 'Logout' : undefined}
           >
-            <LogOut className="h-4 w-4" /> Logout
+            <LogOut className="h-4 w-4" /> {!collapsed && 'Logout'}
           </button>
         </div>
       </div>
@@ -187,7 +201,11 @@ export function Layout() {
 
   return (
     <div className="flex min-h-screen">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-56 flex-col border-r border-navy-700 bg-navy-950 lg:flex">
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-navy-700 bg-navy-950 lg:flex ${
+          collapsed ? 'w-16' : 'w-56'
+        }`}
+      >
         {sidebarContent}
       </aside>
 
@@ -200,7 +218,7 @@ export function Layout() {
         </div>
       )}
 
-      <div className="flex min-h-screen flex-1 flex-col lg:ml-56">
+      <div className={`flex min-h-screen flex-1 flex-col ${collapsed ? 'lg:ml-16' : 'lg:ml-56'}`}>
         <header className="sticky top-0 z-30 flex items-center justify-between border-b border-navy-700 bg-navy-900/95 px-4 py-3 backdrop-blur lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -209,6 +227,14 @@ export function Layout() {
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" />
+            </button>
+            <button
+              className="btn-ghost hidden !px-2 lg:inline-flex"
+              onClick={() => setCollapsed((c) => !c)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
             </button>
             <h1 className="truncate text-base font-semibold text-slate-100">{title}</h1>
           </div>

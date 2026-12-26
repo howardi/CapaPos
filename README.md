@@ -1,4 +1,4 @@
-# CapaPOS — Offline-First Inventory & POS
+# UchPOS — Offline-First Inventory & POS
 
 Production-ready PWA for electronics retail (phones, computers, accessories) that works **fully offline** and syncs automatically when online.
 

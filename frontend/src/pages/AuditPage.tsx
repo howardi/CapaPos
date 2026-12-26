@@ -60,7 +60,7 @@ export function AuditPage() {
     }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Audit Trail');
-    XLSX.writeFile(wb, `capapos-audit-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `uchpos-audit-${new Date().toISOString().slice(0, 10)}.xlsx`);
   }
 
   return (

@@ -1,4 +1,4 @@
-"""End-to-end smoke test for the CapaPOS sync API.
+"""End-to-end smoke test for the UchPOS sync API.
 
 Runs against the FastAPI app in-process (ASGI transport) with a real MongoDB.
 Usage: python scripts/smoke_test.py

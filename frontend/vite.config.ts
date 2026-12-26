@@ -7,19 +7,19 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png'],
+      includeAssets: ['favicon.svg', 'branding/favicon.png', 'branding/uchpos-icon-192.png', 'branding/uchpos-icon-512.png'],
       manifest: {
-        name: 'CapaPOS',
-        short_name: 'CapaPOS',
+        name: 'UchPOS',
+        short_name: 'UchPOS',
         description: 'Offline-first inventory & POS for electronics retail',
-        theme_color: '#0b1526',
-        background_color: '#0b1526',
+        theme_color: '#0B1120',
+        background_color: '#0B1120',
         display: 'standalone',
         start_url: '/',
         icons: [
-          { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-          { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          { src: 'branding/uchpos-icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: 'branding/uchpos-icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: 'branding/uchpos-icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {
