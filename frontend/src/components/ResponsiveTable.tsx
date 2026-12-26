@@ -82,9 +82,7 @@ export function ResponsiveTable<T>({
             {columns.map((column) => (
               <th
                 key={column.key}
-                className={`th sticky top-[57px] z-10 bg-navy-850 ${ALIGN[column.align ?? 'left']} ${
-                  column.nowrap ? 'whitespace-nowrap' : ''
-                }`}
+                className={`th ${ALIGN[column.align ?? 'left']} ${column.nowrap ? 'whitespace-nowrap' : ''}`}
               >
                 {column.header}
               </th>
@@ -93,7 +91,7 @@ export function ResponsiveTable<T>({
         </thead>
         <tbody>
           {data.map((row) => (
-            <tr key={rowKey(row)} className="hover:bg-navy-800/40">
+            <tr key={rowKey(row)} className="hover:bg-navy-800">
               {columns.map((column) => (
                 <td
                   key={column.key}

@@ -75,7 +75,7 @@ export function InventoryPage() {
   const tabButton = (id: typeof tab, label: string, Icon: typeof Smartphone) => (
     <button
       onClick={() => setTab(id)}
-      className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+      className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors ${
         tab === id ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
       }`}
     >
@@ -85,12 +85,12 @@ export function InventoryPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[46rem]">
+      <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto rounded-lg bg-navy-800 p-1 sm:w-[46rem]">
         {tabButton('serialized', 'Serialized Devices', Smartphone)}
         {tabButton('accessories', 'Accessories', Boxes)}
         <button
           onClick={() => setTab('lowstock')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+          className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors ${
             tab === 'lowstock' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
           }`}
         >
@@ -206,12 +206,12 @@ function LowStockTab() {
   const stockPill = (value: string, label: string) => (
     <button
       onClick={() => setFilter('stock', stockParam === value ? '' : value)}
-      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+      className={`rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
         stockParam === value
           ? value === 'out'
-            ? 'bg-red-500/15 text-red-300'
-            : 'bg-amber-500/15 text-amber-300'
-          : 'bg-navy-800 text-slate-400 hover:text-slate-200'
+            ? 'border border-red-500/40 bg-red-500/15 text-red-300'
+            : 'border border-amber-500/40 bg-amber-500/15 text-amber-300'
+          : 'border border-navy-600 bg-navy-800 text-slate-400 hover:border-navy-500 hover:text-slate-200'
       }`}
     >
       {label}
@@ -220,13 +220,13 @@ function LowStockTab() {
 
   return (
     <div className="card">
-      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:flex-wrap sm:items-center">
-        <div className="flex gap-1 self-start rounded-lg bg-navy-800 p-1 sm:self-auto">
+      <div className="flex flex-col gap-3 border-b border-navy-700 p-3 lg:flex-row lg:flex-wrap lg:items-center">
+        <div className="flex gap-1 self-start rounded-lg bg-navy-800 p-1 lg:self-auto">
           {stockPill('out', 'Out of stock')}
           {stockPill('low', 'Low stock')}
         </div>
         <select
-          className="input w-full sm:w-44"
+          className="input w-full lg:w-44"
           value={kindParam ?? 'all'}
           onChange={(e) => setFilter('kind', e.target.value === 'all' ? '' : e.target.value)}
         >
@@ -234,7 +234,7 @@ function LowStockTab() {
           <option value="accessory">Accessories</option>
           <option value="model">Serialized models</option>
         </select>
-        <select className="input w-full sm:w-40" value={branch} onChange={(e) => setBranch(e.target.value)}>
+        <select className="input w-full lg:w-40" value={branch} onChange={(e) => setBranch(e.target.value)}>
           <option value="">All branches</option>
           {branches.map((b) => (
             <option key={b} value={b}>
@@ -242,7 +242,7 @@ function LowStockTab() {
             </option>
           ))}
         </select>
-        <div className="hidden flex-1 sm:block" />
+        <div className="hidden flex-1 lg:block" />
         <div className="flex flex-wrap gap-2">
           <button className="btn-secondary !py-1.5 text-xs" onClick={copyWhatsApp} disabled={filtered.length === 0}>
             <ClipboardCopy className="h-3.5 w-3.5" /> WhatsApp
@@ -282,11 +282,12 @@ function LowStockTab() {
                 </div>
               ),
             },
-            { key: 'type', header: 'Type', render: (alert) => (alert.kind === 'accessory' ? 'Accessory' : 'Serialized') },
-            { key: 'branch', header: 'Branch', render: (alert) => alert.branch_id },
+            { key: 'type', header: 'Type', nowrap: true, render: (alert) => (alert.kind === 'accessory' ? 'Accessory' : 'Serialized') },
+            { key: 'branch', header: 'Branch', nowrap: true, render: (alert) => alert.branch_id },
             {
               key: 'status',
               header: 'Status',
+              nowrap: true,
               render: (alert) => (
                 <span
                   className={`badge ${alert.status === 'out' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}
@@ -299,13 +300,15 @@ function LowStockTab() {
               key: 'onhand',
               header: 'On hand',
               align: 'right',
+              nowrap: true,
               render: (alert) => <span className="font-semibold text-slate-200">{alert.qty_on_hand}</span>,
             },
-            { key: 'threshold', header: 'Threshold', align: 'right', render: (alert) => <span className="text-slate-500">{alert.threshold}</span> },
+            { key: 'threshold', header: 'Threshold', align: 'right', nowrap: true, render: (alert) => <span className="text-slate-500">{alert.threshold}</span> },
             {
               key: 'suggested',
               header: 'Suggested order',
               align: 'right',
+              nowrap: true,
               render: (alert) => <span className="font-semibold text-emerald-300">{alert.suggested_qty}</span>,
             },
             {
@@ -353,15 +356,19 @@ function LowStockTab() {
                   {alert.status === 'out' ? 'Out of stock' : 'Low stock'}
                 </span>
               </div>
-              <div className="mt-2 grid grid-cols-3 gap-x-2 gap-y-1 text-xs">
+              <div className="mt-2 grid grid-cols-2 gap-x-2 gap-y-1 text-xs">
+                <span className="text-slate-500">Type</span>
+                <span className="text-slate-500">Branch</span>
+                <span className="font-medium text-slate-300">{alert.kind === 'accessory' ? 'Accessory' : 'Serialized'}</span>
+                <span className="font-medium text-slate-300">{alert.branch_id}</span>
                 <span className="text-slate-500">On hand</span>
                 <span className="text-slate-500">Threshold</span>
-                <span className="text-slate-500">Order</span>
                 <span className="font-semibold text-slate-200">{alert.qty_on_hand}</span>
                 <span className="text-slate-400">{alert.threshold}</span>
+                <span className="text-slate-500">Suggested order</span>
                 <span className="font-semibold text-emerald-300">{alert.suggested_qty}</span>
               </div>
-              <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-navy-700 pt-2">
+              <div className="mt-3 flex flex-wrap gap-2 border-t border-navy-700 pt-2">
                 {alert.kind === 'accessory' && (
                   <button className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={() => setRestocking(alert)}>
                     <Plus className="h-3.5 w-3.5" /> Restock
@@ -647,14 +654,14 @@ function SerializedTab() {
 
   return (
     <div className="card">
-      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:flex-wrap sm:items-center">
+      <div className="flex flex-col gap-3 border-b border-navy-700 p-3 lg:flex-row lg:flex-wrap lg:items-center">
         <input
-          className="input w-full sm:w-64"
+          className="input w-full lg:w-64"
           placeholder="Search IMEI / serial / model…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className="input w-full sm:w-40" value={brand} onChange={(e) => setBrand(e.target.value)}>
+        <select className="input w-full lg:w-40" value={brand} onChange={(e) => setBrand(e.target.value)}>
           <option value="">All brands</option>
           {brands.map((b) => (
             <option key={b} value={b}>
@@ -662,7 +669,7 @@ function SerializedTab() {
             </option>
           ))}
         </select>
-        <select className="input w-full sm:w-40" value={condition} onChange={(e) => setCondition(e.target.value)}>
+        <select className="input w-full lg:w-40" value={condition} onChange={(e) => setCondition(e.target.value)}>
           <option value="">All conditions</option>
           {CONDITION_OPTIONS.map((c) => (
             <option key={c} value={c}>
@@ -670,7 +677,7 @@ function SerializedTab() {
             </option>
           ))}
         </select>
-        <select className="input w-full sm:w-40" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select className="input w-full lg:w-40" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">All statuses</option>
           {STATUS_OPTIONS.map((s) => (
             <option key={s} value={s}>
@@ -682,7 +689,7 @@ function SerializedTab() {
           <input type="checkbox" checked={lowBattery} onChange={(e) => setLowBattery(e.target.checked)} />
           <Battery className="h-3.5 w-3.5 text-amber-400" /> Battery &lt; 80%
         </label>
-        <div className="hidden flex-1 sm:block" />
+        <div className="hidden flex-1 lg:block" />
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
           <PackagePlus className="h-4 w-4" /> Add Stock
         </button>
@@ -1351,14 +1358,14 @@ function AccessoriesTab() {
 
   return (
     <div className="card">
-      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:flex-wrap sm:items-center">
+      <div className="flex flex-col gap-3 border-b border-navy-700 p-3 lg:flex-row lg:flex-wrap lg:items-center">
         <input
-          className="input w-full sm:w-72"
+          className="input w-full lg:w-72"
           placeholder="Search name / SKU / barcode…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className="input w-full sm:w-56" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+        <select className="input w-full lg:w-56" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
           <option value="">All categories</option>
           {categoryOptions.map((category) => (
             <option key={category} value={category}>
@@ -1366,7 +1373,7 @@ function AccessoriesTab() {
             </option>
           ))}
         </select>
-        <div className="hidden flex-1 sm:block" />
+        <div className="hidden flex-1 lg:block" />
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
           <Plus className="h-4 w-4" /> Add Accessory
         </button>

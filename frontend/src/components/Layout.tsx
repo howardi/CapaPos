@@ -31,6 +31,7 @@ import { useLowStockAlerts } from '../lib/lowStock';
 import { BrandLogo } from './BrandLogo';
 import { SyncBadge } from './SyncBadge';
 import { NotificationBell } from './NotificationBell';
+import { BackButton } from './BackButton';
 
 interface NavItem {
   to: string;
@@ -243,6 +244,7 @@ export function Layout() {
             >
               {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
             </button>
+            {location.pathname !== '/' && <BackButton />}
             <h1 className="truncate text-base font-semibold text-slate-100">{title}</h1>
           </div>
           <div className="flex items-center gap-2 sm:gap-3">

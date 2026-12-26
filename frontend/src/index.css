@@ -146,13 +146,13 @@ html.dark {
     box-shadow: var(--shadow-card);
   }
   .th {
-    @apply px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500;
+    @apply border-b border-navy-700/60 bg-navy-850 px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500;
   }
   .td {
-    @apply border-t border-navy-700/60 px-3 py-2.5 text-sm text-slate-300;
+    @apply border-t border-navy-700/60 px-4 py-3 text-sm text-slate-300;
   }
   .badge {
-    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold;
+    @apply inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold;
   }
   /* Responsive data tables: first column stays pinned while scrolling sideways. */
   .sticky-first-col th:first-child,
@@ -160,8 +160,11 @@ html.dark {
     @apply bg-navy-850;
     position: sticky;
     left: 0;
-    z-index: 1;
+    z-index: 10;
     box-shadow: 1px 0 0 0 rgb(var(--c-navy-700) / 0.5);
+  }
+  .sticky-first-col tbody tr:hover td:first-child {
+    background-color: rgb(var(--c-navy-800));
   }
 }
 
