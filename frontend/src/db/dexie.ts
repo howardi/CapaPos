@@ -59,8 +59,8 @@ export class CapaPosDB extends Dexie {
   settings!: Table<StoreSettings, string>;
   meta!: Table<{ key: string; value: string }, string>;
 
-  constructor() {
-    super('capapos');
+  constructor(name: string) {
+    super(name);
     this.version(1).stores({
       products: 'id, sku, barcode, name, category, updated_at',
       serialized_units: 'id, imei_1, imei_2, serial_number, brand, model, status, condition, updated_at',
@@ -100,7 +100,39 @@ export class CapaPosDB extends Dexie {
   }
 }
 
-export const db = new CapaPosDB();
+/* ---------------------------------------------------------------------------
+ * Per-tenant database namespacing.
+ *
+ * Each store gets its own IndexedDB database ("CapaPOS_<tenant_id>"). A
+ * logout/login by a different store on the same device opens a different
+ * database, so cached data, pending sync events and PIN hashes can never
+ * bleed across tenants.
+ *
+ * `db` is a stable proxy: every property access is forwarded to the currently
+ * active tenant database, so all existing call sites keep working while the
+ * underlying Dexie instance can be swapped during login.
+ * ------------------------------------------------------------------------- */
+let activeDb = new CapaPosDB('CapaPOS_guest');
+let activeTenantId = '';
+
+export const db = new Proxy({} as CapaPosDB, {
+  get(_target, prop) {
+    const value = (activeDb as unknown as Record<string | symbol, unknown>)[prop];
+    return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(activeDb) : value;
+  },
+});
+
+export function switchTenantDb(tenantId: string): void {
+  const safe = /^[a-zA-Z0-9_-]{1,64}$/.test(tenantId) ? tenantId : 'guest';
+  if (safe === activeTenantId) return;
+  activeDb.close();
+  activeTenantId = safe;
+  activeDb = new CapaPosDB(`CapaPOS_${safe}`);
+}
+
+export function currentTenantId(): string {
+  return activeTenantId;
+}
 
 export function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -146,6 +178,7 @@ export async function ensureSettings(): Promise<StoreSettings> {
 async function enqueue(entityType: SyncEntityType, action: SyncAction, payload: Record<string, unknown>): Promise<SyncEvent> {
   const event: SyncEvent = {
     client_event_id: uuid(),
+    tenant_id: activeTenantId,
     entity_type: entityType,
     action,
     payload,

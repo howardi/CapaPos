@@ -53,10 +53,12 @@ async def main() -> None:
         check("health returns ok", r.status_code == 200 and r.json()["database"] == "connected", str(r.text))
 
         # ---------- auth ----------
-        r = await client.post("/api/auth/login", json={"username": "admin", "password": "ChangeMe123!"})
+        r = await client.post("/api/auth/login", json={"username": "admin", "password": "ChangeMe123!", "store_slug": "main"})
         check("admin login", r.status_code == 200, str(r.text))
         body = r.json()
         token = body["access_token"]
+        tenant_id = body["tenant_id"]
+        check("login returns tenant id", bool(tenant_id))
         check(
             "login returns offline users with pin hashes",
             any(u["username"] == "admin" and u["pin_hash"] for u in body["offline_users"]),
@@ -73,7 +75,7 @@ async def main() -> None:
             headers=admin_headers,
         )
         check("create cashier", r.status_code == 201, str(r.text))
-        r = await client.post("/api/auth/login", json={"username": "cash1", "password": "cashpass1"})
+        r = await client.post("/api/auth/login", json={"username": "cash1", "password": "cashpass1", "store_slug": "main"})
         cashier_headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
 
         r = await client.post("/api/auth/verify-pin", json={"pin": "1234"}, headers=admin_headers)
@@ -101,8 +103,8 @@ async def main() -> None:
             "branch_id": "MAIN", "created_at": ts(-300), "updated_at": ts(-300),
         }
         events = [
-            {"client_event_id": "e-product-1", "entity_type": "product", "action": "create", "payload": product, "created_at": ts(-300)},
-            {"client_event_id": "e-unit-1", "entity_type": "serialized_unit", "action": "create", "payload": unit, "created_at": ts(-300)},
+            {"client_event_id": "e-product-1", "tenant_id": tenant_id, "entity_type": "product", "action": "create", "payload": product, "created_at": ts(-300)},
+            {"client_event_id": "e-unit-1", "tenant_id": tenant_id, "entity_type": "serialized_unit", "action": "create", "payload": unit, "created_at": ts(-300)},
         ]
         r = await client.post("/api/sync/push", json={"events": events}, headers=admin_headers)
         check("intake push applied", r.status_code == 200 and all(x["status"] == "applied" for x in r.json()["results"]), str(r.text))
@@ -129,7 +131,7 @@ async def main() -> None:
             {"id": str(uuid.uuid4()), "product_id": product_id, "change": -2, "reason": "sale",
              "reference": "RCP-TEST-0001", "sale_id": sale["id"], "branch_id": "MAIN", "created_at": ts(-100)},
         ]
-        sale_event = {"client_event_id": "e-sale-1", "entity_type": "sale", "action": "create",
+        sale_event = {"client_event_id": "e-sale-1", "tenant_id": tenant_id, "entity_type": "sale", "action": "create",
                       "payload": {"sale": sale, "ledger_entries": ledger}, "created_at": ts(-100)}
         r = await client.post("/api/sync/push", json={"events": [sale_event]}, headers=admin_headers)
         check("sale push applied", r.json()["results"][0]["status"] == "applied", str(r.text))
@@ -141,7 +143,7 @@ async def main() -> None:
 
         # ---------- double-sell conflict (earlier timestamp wins) ----------
         sale2 = {**sale, "id": str(uuid.uuid4()), "receipt_no": "RCP-TEST-0002", "created_at": ts(-50), "updated_at": ts(-50)}
-        sale2_event = {"client_event_id": "e-sale-2", "entity_type": "sale", "action": "create",
+        sale2_event = {"client_event_id": "e-sale-2", "tenant_id": tenant_id, "entity_type": "sale", "action": "create",
                        "payload": {"sale": sale2, "ledger_entries": []}, "created_at": ts(-50)}
         r = await client.post("/api/sync/push", json={"events": [sale2_event]}, headers=admin_headers)
         check("second sale of same IMEI conflicts", r.json()["results"][0]["status"] == "conflict", str(r.text))
@@ -158,33 +160,33 @@ async def main() -> None:
                  "subtotal": 841500, "total": 841500,
                  "payments": [{"method": "Cash", "amount": 841500}],
                  "created_at": ts(-40), "updated_at": ts(-40)}
-        sale3_event = {"client_event_id": "e-sale-3", "entity_type": "sale", "action": "create",
+        sale3_event = {"client_event_id": "e-sale-3", "tenant_id": tenant_id, "entity_type": "sale", "action": "create",
                        "payload": {"sale": sale3, "ledger_entries": []}, "created_at": ts(-40)}
         r = await client.post("/api/sync/push", json={"events": [sale3_event]}, headers=admin_headers)
         check("oversell blocked (insufficient stock)", r.json()["results"][0]["status"] == "conflict", str(r.text))
 
         # ---------- stale write conflict ----------
         stale_unit = {**unit, "status": "damaged", "updated_at": ts(-9999)}
-        stale_event = {"client_event_id": "e-unit-stale", "entity_type": "serialized_unit", "action": "update",
+        stale_event = {"client_event_id": "e-unit-stale", "tenant_id": tenant_id, "entity_type": "serialized_unit", "action": "update",
                        "payload": stale_unit, "created_at": ts(-20)}
         r = await client.post("/api/sync/push", json={"events": [stale_event]}, headers=admin_headers)
         check("stale write rejected", r.json()["results"][0]["status"] == "conflict", str(r.text))
 
         # ---------- negative adjustment blocked ----------
-        adjust_event = {"client_event_id": "e-ledger-neg", "entity_type": "stock_ledger", "action": "adjust",
+        adjust_event = {"client_event_id": "e-ledger-neg", "tenant_id": tenant_id, "entity_type": "stock_ledger", "action": "adjust",
                         "payload": {"id": str(uuid.uuid4()), "product_id": product_id, "change": -99, "reason": "adjustment",
                                     "branch_id": "MAIN", "created_at": ts(-10)}, "created_at": ts(-10)}
         r = await client.post("/api/sync/push", json={"events": [adjust_event]}, headers=admin_headers)
         check("negative adjustment blocked", r.json()["results"][0]["status"] == "conflict", str(r.text))
 
         # ---------- cashier RBAC gate ----------
-        cashier_sale = {"client_event_id": "e-cash-prod", "entity_type": "product", "action": "create",
+        cashier_sale = {"client_event_id": "e-cash-prod", "tenant_id": tenant_id, "entity_type": "product", "action": "create",
                         "payload": {**product, "id": str(uuid.uuid4()), "sku": "CHG-X", "updated_at": ts(-5)}, "created_at": ts(-5)}
         r = await client.post("/api/sync/push", json={"events": [cashier_sale]}, headers=cashier_headers)
         check("cashier cannot push stock changes", r.json()["results"][0]["status"] == "conflict", str(r.text))
 
         # cashier sale of available accessory is allowed
-        cashier_sale2 = {"client_event_id": "e-cash-sale", "entity_type": "sale", "action": "create",
+        cashier_sale2 = {"client_event_id": "e-cash-sale", "tenant_id": tenant_id, "entity_type": "sale", "action": "create",
                          "payload": {"sale": {**sale3, "id": str(uuid.uuid4()), "receipt_no": "RCP-TEST-0004",
                                              "items": [{"type": "accessory", "entity_id": product_id, "name": "20W USB-C Charger",
                                                         "serial_or_sku": "CHG-20W", "qty": 1, "unit_price": 8500, "cost_price": 5000}],
@@ -203,7 +205,7 @@ async def main() -> None:
             "ledger_entries": [{"id": str(uuid.uuid4()), "product_id": product_id, "change": 2, "reason": "return",
                                 "reference": "RCP-TEST-0001", "sale_id": sale["id"], "branch_id": "MAIN", "created_at": ts(-1)}],
         }
-        ret_event = {"client_event_id": "e-return-1", "entity_type": "sale", "action": "update",
+        ret_event = {"client_event_id": "e-return-1", "tenant_id": tenant_id, "entity_type": "sale", "action": "update",
                      "payload": return_payload, "created_at": ts(-1)}
         r = await client.post("/api/sync/push", json={"events": [ret_event]}, headers=admin_headers)
         check("return applied", r.json()["results"][0]["status"] == "applied", str(r.text))

@@ -4,9 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pymongo.errors import DuplicateKeyError
 
 from ..db import get_db
-from ..models import UserCreate, UserUpdate
+from ..models import TENANT_ROLES, UserCreate, UserUpdate
+from ..plans import enforce_limit
 from ..security import (
-    ROLES,
+    current_tenant_id,
     hash_password,
     is_valid_pin,
     make_pin_hash,
@@ -35,25 +36,32 @@ def _user_out(user: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/users")
-async def list_users(user: dict = Depends(require_roles("owner_admin"))) -> list[dict[str, Any]]:
+async def list_users(
+    user: dict = Depends(require_roles("owner_admin")),
+    tenant_id: str = Depends(current_tenant_id),
+) -> list[dict[str, Any]]:
     db = get_db()
     users = []
-    async for u in db.users.find({}):
+    async for u in db.users.find({"tenant_id": tenant_id}):
         users.append(_user_out(u))
     return users
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
 async def create_user(
-    body: UserCreate, user: dict = Depends(require_roles("owner_admin"))
+    body: UserCreate,
+    user: dict = Depends(require_roles("owner_admin")),
+    tenant_id: str = Depends(current_tenant_id),
 ) -> dict[str, Any]:
     db = get_db()
-    if body.role not in ROLES:
-        raise HTTPException(status_code=422, detail=f"Role must be one of {sorted(ROLES)}")
+    if body.role not in TENANT_ROLES:
+        raise HTTPException(status_code=422, detail=f"Role must be one of {sorted(TENANT_ROLES)}")
     if not is_valid_pin(body.pin):
         raise HTTPException(status_code=422, detail="PIN must be 4-6 digits")
-    if await db.users.find_one({"username": body.username}):
-        raise HTTPException(status_code=409, detail="Username already exists")
+    await enforce_limit(tenant_id, "max_users", await db.users.count_documents({"tenant_id": tenant_id}))
+    # Username uniqueness is per-tenant: two stores may both have a "john".
+    if await db.users.find_one({"tenant_id": tenant_id, "username": body.username}):
+        raise HTTPException(status_code=409, detail="Username already exists in this store")
 
     ts = now_iso()
     uid = new_id()
@@ -61,6 +69,7 @@ async def create_user(
     doc = {
         "_id": uid,
         "id": uid,
+        "tenant_id": tenant_id,
         "username": body.username,
         "display_name": body.display_name,
         "role": body.role,
@@ -74,7 +83,7 @@ async def create_user(
     try:
         await db.users.insert_one(doc)
     except DuplicateKeyError:
-        raise HTTPException(status_code=409, detail="Username already exists")
+        raise HTTPException(status_code=409, detail="Username already exists in this store")
     return _user_out(doc)
 
 
@@ -83,9 +92,10 @@ async def update_user(
     user_id: str,
     body: UserUpdate,
     user: dict = Depends(require_roles("owner_admin")),
+    tenant_id: str = Depends(current_tenant_id),
 ) -> dict[str, Any]:
     db = get_db()
-    target = await db.users.find_one({"_id": user_id})
+    target = await db.users.find_one({"_id": user_id, "tenant_id": tenant_id})
     if target is None:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -93,8 +103,8 @@ async def update_user(
     if body.display_name is not None:
         updates["display_name"] = body.display_name
     if body.role is not None:
-        if body.role not in ROLES:
-            raise HTTPException(status_code=422, detail=f"Role must be one of {sorted(ROLES)}")
+        if body.role not in TENANT_ROLES:
+            raise HTTPException(status_code=422, detail=f"Role must be one of {sorted(TENANT_ROLES)}")
         if user_id == user["id"] and body.role != "owner_admin":
             raise HTTPException(status_code=400, detail="You cannot demote your own account")
         updates["role"] = body.role
@@ -111,8 +121,8 @@ async def update_user(
             raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
         updates["active"] = body.active
 
-    await db.users.update_one({"_id": user_id}, {"$set": updates})
-    updated = await db.users.find_one({"_id": user_id})
+    await db.users.update_one({"_id": user_id, "tenant_id": tenant_id}, {"$set": updates})
+    updated = await db.users.find_one({"_id": user_id, "tenant_id": tenant_id})
     return _user_out(updated)
 
 

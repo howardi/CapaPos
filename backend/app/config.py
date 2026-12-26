@@ -17,6 +17,15 @@ class Settings(BaseSettings):
     admin_password: str = "ChangeMe123!"
     admin_pin: str = "1234"
 
+    # Platform super admin (tenant-less). Used by seed.py; optional.
+    super_admin_username: str = "superadmin"
+    super_admin_password: str = "SuperAdmin123!"
+    super_admin_pin: str = "0000"
+
+    # The seed tenant that owns the default "admin" account.
+    seed_tenant_business_name: str = "Main Store"
+    seed_tenant_slug: str = "main"
+
     google_client_id: str = ""
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/integrations/google-sheets/oauth-callback"

@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Download, KeyRound, Printer, Save, Store, Upload, UserPlus, Users } from 'lucide-react';
+import { Download, GitBranch, KeyRound, Printer, Save, Store, Upload, UserPlus, Users } from 'lucide-react';
 import { db, updateSettings } from '../db/dexie';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -8,13 +8,13 @@ import { useToast } from '../context/ToastContext';
 import { useSyncState } from '../context/SyncContext';
 import { ReceiptView } from '../components/ReceiptView';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { PrintSettings, Role, Sale, StoreSettings } from '../lib/types';
+import type { Branch, PrintSettings, Role, Sale, StoreSettings } from '../lib/types';
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'printing' | 'users'>('store');
+  const [tab, setTab] = useState<'store' | 'printing' | 'users' | 'branches'>('store');
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-lg bg-navy-800 p-1 sm:w-[30rem]">
+      <div className="flex gap-1 rounded-lg bg-navy-800 p-1 sm:w-[40rem]">
         <button
           onClick={() => setTab('store')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -39,6 +39,14 @@ export function SettingsPage() {
         >
           <Users className="h-4 w-4" /> Users &amp; PINs
         </button>
+        <button
+          onClick={() => setTab('branches')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'branches' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <GitBranch className="h-4 w-4" /> Branches
+        </button>
       </div>
       {tab === 'store' ? (
         <div className="space-y-4">
@@ -47,9 +55,89 @@ export function SettingsPage() {
         </div>
       ) : tab === 'printing' ? (
         <PrintingSettingsForm />
+      ) : tab === 'branches' ? (
+        <BranchesSection />
       ) : (
         <UsersManagement />
       )}
+    </div>
+  );
+}
+
+function BranchesSection() {
+  const { toast } = useToast();
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setBranches(await api.listBranches());
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not load branches');
+    } finally {
+      setLoaded(true);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      await api.createBranch(name.trim());
+      setName('');
+      await load();
+      toast('success', 'Branch created');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not create branch');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <form onSubmit={create} className="card flex items-end gap-3 p-5">
+        <div className="flex-1">
+          <label className="label">New branch name</label>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Ikeja Mall Branch" />
+        </div>
+        <button type="submit" className="btn-primary" disabled={busy}>
+          <UserPlus className="h-4 w-4" /> Add Branch
+        </button>
+      </form>
+      <div className="card overflow-x-auto p-0">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-navy-700 text-left text-xs uppercase tracking-wide text-slate-500">
+              <th className="px-4 py-3">Branch</th>
+              <th className="px-4 py-3">Code</th>
+              <th className="px-4 py-3">Role</th>
+              <th className="px-4 py-3">Created</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loaded &&
+              branches.map((branch) => (
+                <tr key={branch.id} className="border-b border-navy-800/60">
+                  <td className="px-4 py-3 font-medium text-slate-200">{branch.name}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-slate-400">{branch.branch_code}</td>
+                  <td className="px-4 py-3 text-slate-400">{branch.is_main ? 'Main branch' : 'Branch'}</td>
+                  <td className="px-4 py-3 text-xs text-slate-500">{branch.created_at?.slice(0, 10) ?? ''}</td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+        {loaded && branches.length === 0 && (
+          <p className="px-4 py-8 text-center text-sm text-slate-500">No branches yet.</p>
+        )}
+      </div>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CloudOff, KeyRound, Lock, LogIn, ScanBarcode, User, Wifi } from 'lucide-react';
+import { CloudOff, KeyRound, Lock, LogIn, ScanBarcode, Store, User, Wifi } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../db/dexie';
 import { useSyncState } from '../context/SyncContext';
@@ -9,6 +10,7 @@ export function LoginPage() {
   const { login, offlineLogin } = useAuth();
   const syncState = useSyncState();
   const [mode, setMode] = useState<'online' | 'pin'>('online');
+  const [storeSlug, setStoreSlug] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
@@ -41,7 +43,7 @@ export function LoginPage() {
     setBusy(true);
     setError('');
     try {
-      await login(username, password);
+      await login(username, password, storeSlug.trim() || undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
@@ -103,6 +105,22 @@ export function LoginPage() {
           {mode === 'online' ? (
             <form onSubmit={submitOnline} className="space-y-4">
               <div>
+                <label className="label" htmlFor="store-slug">
+                  Store (leave blank for super admin)
+                </label>
+                <div className="relative">
+                  <Store className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                  <input
+                    id="store-slug"
+                    className="input pl-9"
+                    value={storeSlug}
+                    onChange={(e) => setStoreSlug(e.target.value)}
+                    placeholder="e.g. my-store"
+                    autoComplete="organization"
+                  />
+                </div>
+              </div>
+              <div>
                 <label className="label" htmlFor="username">
                   Username
                 </label>
@@ -115,7 +133,6 @@ export function LoginPage() {
                     onChange={(e) => setUsername(e.target.value)}
                     autoComplete="username"
                     required
-                    autoFocus
                   />
                 </div>
               </div>
@@ -197,7 +214,11 @@ export function LoginPage() {
         </div>
 
         <p className="mt-4 text-center text-xs text-slate-600">
-          Works fully offline — sales sync automatically when back online.
+          New store?{' '}
+          <Link to="/register" className="text-emerald-400 hover:text-emerald-300">
+            Create a free account
+          </Link>{' '}
+          · Works fully offline — sales sync automatically when back online.
         </p>
       </div>
     </div>

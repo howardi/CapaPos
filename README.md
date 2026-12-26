@@ -25,7 +25,8 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | Sync Center | Live queue view, manual "Sync Now", conflict review and resolution (admin/manager) |
 | Offline login | 4–6 digit PIN unlock cached locally (salted SHA-256, same algorithm server & client) |
 | Hardening | Exponential backoff sync retries (30s → 10min cap), claim-first idempotency so re-pushed events can never double-deduct stock, downloadable JSON backup of the full local database |
-| RBAC | `owner_admin`, `store_manager`, `cashier` — cost prices and profit hidden from cashiers, stock/return/settings gated by role (enforced in UI and on the server) |
+| RBAC | `super_admin` (platform), `owner_admin`, `store_manager`, `cashier` — cost prices and profit hidden from cashiers, stock/return/settings gated by role (enforced in UI and on the server) |
+| Multi-tenant SaaS | Every store is an isolated tenant: `/register` self-serve onboarding (auto-created tenant + main branch + settings + owner), staff sign-in via store slug, per-tenant IndexedDB (`CapaPOS_<tenant_id>`), tenant-scoped unique SKUs/IMEIs/receipts, plan limits (trial/starter/pro/enterprise) with graceful upgrade messages, super-admin console to suspend / reactivate / re-plan tenants |
 
 ## Project layout
 
@@ -34,25 +35,29 @@ backend/            FastAPI app
   app/
     main.py         app factory, CORS, /api/health
     config.py       env-driven settings
-    db.py           Motor client + indexes
-    security.py     bcrypt passwords, salted-SHA256 PINs, JWT, RBAC deps
-    seed.py         creates default owner_admin + store settings
+    db.py           Motor client + tenant-scoped indexes (legacy global-unique indexes auto-dropped)
+    security.py     bcrypt passwords, salted-SHA256 PINs, JWT (embeds tenant_id), RBAC deps
+    plans.py        plan defaults, limit enforcement, tenant status checks
+    seed.py         creates super_admin + seed tenant (owner_admin + settings)
     routes/
-      auth.py       POST /api/auth/login, GET /api/auth/me
+      auth.py       POST /api/auth/login (store slug), POST /api/auth/register, GET /api/auth/me
       users.py      user management (admin only), PIN verify
+      tenants.py    super-admin console (list/suspend/reactivate/plan) + branch management
       sync.py       POST /api/sync/push (claim-first idempotent), GET /api/sync/pull?since=
       inventory.py  GET /api/inventory/lookup?q=
       reports.py    GET /api/reports/summary?from=&to=
-      integrations.py  Google Sheets OAuth + export/import (server-side token storage)
+      integrations.py  Google Sheets OAuth + export/import (server-side, per-tenant token storage)
+  tests/
+    test_isolation.py  automated multi-tenant isolation test (38 checks)
 frontend/           React PWA
   src/
-    db/dexie.ts         IndexedDB schema + local-first mutation helpers (outbox writes)
+    db/dexie.ts         IndexedDB schema, per-tenant DB proxy (switchTenantDb), outbox writes
     services/syncEngine.ts  push/pull worker ('online' event + 30s interval, exponential backoff)
     services/api.ts     REST client with JWT + 401 handling
-    context/            Auth (incl. offline PIN), Sync status, Toasts
+    context/            Auth (tenant session, offline PIN), Sync status, Toasts
     components/         ReceiptView (3 templates), StockAlertBell, Layout…
-    pages/              Login, Dashboard, POS, Inventory, Warranty, Sales, Z-Report,
-                        Sync, Settings (store/printing/users), Import/Export Center
+    pages/              Register, Login, Dashboard, POS, Inventory, Warranty, Sales, Z-Report,
+                        Sync, Settings (store/printing/users/branches), Super Admin, Import/Export
     lib/categories.ts   accessory category catalogue
 ```
 
@@ -66,11 +71,18 @@ python -m venv .venv
 .venv/Scripts/activate        # Windows (Git Bash)  |  source .venv/bin/activate (macOS/Linux)
 pip install -r requirements.txt
 cp .env.example .env          # set MONGO_URI (Atlas or local), JWT_SECRET, admin credentials
-python -m app.seed            # creates the default owner_admin user
+python -m app.seed            # creates super_admin + the seed tenant's owner_admin
 uvicorn app.main:app --reload --port 8000
 ```
 
-Default admin from seed: username `admin`, password `ChangeMe123!`, PIN `1234` (change via `.env` before seeding).
+Seeding creates two accounts:
+
+- **Platform super admin** — username `superadmin`, password `SuperAdmin123!`, PIN `0000` (tenant-less; logs in with the store slug field **blank** and lands on the Super Admin console).
+- **Seed tenant staff** — store slug `main`, username `admin`, password `ChangeMe123!`, PIN `1234`.
+
+All of these are configurable in `.env` (`SUPER_ADMIN_*`, `ADMIN_*`, `SEED_TENANT_*`) — change them before seeding any shared environment.
+
+**Self-serve onboarding:** new stores register themselves at the app's **Create a free account** screen (`POST /api/auth/register`) — the store slug is auto-generated from the business name if not supplied, and registration auto-logs the owner into an empty dashboard.
 
 **Google Sheets sync (optional):** set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI` in `.env` (OAuth web client from console.cloud.google.com; redirect URI must match exactly). Tokens are stored server-side only and never synced to clients. When unconfigured, the app still works — Excel import/export is fully offline and the Google card shows a "not configured" notice.
 
@@ -93,6 +105,14 @@ Production build: `npm run build` → static output in `frontend/dist` (PWA serv
 docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 ```
 
+## Multi-tenant architecture
+
+- **Hierarchy:** Platform (`super_admin`) → Tenant (`tenant_id`) → Branch (`branch_id`) → Staff. Every business-data collection carries a `tenant_id`, and uniqueness (SKU, barcode, IMEI, serial, receipt number, `client_event_id`, username) is enforced by **tenant-scoped compound indexes** — two stores can hold the same IMEI without colliding. Pre-multi-tenant global-unique indexes are dropped automatically on startup.
+- **Zero trust:** the tenant id is taken **only** from the verified JWT (embedded at login and cross-checked against the user document on every request). Tenant ids in request bodies, paths or query strings are ignored — a pushed sync event whose `tenant_id` doesn't match the caller's JWT is rejected as a `conflict`. Suspended tenants are blocked at the auth layer (403 on login and on any existing token).
+- **Client isolation:** the PWA opens a separate IndexedDB per tenant — `CapaPOS_<tenant_id>` — so cached data, offline PIN hashes and unsynced outbox events can never bleed between stores sharing a device. Logging out warns when the current tenant still has unsynced events (they are kept, not wiped).
+- **Plans:** each tenant has a `plan` object — `trial` / `starter` / `pro` / `enterprise`, status `active` / `suspended` / `expired`, and limits (`max_branches`, `max_users`, `max_devices`, `allow_google_sheets`, `allow_credit_sales`, `allow_audit_log`; `-1` = unlimited). Limits are enforced gracefully with an "Upgrade your plan…" message (as sync conflicts for offline pushes); the super-admin console (Super Admin page, `/api/super-admin/*`) lists tenants with user/branch counts, suspends/reactivates, and edits plans.
+- **Isolation test:** `cd backend && .venv/Scripts/python tests/test_isolation.py` — 38 automated checks covering same-SKU/IMEI intake across two tenants, cross-tenant read/modify/sync rejection, slug-required staff login, cashier RBAC (owner_admin + super-admin routes), suspension and plan-limit enforcement.
+
 ## Sync & conflict model
 
 - Every local mutation writes to IndexedDB **and** appends an event to `sync_queue` in one transaction.
@@ -108,14 +128,19 @@ docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
-| `POST /api/auth/login` | — | username/password → JWT + cached offline users (PIN hashes) + settings |
-| `POST /api/auth/users` / `PATCH /api/auth/users/{id}` | admin | create / edit staff (password, PIN, role, active) |
-| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings); cashier limited to sale + customer |
-| `GET /api/sync/pull?since=<iso>` | any | delta fetch for all collections since last sync |
-| `GET /api/inventory/lookup?q=` | any | product/IMEI/barcode search |
+| `POST /api/auth/register` | — | public store signup → auto-creates tenant + branch + settings + owner_admin, returns JWT (auto-login) |
+| `POST /api/auth/login` | — | `store_slug` + username/password → JWT + cached offline users (PIN hashes) + tenant + settings; no slug = super-admin login |
+| `POST /api/auth/users` / `PATCH /api/auth/users/{id}` | owner_admin | create / edit staff (password, PIN, role, active) |
+| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings); cashier limited to sale + customer; events must match the JWT tenant |
+| `GET /api/sync/pull?since=<iso>` | any | delta fetch for all collections since last sync (tenant-scoped) |
+| `GET /api/inventory/lookup?q=` | any | product/IMEI/barcode search (tenant-scoped) |
 | `GET /api/reports/summary?from=&to=` | any | totals, payment breakdown; gross profit manager+ only |
+| `GET /api/branches` / `POST /api/branches` | staff / manager+ | list or create branches (plan-limited) |
+| `GET /api/super-admin/tenants` | super_admin | platform console: all tenants with user/branch counts |
+| `POST /api/super-admin/tenants/{id}/suspend` / `/reactivate` | super_admin | block / restore tenant logins |
+| `PATCH /api/super-admin/tenants/{id}/plan` | super_admin | change plan name, status or limits |
 | `GET /api/integrations/google-sheets/status` | any | OAuth configured/authorized/linked status (always 200) |
-| `GET /api/integrations/google-sheets/authorize` | manager+ | returns Google OAuth consent URL |
+| `GET /api/integrations/google-sheets/authorize` | manager+ | returns Google OAuth consent URL (state carries tenant) |
 | `POST /api/integrations/google-sheets/export` | manager+ | export Summary / Serialized Units / Accessories / Payments tabs to a Google Sheet |
 | `POST /api/integrations/google-sheets/import` | manager+ | read Serialized Units + Accessories tabs back from a Google Sheet |
 | `GET /api/health` | — | service + database status |
@@ -125,3 +150,5 @@ docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 - Passwords are bcrypt-hashed; PINs are salted SHA-256 (same scheme client & server so offline unlock works). PINs are 4–6 digits, so treat the offline cache as terminal-level security, not strong auth.
 - Never commit `.env` files (both `.env.example` files are templates only).
 - Cashiers cannot see cost prices, profit, or push stock mutations — the server rejects cashier stock events.
+- Tenant ids are never trusted from client input: every scoped query uses the JWT-verified tenant, and cross-tenant sync events are rejected as conflicts.
+- Google OAuth tokens are stored server-side keyed by tenant and never synced to clients.

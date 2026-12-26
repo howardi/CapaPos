@@ -1,4 +1,9 @@
-"""Seed the database with the default owner_admin account and store settings.
+"""Seed the database with platform + tenant bootstrap data.
+
+Creates (idempotently):
+- the default tenant (slug from SEED_TENANT_SLUG, default "main") with its
+  owner_admin user and settings, and
+- the platform super_admin user (tenant-less).
 
 Usage: python -m app.seed
 """
@@ -8,10 +13,102 @@ import logging
 
 from .config import get_settings
 from .db import connect, disconnect, ensure_indexes, get_db
+from .plans import PLAN_DEFAULTS
 from .security import hash_password, is_valid_pin, make_pin_hash, new_id, now_iso
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger("capapos.seed")
+
+# Collections that carry tenant-scoped business data. Used to migrate a
+# pre-multi-tenant database by attaching the seed tenant to existing docs.
+TENANTED_COLLECTIONS = (
+    "products",
+    "serialized_units",
+    "sales",
+    "customers",
+    "stock_ledger",
+    "transfers",
+    "settings",
+    "events",
+)
+
+
+async def _ensure_tenant(db, settings) -> str:
+    """Create the default tenant + branch + settings if missing, return tenant id."""
+    existing = await db.tenants.find_one({"slug": settings.seed_tenant_slug})
+    if existing is not None:
+        return existing["_id"]
+
+    ts = now_iso()
+    tenant_id = new_id()
+    await db.tenants.insert_one(
+        {
+            "_id": tenant_id,
+            "id": tenant_id,
+            "business_name": settings.seed_tenant_business_name,
+            "slug": settings.seed_tenant_slug,
+            "owner_email": "",
+            "owner_name": "Owner Admin",
+            "owner_phone": "",
+            "plan": {
+                "plan_name": "pro",
+                "status": "active",
+                "limits": PLAN_DEFAULTS["pro"],
+            },
+            "created_at": ts,
+            "updated_at": ts,
+        }
+    )
+    await db.branches.insert_one(
+        {
+            "_id": new_id(),
+            "id": new_id(),
+            "tenant_id": tenant_id,
+            "name": "Main Branch",
+            "branch_code": "MAIN",
+            "is_main": True,
+            "created_at": ts,
+            "updated_at": ts,
+        }
+    )
+    logger.info("Created tenant '%s' (%s)", settings.seed_tenant_business_name, settings.seed_tenant_slug)
+    return tenant_id
+
+
+async def _ensure_super_admin(db, settings) -> None:
+    if await db.users.find_one({"username": settings.super_admin_username}):
+        return
+    if not is_valid_pin(settings.super_admin_pin):
+        raise SystemExit("SUPER_ADMIN_PIN must be 4-6 digits")
+    ts = now_iso()
+    uid = new_id()
+    salt, pin_hash = make_pin_hash(settings.super_admin_pin)
+    await db.users.insert_one(
+        {
+            "_id": uid,
+            "id": uid,
+            "username": settings.super_admin_username,
+            "display_name": "Platform Admin",
+            "role": "super_admin",
+            "password_hash": hash_password(settings.super_admin_password),
+            "pin_salt": salt,
+            "pin_hash": pin_hash,
+            "active": True,
+            "created_at": ts,
+            "updated_at": ts,
+        }
+    )
+    logger.info("Created super_admin user '%s'", settings.super_admin_username)
+
+
+async def _migrate_legacy_docs(db, tenant_id: str) -> None:
+    """Attach the seed tenant to pre-multi-tenant docs that lack tenant_id."""
+    for collection in TENANTED_COLLECTIONS:
+        result = await db[collection].update_many(
+            {"tenant_id": {"$exists": False}}, {"$set": {"tenant_id": tenant_id}}
+        )
+        if result.modified_count:
+            logger.info("Migrated %s docs in '%s' to tenant", result.modified_count, collection)
 
 
 async def seed() -> None:
@@ -20,8 +117,13 @@ async def seed() -> None:
     await ensure_indexes()
     db = get_db()
 
-    if await db.users.find_one({"username": settings.admin_username}):
-        logger.info("Admin user '%s' already exists, skipping", settings.admin_username)
+    await _ensure_super_admin(db, settings)
+    tenant_id = await _ensure_tenant(db, settings)
+    await _migrate_legacy_docs(db, tenant_id)
+
+    admin = await db.users.find_one({"tenant_id": tenant_id, "username": settings.admin_username})
+    if admin:
+        logger.info("Tenant admin '%s' already exists, skipping", settings.admin_username)
     else:
         if not is_valid_pin(settings.admin_pin):
             raise SystemExit("ADMIN_PIN must be 4-6 digits")
@@ -32,6 +134,7 @@ async def seed() -> None:
             {
                 "_id": uid,
                 "id": uid,
+                "tenant_id": tenant_id,
                 "username": settings.admin_username,
                 "display_name": "Owner Admin",
                 "role": "owner_admin",
@@ -43,9 +146,9 @@ async def seed() -> None:
                 "updated_at": ts,
             }
         )
-        logger.info("Created owner_admin user '%s'", settings.admin_username)
+        logger.info("Created tenant owner_admin '%s'", settings.admin_username)
 
-    if await db.settings.find_one({"_id": "MAIN"}):
+    if await db.settings.find_one({"tenant_id": tenant_id}):
         logger.info("Store settings already exist, skipping")
     else:
         ts = now_iso()
@@ -53,9 +156,10 @@ async def seed() -> None:
             {
                 "_id": "MAIN",
                 "id": "MAIN",
+                "tenant_id": tenant_id,
                 "branch_id": "MAIN",
                 "branch_name": "Main Branch",
-                "store_name": "My Store",
+                "store_name": settings.seed_tenant_business_name,
                 "logo": "",
                 "address": "",
                 "phone": "",

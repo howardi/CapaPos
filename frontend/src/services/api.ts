@@ -1,4 +1,4 @@
-import type { LoginResponse, PullPayload, PushResponse, SyncEvent } from '../lib/types';
+import type { Branch, LoginResponse, PullPayload, PushResponse, SyncEvent, TenantRow } from '../lib/types';
 
 const BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:8000';
 
@@ -70,11 +70,51 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
 }
 
 export const api = {
-  login(username: string, password: string): Promise<LoginResponse> {
+  login(username: string, password: string, storeSlug?: string): Promise<LoginResponse> {
     return request<LoginResponse>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, store_slug: storeSlug || undefined }),
     });
+  },
+
+  register(input: {
+    business_name: string;
+    store_slug?: string;
+    owner_name: string;
+    email: string;
+    phone: string;
+    password: string;
+    default_currency?: string;
+    main_branch_name?: string;
+  }): Promise<LoginResponse> {
+    return request<LoginResponse>('/api/auth/register', { method: 'POST', body: JSON.stringify(input) }, 20000);
+  },
+
+  listTenants(): Promise<TenantRow[]> {
+    return request('/api/super-admin/tenants', {}, 20000);
+  },
+
+  suspendTenant(id: string): Promise<{ id: string; status: string }> {
+    return request(`/api/super-admin/tenants/${id}/suspend`, { method: 'POST' });
+  },
+
+  reactivateTenant(id: string): Promise<{ id: string; status: string }> {
+    return request(`/api/super-admin/tenants/${id}/reactivate`, { method: 'POST' });
+  },
+
+  updateTenantPlan(
+    id: string,
+    patch: { plan_name?: string; status?: string; limits?: Record<string, unknown> },
+  ): Promise<TenantRow> {
+    return request(`/api/super-admin/tenants/${id}/plan`, { method: 'PATCH', body: JSON.stringify(patch) });
+  },
+
+  listBranches(): Promise<Branch[]> {
+    return request('/api/branches');
+  },
+
+  createBranch(name: string): Promise<Branch> {
+    return request('/api/branches', { method: 'POST', body: JSON.stringify({ name }) });
   },
 
   health(): Promise<{ status: string; database: string; time: string }> {
@@ -85,6 +125,7 @@ export const api = {
     const body = {
       events: events.map((event) => ({
         client_event_id: event.client_event_id,
+        tenant_id: event.tenant_id,
         entity_type: event.entity_type,
         action: event.action,
         payload: event.payload,

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AuthUser, OfflineUser, StoreSettings } from '../lib/types';
+import type { AuthUser, LoginResponse, OfflineUser, StoreSettings } from '../lib/types';
 import { pinHashMatches } from '../lib/utils';
-import { db, ensureSettings, saveOfflineUsers } from '../db/dexie';
+import { db, ensureSettings, saveOfflineUsers, switchTenantDb } from '../db/dexie';
 import { api, setAuthToken, setUnauthorizedHandler } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
 
@@ -10,16 +10,30 @@ const SESSION_KEY = 'capapos_session';
 interface Session {
   token: string | null;
   user: AuthUser | null;
+  tenantId: string;
   offline: boolean;
+}
+
+export interface RegisterInput {
+  business_name: string;
+  store_slug?: string;
+  owner_name: string;
+  email: string;
+  phone: string;
+  password: string;
+  default_currency?: string;
+  main_branch_name?: string;
 }
 
 interface AuthContextValue {
   user: AuthUser | null;
   offline: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  tenantId: string;
+  login: (username: string, password: string, storeSlug?: string) => Promise<void>;
+  register: (input: RegisterInput) => Promise<void>;
   offlineLogin: (userId: string, pin: string) => Promise<void>;
   lock: () => void;
-  logout: () => void;
+  logout: () => Promise<void>;
   settings: StoreSettings;
   refreshSettings: () => Promise<StoreSettings>;
 }
@@ -36,18 +50,29 @@ function loadSession(): Session {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Session;
-      if (parsed.user) return parsed;
+      const parsed = JSON.parse(raw) as Partial<Session>;
+      if (parsed.user) {
+        return {
+          token: parsed.token ?? null,
+          user: parsed.user,
+          tenantId: parsed.tenantId ?? '',
+          offline: parsed.offline ?? false,
+        };
+      }
     }
   } catch {
     /* corrupted session */
   }
-  return { token: null, user: null, offline: false };
+  return { token: null, user: null, tenantId: '', offline: false };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session>(loadSession);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
+
+  // Open the session's tenant database before any query touches `db`, so
+  // cached data, offline users and pending events always resolve per tenant.
+  if (session.tenantId) switchTenantDb(session.tenantId);
 
   const persist = useCallback((next: Session) => {
     setSession(next);
@@ -73,14 +98,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     syncEngine.start(() => session.user !== null && session.token !== null);
     setUnauthorizedHandler(() => {
       // Token expired server-side: drop to PIN unlock / re-login but keep local data.
-      persist({ token: null, user: null, offline: false });
+      persist({ token: null, user: null, tenantId: session.tenantId, offline: false });
     });
     return () => syncEngine.stop();
-  }, [session.token, session.user, persist]);
+  }, [session.token, session.user, session.tenantId, persist]);
 
-  const login = useCallback(
-    async (username: string, password: string) => {
-      const response = await api.login(username.trim(), password);
+  const applyLoginResponse = useCallback(
+    async (response: LoginResponse) => {
+      switchTenantDb(response.tenant_id || '');
       setAuthToken(response.access_token);
       if (response.settings) {
         const existing = await db.settings.get(response.settings.id);
@@ -93,12 +118,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       persist({
         token: response.access_token,
         user: response.user,
+        tenantId: response.tenant_id || '',
         offline: false,
       });
       await refreshSettings();
       void syncEngine.syncNow();
     },
     [persist, refreshSettings],
+  );
+
+  const login = useCallback(
+    async (username: string, password: string, storeSlug?: string) => {
+      const response = await api.login(username.trim(), password, storeSlug);
+      await applyLoginResponse(response);
+    },
+    [applyLoginResponse],
+  );
+
+  const register = useCallback(
+    async (input: RegisterInput) => {
+      const response = await api.register(input);
+      await applyLoginResponse(response);
+    },
+    [applyLoginResponse],
   );
 
   const offlineLogin = useCallback(
@@ -118,19 +160,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           display_name: cached.display_name,
           role: cached.role,
         },
+        tenantId: session.tenantId,
         offline: true,
       });
     },
-    [persist, session.token],
+    [persist, session.token, session.tenantId],
   );
 
   const lock = useCallback(() => {
-    persist({ token: session.token, user: null, offline: false });
-  }, [persist, session.token]);
+    persist({ token: session.token, user: null, tenantId: session.tenantId, offline: false });
+  }, [persist, session.token, session.tenantId]);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    const pending = await db.sync_queue.where('status').anyOf('pending', 'syncing').count();
+    if (pending > 0) {
+      const ok = window.confirm(
+        `${pending} unsynced change(s) are still on this device. Logging out does not delete them, ` +
+          'but they will not sync until you log back into this store. Log out anyway?',
+      );
+      if (!ok) return;
+    }
     setAuthToken(null);
-    persist({ token: null, user: null, offline: false });
+    persist({ token: null, user: null, tenantId: '', offline: false });
+    switchTenantDb('');
   }, [persist]);
 
   const value = useMemo<AuthContextValue | null>(
@@ -139,7 +191,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ? {
             user: session.user,
             offline: session.offline,
+            tenantId: session.tenantId,
             login,
+            register,
             offlineLogin,
             lock,
             logout,
@@ -147,7 +201,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             refreshSettings,
           }
         : null,
-    [settings, session, login, offlineLogin, lock, logout, refreshSettings],
+    [settings, session, login, register, offlineLogin, lock, logout, refreshSettings],
   );
 
   if (!value) {

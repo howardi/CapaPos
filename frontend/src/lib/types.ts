@@ -1,4 +1,4 @@
-export type Role = 'cashier' | 'store_manager' | 'owner_admin';
+export type Role = 'cashier' | 'store_manager' | 'owner_admin' | 'super_admin';
 
 export type UnitStatus = 'in_stock' | 'sold' | 'reserved' | 'returned' | 'damaged' | 'trade_in_pending_check';
 
@@ -178,7 +178,10 @@ export type SyncEntityType =
   | 'product'
   | 'customer'
   | 'settings'
-  | 'transfer';
+  | 'transfer'
+  | 'credit_account'
+  | 'credit_payment'
+  | 'audit_log';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
 
@@ -186,6 +189,7 @@ export type SyncEventStatus = 'pending' | 'syncing' | 'synced' | 'conflict';
 
 export interface SyncEvent {
   client_event_id: string;
+  tenant_id?: string;
   entity_type: SyncEntityType;
   action: SyncAction;
   payload: Record<string, unknown>;
@@ -267,10 +271,58 @@ export interface AuthUser {
   role: Role;
 }
 
+export type PlanName = 'trial' | 'starter' | 'pro' | 'enterprise';
+
+export interface TenantPlanLimits {
+  max_branches: number;
+  max_users: number;
+  max_devices: number;
+  allow_google_sheets: boolean;
+  allow_credit_sales: boolean;
+  allow_audit_log: boolean;
+}
+
+export interface TenantPlan {
+  plan_name: PlanName;
+  status: 'active' | 'suspended' | 'expired';
+  limits: TenantPlanLimits;
+}
+
+export interface TenantInfo {
+  id: string;
+  business_name: string;
+  slug: string;
+  plan: TenantPlan;
+}
+
+export interface TenantRow {
+  id: string;
+  business_name: string;
+  slug: string;
+  owner_name: string;
+  owner_email: string;
+  owner_phone: string;
+  plan: TenantPlan;
+  user_count: number;
+  branch_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Branch {
+  id: string;
+  name: string;
+  branch_code: string;
+  is_main: boolean;
+  created_at: string;
+}
+
 export interface LoginResponse {
   access_token: string;
   token_type: string;
   user: AuthUser;
+  tenant_id: string;
+  tenant: TenantInfo | null;
   offline_users: OfflineUser[];
   settings: StoreSettings | null;
   server_time: string;
@@ -278,6 +330,7 @@ export interface LoginResponse {
 
 export interface PullPayload {
   server_time: string;
+  tenant_id?: string;
   products: Product[];
   serialized_units: SerializedUnit[];
   sales: Sale[];

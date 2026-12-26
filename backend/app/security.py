@@ -13,7 +13,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .config import get_settings
 from .db import get_db
 
-ROLES = {"cashier", "store_manager", "owner_admin"}
+TENANT_ROLES = {"cashier", "store_manager", "owner_admin"}
+ALL_ROLES = TENANT_ROLES | {"super_admin"}
 PIN_RE = re.compile(r"^\d{4,6}$")
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -58,6 +59,10 @@ def create_token(user: dict[str, Any]) -> str:
     settings = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
     payload = {"sub": user["id"], "role": user["role"], "exp": expires}
+    # tenant_id is embedded in the token so the server can scope every query to
+    # the caller's tenant WITHOUT trusting any tenant value sent by the client.
+    if user.get("tenant_id"):
+        payload["tenant_id"] = user["tenant_id"]
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -79,7 +84,33 @@ async def current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User no longer exists")
     if not user.get("active", True):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated")
+    # Token must agree with the user document: a token issued before a role or
+    # tenant change must not keep working.
+    if payload.get("role") != user.get("role"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token is out of date; log in again")
+    if (payload.get("tenant_id") or "") != (user.get("tenant_id") or ""):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token is out of date; log in again")
+    if user.get("tenant_id"):
+        tenant = await db.tenants.find_one({"_id": user["tenant_id"]})
+        if tenant is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Tenant no longer exists")
+        if (tenant.get("plan") or {}).get("status") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This store account is suspended. Contact CapaPOS support.",
+            )
     return user
+
+
+async def current_tenant_id(user: dict[str, Any] = Depends(current_user)) -> str:
+    """Tenant id taken from the verified JWT-backed user doc — never from the request."""
+    tenant_id = user.get("tenant_id") or ""
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is not attached to a store",
+        )
+    return tenant_id
 
 
 def require_roles(*roles: str):
@@ -92,3 +123,12 @@ def require_roles(*roles: str):
         return user
 
     return dependency
+
+
+def require_super_admin(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    if user["role"] != "super_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Super admin access only",
+        )
+    return user

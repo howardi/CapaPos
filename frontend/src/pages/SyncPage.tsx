@@ -45,6 +45,12 @@ function eventSummary(event: SyncEvent): string {
       return 'Store settings';
     case 'transfer':
       return `Transfer ${payload.reference ?? payload.id ?? ''}`;
+    case 'credit_account':
+      return `Credit account ${payload.id ?? ''}`;
+    case 'credit_payment':
+      return `Credit payment ${payload.id ?? ''}`;
+    case 'audit_log':
+      return `Audit log ${payload.id ?? ''}`;
   }
 }
 

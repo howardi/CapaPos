@@ -10,19 +10,21 @@ from pydantic import BaseModel
 
 from ..config import get_settings
 from ..db import get_db
-from ..security import current_user, now_iso, require_roles
+from ..plans import enforce_plan_flag, plan_allows, get_tenant
+from ..security import current_tenant_id, current_user, now_iso, require_roles
 
 logger = logging.getLogger("capapos.integrations")
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
-TOKEN_DOC_ID = "default"
 
 # OAuth state registry: only used to validate the redirect round-trip. The OAuth
-# token itself is stored in a private server-side collection (db.google_token)
-# and is NEVER part of the synced settings doc that gets pulled to all clients.
-_oauth_states: dict[str, float] = {}
+# token itself is stored in a private server-side collection (db.google_token),
+# keyed by tenant_id — one store's Google account can never serve another — and
+# is NEVER part of the synced settings doc that gets pulled to all clients.
+_oauth_states: dict[str, str] = {}
+_state_ts: dict[str, float] = {}
 
 
 class GSheetsRequest(BaseModel):
@@ -47,21 +49,21 @@ def _client_config() -> dict[str, Any]:
     }
 
 
-async def _load_token(db) -> dict[str, Any] | None:
-    doc = await db.google_token.find_one({"_id": TOKEN_DOC_ID})
+async def _load_token(db, tenant_id: str) -> dict[str, Any] | None:
+    doc = await db.google_token.find_one({"_id": tenant_id})
     return doc.get("token") if doc else None
 
 
-async def _save_token(db, creds) -> None:
+async def _save_token(db, tenant_id: str, creds) -> None:
     await db.google_token.replace_one(
-        {"_id": TOKEN_DOC_ID},
-        {"_id": TOKEN_DOC_ID, "token": creds, "updated_at": now_iso()},
+        {"_id": tenant_id},
+        {"_id": tenant_id, "tenant_id": tenant_id, "token": creds, "updated_at": now_iso()},
         upsert=True,
     )
 
 
-async def _sheets_service(db):
-    """Build an authorized Sheets service, refreshing the stored token if needed."""
+async def _sheets_service(db, tenant_id: str):
+    """Build an authorized Sheets service for this tenant, refreshing the stored token if needed."""
     try:
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
@@ -71,7 +73,7 @@ async def _sheets_service(db):
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google Sheets support is not installed on this server",
         )
-    token = await _load_token(db)
+    token = await _load_token(db, tenant_id)
     if not token:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -81,7 +83,7 @@ async def _sheets_service(db):
     if creds.expired and creds.refresh_token:
         try:
             creds.refresh(Request())
-            await _save_token(db, json.loads(creds.to_json()))
+            await _save_token(db, tenant_id, json.loads(creds.to_json()))
         except Exception:  # noqa: BLE001
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -107,10 +109,10 @@ def _cell(value: Any) -> Any:
     return str(value)
 
 
-async def _linked_sheet_id(db, requested: str | None) -> str:
+async def _linked_sheet_id(db, tenant_id: str, requested: str | None) -> str:
     if requested:
         return requested
-    doc = await db.settings.find_one({"branch_id": "MAIN"}) or await db.settings.find_one({})
+    doc = await db.settings.find_one({"tenant_id": tenant_id})
     sheet_id = (doc or {}).get("google_sheet_id") or ""
     if not sheet_id:
         raise HTTPException(
@@ -120,23 +122,26 @@ async def _linked_sheet_id(db, requested: str | None) -> str:
     return sheet_id
 
 
-async def _build_export_tabs(db, user: dict[str, Any]) -> list[tuple[str, list[list[Any]]]]:
+async def _build_export_tabs(db, user: dict[str, Any], tenant_id: str) -> list[tuple[str, list[list[Any]]]]:
     include_costs = user["role"] != "cashier"
     tabs: list[tuple[str, list[list[Any]]]] = []
 
-    sales_total = await db.sales.count_documents({"status": "completed"})
+    sales_total = await db.sales.count_documents({"tenant_id": tenant_id, "status": "completed"})
     gross_pipe = await db.sales.aggregate(
-        [{"$match": {"status": "completed"}}, {"$group": {"_id": None, "total": {"$sum": "$total"}}}]
+        [
+            {"$match": {"tenant_id": tenant_id, "status": "completed"}},
+            {"$group": {"_id": None, "total": {"$sum": "$total"}}},
+        ]
     ).to_list(1)
     gross = gross_pipe[0]["total"] if gross_pipe else 0
     devices_in_stock = await db.serialized_units.count_documents(
-        {"status": {"$in": ["in_stock", "reserved"]}}
+        {"tenant_id": tenant_id, "status": {"$in": ["in_stock", "reserved"]}}
     )
     acc_pipe = await db.products.aggregate(
-        [{"$group": {"_id": None, "qty": {"$sum": "$quantity_on_hand"}}}]
+        [{"$match": {"tenant_id": tenant_id}}, {"$group": {"_id": None, "qty": {"$sum": "$quantity_on_hand"}}}]
     ).to_list(1)
     accessories_qty = acc_pipe[0]["qty"] if acc_pipe else 0
-    customers = await db.customers.count_documents({})
+    customers = await db.customers.count_documents({"tenant_id": tenant_id})
 
     tabs.append(
         (
@@ -162,7 +167,7 @@ async def _build_export_tabs(db, user: dict[str, Any]) -> list[tuple[str, list[l
     if not include_costs:
         unit_headers.remove("cost_price")
     unit_rows: list[list[Any]] = [unit_headers]
-    async for unit in db.serialized_units.find({}).sort("created_at", 1):
+    async for unit in db.serialized_units.find({"tenant_id": tenant_id}).sort("created_at", 1):
         unit_rows.append([_cell(unit.get(h, "")) for h in unit_headers])
     tabs.append(("Serialized Units", unit_rows))
 
@@ -173,14 +178,14 @@ async def _build_export_tabs(db, user: dict[str, Any]) -> list[tuple[str, list[l
     if not include_costs:
         product_headers.remove("cost_price")
     product_rows: list[list[Any]] = [product_headers]
-    async for product in db.products.find({}).sort("sku", 1):
+    async for product in db.products.find({"tenant_id": tenant_id}).sort("sku", 1):
         row = dict(product)
         row["compatible_models"] = ", ".join(str(m) for m in (product.get("compatible_models") or []))
         product_rows.append([_cell(row.get(h, "")) for h in product_headers])
     tabs.append(("Accessories", product_rows))
 
     payment_rows: list[list[Any]] = [["receipt_no", "created_at", "method", "amount"]]
-    cursor = db.sales.find({"status": "completed"}).sort("created_at", -1).limit(5000)
+    cursor = db.sales.find({"tenant_id": tenant_id, "status": "completed"}).sort("created_at", -1).limit(5000)
     async for sale in cursor:
         for payment in sale.get("payments") or []:
             payment_rows.append(
@@ -193,16 +198,21 @@ async def _build_export_tabs(db, user: dict[str, Any]) -> list[tuple[str, list[l
 
 
 @router.get("/google-sheets/status")
-async def google_sheets_status(user: dict[str, Any] = Depends(current_user)) -> dict:
+async def google_sheets_status(
+    user: dict[str, Any] = Depends(current_user),
+    tenant_id: str = Depends(current_tenant_id),
+) -> dict:
     db = get_db()
     configured = _is_configured()
-    token = await _load_token(db) if configured else None
-    doc = await db.settings.find_one({"branch_id": "MAIN"}) or await db.settings.find_one({})
+    token = await _load_token(db, tenant_id) if configured else None
+    doc = await db.settings.find_one({"tenant_id": tenant_id})
     linked = (doc or {}).get("google_sheet_id") or ""
+    plan_allowed = plan_allows(await get_tenant(tenant_id), "allow_google_sheets")
     if not configured:
         return {
             "configured": False,
             "authorized": False,
+            "plan_allowed": plan_allowed,
             "linked_sheet_id": "",
             "message": "Google Sheets is not configured on this server. "
             "Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI in backend/.env.",
@@ -211,20 +221,23 @@ async def google_sheets_status(user: dict[str, Any] = Depends(current_user)) -> 
         return {
             "configured": True,
             "authorized": False,
+            "plan_allowed": plan_allowed,
             "linked_sheet_id": linked,
             "message": "Google account not connected yet.",
         }
     return {
         "configured": True,
         "authorized": True,
+        "plan_allowed": plan_allowed,
         "linked_sheet_id": linked,
-        "message": "Connected.",
+        "message": "Connected." if plan_allowed else "Connected, but Google Sheets is not included in your current plan.",
     }
 
 
 @router.get("/google-sheets/authorize")
 async def google_sheets_authorize(
     user: dict[str, Any] = Depends(require_roles("store_manager", "owner_admin")),
+    tenant_id: str = Depends(current_tenant_id),
 ) -> dict:
     if not _is_configured():
         raise HTTPException(
@@ -239,10 +252,12 @@ async def google_sheets_authorize(
             detail="Google Sheets support is not installed on this server",
         )
     state = uuid.uuid4().hex
-    _oauth_states[state] = time.time()
     now = time.time()
-    for key in [k for k, ts in _oauth_states.items() if now - ts > 600]:
+    for key in [k for k, ts in _state_ts.items() if now - ts > 600]:
         _oauth_states.pop(key, None)
+        _state_ts.pop(key, None)
+    _oauth_states[state] = tenant_id
+    _state_ts[state] = now
     flow = Flow.from_client_config(
         _client_config(), scopes=SCOPES, redirect_uri=get_settings().google_redirect_uri
     )
@@ -258,9 +273,10 @@ async def google_sheets_oauth_callback(
 ) -> HTMLResponse:
     body = "<h3>Authorization failed</h3><p>You can close this window.</p>"
     try:
-        if not state or state not in _oauth_states:
-            raise ValueError("Unknown OAuth state")
-        _oauth_states.pop(state, None)
+        tenant_id = _oauth_states.pop(state, None)
+        _state_ts.pop(state, None)
+        if not tenant_id:
+            raise ValueError("Unknown or expired OAuth state")
         from google_auth_oauthlib.flow import Flow
 
         flow = Flow.from_client_config(
@@ -270,7 +286,7 @@ async def google_sheets_oauth_callback(
         creds = flow.credentials
         if not creds.refresh_token:
             raise ValueError("No refresh token granted; re-authorize with consent")
-        await _save_token(get_db(), json.loads(creds.to_json()))
+        await _save_token(get_db(), tenant_id, json.loads(creds.to_json()))
         body = (
             "<h3>Google Sheets connected</h3>"
             "<p>CapaPOS can now export to and import from Google Sheets. "
@@ -288,10 +304,12 @@ async def google_sheets_oauth_callback(
 async def google_sheets_export(
     body: GSheetsRequest | None = None,
     user: dict[str, Any] = Depends(require_roles("store_manager", "owner_admin")),
+    tenant_id: str = Depends(current_tenant_id),
 ) -> dict:
     db = get_db()
-    service = await _sheets_service(db)
-    tabs = await _build_export_tabs(db, user)
+    await enforce_plan_flag(tenant_id, "allow_google_sheets", "Google Sheets sync")
+    service = await _sheets_service(db, tenant_id)
+    tabs = await _build_export_tabs(db, user, tenant_id)
 
     try:
         sheet_id = (body.sheet_id if body else None)
@@ -304,7 +322,7 @@ async def google_sheets_export(
                 sheet_id = None
         if not sheet_id:
             try:
-                sheet_id = await _linked_sheet_id(db, None)
+                sheet_id = await _linked_sheet_id(db, tenant_id, None)
                 service.spreadsheets().get(
                     spreadsheetId=sheet_id, fields="spreadsheetId"
                 ).execute()
@@ -357,11 +375,13 @@ async def google_sheets_export(
 async def google_sheets_import(
     body: GSheetsRequest | None = None,
     user: dict[str, Any] = Depends(require_roles("store_manager", "owner_admin")),
+    tenant_id: str = Depends(current_tenant_id),
 ) -> dict:
     db = get_db()
-    service = await _sheets_service(db)
+    await enforce_plan_flag(tenant_id, "allow_google_sheets", "Google Sheets sync")
+    service = await _sheets_service(db, tenant_id)
     try:
-        sheet_id = await _linked_sheet_id(db, (body.sheet_id if body else None))
+        sheet_id = await _linked_sheet_id(db, tenant_id, (body.sheet_id if body else None))
         meta = (
             service.spreadsheets()
             .get(spreadsheetId=sheet_id, fields="sheets.properties.title")

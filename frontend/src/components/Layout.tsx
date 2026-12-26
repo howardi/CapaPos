@@ -44,6 +44,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/import-export', label: 'Import / Export', icon: FileSpreadsheet, roles: ['owner_admin', 'store_manager'] },
   { to: '/sync', label: 'Sync Center', icon: RefreshCw, badge: 'conflicts' },
   { to: '/settings', label: 'Settings', icon: Settings, roles: ['owner_admin'] },
+  { to: '/super-admin', label: 'Super Admin', icon: ShieldCheck, roles: ['super_admin'] },
 ];
 
 const PAGE_TITLES: Record<string, string> = {
@@ -58,6 +59,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/import-export': 'Import / Export Center',
   '/sync': 'Sync & Conflicts Center',
   '/settings': 'Settings',
+  '/super-admin': 'Platform Administration',
 };
 
 export function Layout() {
@@ -77,10 +79,12 @@ export function Layout() {
     [],
   );
 
-  const navItems = useMemo(
-    () => NAV_ITEMS.filter((item) => !item.roles || (user && item.roles.includes(user.role))),
-    [user],
-  );
+  const navItems = useMemo(() => {
+    if (user?.role === 'super_admin') {
+      return NAV_ITEMS.filter((item) => item.roles?.includes('super_admin'));
+    }
+    return NAV_ITEMS.filter((item) => !item.roles || (user && item.roles.includes(user.role)));
+  }, [user]);
 
   const title = PAGE_TITLES[location.pathname] ?? 'CapaPOS';
 
@@ -91,7 +95,9 @@ export function Layout() {
           <ScanBarcode className="h-7 w-7 text-emerald-400" />
           <div>
             <div className="text-sm font-bold tracking-wide text-slate-100">CapaPOS</div>
-            <div className="text-[10px] text-slate-500">{settings.store_name}</div>
+            <div className="text-[10px] text-slate-500">
+              {user?.role === 'super_admin' ? 'Platform' : settings.store_name}
+            </div>
           </div>
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
@@ -150,12 +156,7 @@ export function Layout() {
             <button className="btn-ghost flex-1" onClick={lock}>
               <Lock className="h-4 w-4" /> Lock
             </button>
-            <button
-              className="btn-ghost flex-1"
-              onClick={() => {
-                logout();
-              }}
-            >
+            <button className="btn-ghost flex-1" onClick={() => void logout()}>
               <LogOut className="h-4 w-4" /> Logout
             </button>
           </div>
@@ -169,8 +170,12 @@ export function Layout() {
             {syncState.lastError && navigator.onLine && (
               <span className="hidden text-xs text-amber-400 md:inline">{syncState.lastError}</span>
             )}
-            <StockAlertBell products={lowStock} />
-            <SyncBadge />
+            {user?.role !== 'super_admin' && (
+              <>
+                <StockAlertBell products={lowStock} />
+                <SyncBadge />
+              </>
+            )}
           </div>
         </header>
         <main className="flex-1 p-6">

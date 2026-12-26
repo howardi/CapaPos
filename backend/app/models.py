@@ -2,14 +2,56 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-EntityType = Literal["sale", "serialized_unit", "stock_ledger", "product", "customer", "settings", "transfer"]
+EntityType = Literal[
+    "sale",
+    "serialized_unit",
+    "stock_ledger",
+    "product",
+    "customer",
+    "settings",
+    "transfer",
+    "credit_account",
+    "credit_payment",
+    "audit_log",
+]
 SyncAction = Literal["create", "update", "adjust"]
-Role = Literal["cashier", "store_manager", "owner_admin"]
+Role = Literal["cashier", "store_manager", "owner_admin", "super_admin"]
+TENANT_ROLES = ("cashier", "store_manager", "owner_admin")
+
+PlanName = Literal["trial", "starter", "pro", "enterprise"]
+TenantStatus = Literal["active", "suspended", "expired"]
+
+
+class PlanLimits(BaseModel):
+    max_branches: int = Field(default=2, ge=-1)
+    max_users: int = Field(default=5, ge=-1)
+    max_devices: int = Field(default=500, ge=-1)
+    allow_google_sheets: bool = False
+    allow_credit_sales: bool = True
+    allow_audit_log: bool = True
+
+
+class TenantPlan(BaseModel):
+    plan_name: PlanName = "trial"
+    status: TenantStatus = "active"
+    limits: PlanLimits = Field(default_factory=PlanLimits)
 
 
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+    store_slug: str = Field(default="", max_length=64)
+
+
+class RegisterRequest(BaseModel):
+    business_name: str = Field(min_length=2, max_length=128)
+    store_slug: str = Field(default="", max_length=64)
+    owner_name: str = Field(min_length=2, max_length=128)
+    email: str = Field(min_length=3, max_length=254)
+    phone: str = Field(default="", max_length=32)
+    password: str = Field(min_length=6, max_length=128)
+    default_currency: str = Field(default="NGN", max_length=8)
+    main_branch_name: str = Field(default="Main Branch", max_length=128)
 
 
 class SyncEventIn(BaseModel):
@@ -18,6 +60,7 @@ class SyncEventIn(BaseModel):
     action: SyncAction
     payload: dict[str, Any]
     created_at: str
+    tenant_id: str = Field(default="", max_length=64)
 
 
 class SyncPushIn(BaseModel):
@@ -49,6 +92,16 @@ class UserUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=6, max_length=128)
     pin: str | None = Field(default=None, min_length=4, max_length=6)
     active: bool | None = None
+
+
+class BranchCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=128)
+
+
+class TenantPlanUpdate(BaseModel):
+    plan_name: PlanName | None = None
+    status: TenantStatus | None = None
+    limits: PlanLimits | None = None
 
 
 class PrintSettings(BaseModel):

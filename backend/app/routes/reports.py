@@ -3,7 +3,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..db import get_db
-from ..security import current_user, now_iso
+from ..security import current_tenant_id, current_user, now_iso
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -21,12 +21,17 @@ async def summary(
     from_: str = Query(default="", alias="from"),
     to: str = Query(default=""),
     user: dict = Depends(current_user),
+    tenant_id: str = Depends(current_tenant_id),
 ) -> dict[str, Any]:
     db = get_db()
     from_ts = _parse_ts(from_, "from")
     to_ts = _parse_ts(to, "to") if to else now_iso()
 
-    query = {"created_at": {"$gte": from_ts, "$lte": to_ts}, "status": {"$ne": "returned"}}
+    query = {
+        "tenant_id": tenant_id,
+        "created_at": {"$gte": from_ts, "$lte": to_ts},
+        "status": {"$ne": "returned"},
+    }
     cursor = db.sales.find(query)
     total_sales = 0
     total_items = 0
