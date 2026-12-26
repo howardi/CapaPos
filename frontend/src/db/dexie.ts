@@ -1022,32 +1022,36 @@ export async function applyPull(pull: PullPayload): Promise<void> {
         }
       };
 
-      for (const doc of pull.products) await upsertIfNewer(db.products, doc);
-      for (const doc of pull.serialized_units) await upsertIfNewer(db.serialized_units, doc);
-      for (const doc of pull.sales) await upsertIfNewer(db.sales, doc);
-      for (const doc of pull.customers) await upsertIfNewer(db.customers, doc);
-      for (const doc of pull.transfers) await upsertIfNewer(db.transfers, doc);
-      for (const doc of pull.credit_accounts) await upsertIfNewer(db.credit_accounts, doc);
+      // Older or partial server payloads can omit collections entirely;
+      // never let a missing list crash the pull.
+      const safe = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : []);
 
-      for (const entry of pull.stock_ledger) {
+      for (const doc of safe(pull.products)) await upsertIfNewer(db.products, doc);
+      for (const doc of safe(pull.serialized_units)) await upsertIfNewer(db.serialized_units, doc);
+      for (const doc of safe(pull.sales)) await upsertIfNewer(db.sales, doc);
+      for (const doc of safe(pull.customers)) await upsertIfNewer(db.customers, doc);
+      for (const doc of safe(pull.transfers)) await upsertIfNewer(db.transfers, doc);
+      for (const doc of safe(pull.credit_accounts)) await upsertIfNewer(db.credit_accounts, doc);
+
+      for (const entry of safe(pull.stock_ledger)) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.stock_ledger.get(entry.id);
         if (!existing) await db.stock_ledger.put(entry);
       }
 
       // Payments and audit entries are append-only: never overwrite an existing row.
-      for (const payment of pull.credit_payments) {
+      for (const payment of safe(pull.credit_payments)) {
         if (protectedIds.has(payment.id)) continue;
         const existing = await db.credit_payments.get(payment.id);
         if (!existing) await db.credit_payments.put(payment);
       }
-      for (const entry of pull.audit_logs) {
+      for (const entry of safe(pull.audit_logs)) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.audit_logs.get(entry.id);
         if (!existing) await db.audit_logs.put(entry);
       }
 
-      for (const user of pull.users) {
+      for (const user of safe(pull.users)) {
         if (!user.id) continue;
         const existing = await db.users_offline.get(user.id);
         const merged: OfflineUser = {
@@ -1064,7 +1068,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
         }
       }
 
-      for (const settings of pull.settings) {
+      for (const settings of safe(pull.settings)) {
         if (!settings.id) continue;
         const existing = await db.settings.get(settings.id);
         if (!existing || (existing.updated_at || '') <= settings.updated_at) {
