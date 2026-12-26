@@ -5,11 +5,14 @@ import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { EmptyState } from '../components/EmptyState';
 import { endOfDayIso, formatDate, formatDateTime, formatMoney, startOfDayIso } from '../lib/utils';
+import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { PaymentMethod, Sale } from '../lib/types';
+import { StoreHeader } from '../components/StoreHeader';
 
 export function ZReportPage() {
   const { user, settings } = useAuth();
   const symbol = settings.currency_symbol;
+  const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   const canViewProfit = user!.role !== 'cashier';
   const today = new Date().toISOString().slice(0, 10);
   const [fromDate, setFromDate] = useState(today);
@@ -184,18 +187,34 @@ export function ZReportPage() {
       ) : (
         <div className="card bg-white p-6 text-slate-900">
           <div id="zreport-print-area" className={`bg-white text-slate-900 ${width80 ? 'zreport-80 mx-auto' : ''}`}>
-            <div className="border-b-2 border-slate-900 pb-3 text-center">
-              <h2 className="text-lg font-bold">{settings.store_name}</h2>
-              <p className="text-xs">{settings.branch_name}</p>
-              {settings.address && <p className="text-xs">{settings.address}</p>}
-              {settings.phone && <p className="text-xs">Tel: {settings.phone}</p>}
-              <p className="mt-2 text-sm font-bold uppercase tracking-widest">End-of-Day Z-Report</p>
-              <p className="text-xs">
-                {formatDate(range.from)}
-                {fromDate !== toDate ? ` — ${formatDate(range.to)}` : ''}
-              </p>
-              <p className="text-[10px] text-slate-500">Generated {formatDateTime(new Date().toISOString())}</p>
-            </div>
+            {width80 ? (
+              <div className="border-b-2 border-slate-900 pb-3 text-center">
+                <StoreHeader store={settings} print={print} format="thermal_80mm" fontSize={12} />
+                <p className="mt-2 text-sm font-bold uppercase tracking-widest">End-of-Day Z-Report</p>
+                <p className="text-xs">
+                  {formatDate(range.from)}
+                  {fromDate !== toDate ? ` — ${formatDate(range.to)}` : ''}
+                </p>
+                <p className="text-[10px] text-slate-500">Generated {formatDateTime(new Date().toISOString())}</p>
+              </div>
+            ) : (
+              <StoreHeader
+                store={settings}
+                print={print}
+                format="invoice_a4"
+                fontSize={12.5}
+                subheading="End-of-Day Z-Report"
+                right={
+                  <>
+                    <p className="text-xs">
+                      {formatDate(range.from)}
+                      {fromDate !== toDate ? ` — ${formatDate(range.to)}` : ''}
+                    </p>
+                    <p className="text-[10px] text-slate-500">Generated {formatDateTime(new Date().toISOString())}</p>
+                  </>
+                }
+              />
+            )}
 
             <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
               <div className="rounded border border-slate-300 p-2">

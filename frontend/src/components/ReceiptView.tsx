@@ -1,6 +1,6 @@
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../context/AuthContext';
-import { UchPOSMark } from './BrandLogo';
+import { StoreHeader } from './StoreHeader';
 import { formatDate, formatDateTime, formatMoney, warrantyExpiry } from '../lib/utils';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { PrintSettings, ReceiptFormat, Sale, StoreSettings } from '../lib/types';
@@ -56,34 +56,6 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
     </div>
   );
 
-  const header = (
-    <div style={{ textAlign: 'center' }}>
-      {print.show_logo &&
-        (store.logo ? (
-          <img src={store.logo} alt="logo" style={{ maxHeight: 40, margin: '0 auto 3px' }} />
-        ) : (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              color: '#000',
-              marginBottom: 2,
-            }}
-          >
-            <UchPOSMark size={22} monochrome />
-            <span style={{ fontWeight: 700, fontSize: 16 }}>UchPOS</span>
-          </div>
-        ))}
-      <div style={{ fontWeight: 'bold', fontSize: Math.round(fontSize * 1.25) }}>{store.store_name}</div>
-      {print.header_subtitle && <div>{print.header_subtitle}</div>}
-      {!print.header_subtitle && store.branch_name !== store.store_name && <div>{store.branch_name}</div>}
-      {store.address && <div>{store.address}</div>}
-      {store.phone && <div>Tel: {store.phone}</div>}
-    </div>
-  );
-
   const meta = (
     <>
       <div>Receipt: {sale.receipt_no}</div>
@@ -123,7 +95,7 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
   if (format === 'thermal_58mm' || format === 'thermal_80mm') {
     return (
       <div className={`receipt ${format === 'thermal_80mm' ? 'receipt-80' : ''}`} style={containerStyle}>
-        {header}
+        <StoreHeader store={store} print={print} format={format} fontSize={fontSize} />
         {divider}
         {meta}
         {divider}
@@ -200,31 +172,22 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
 
   return (
     <div className="receipt invoice-a4" style={containerStyle}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, borderBottom: '2px solid #000', paddingBottom: 8 }}>
-        <div>
-          {print.show_logo &&
-            (store.logo ? (
-              <img src={store.logo} alt="logo" style={{ maxHeight: 56, marginBottom: 4 }} />
-            ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#000', marginBottom: 4 }}>
-                <UchPOSMark size={30} monochrome />
-                <span style={{ fontWeight: 700, fontSize: fontSize + 3 }}>UchPOS</span>
-              </div>
-            ))}
-          <div style={{ fontWeight: 'bold', fontSize: fontSize + 5 }}>{store.store_name}</div>
-          {print.header_subtitle && <div>{print.header_subtitle}</div>}
-          {!print.header_subtitle && store.branch_name !== store.store_name && <div>{store.branch_name}</div>}
-          {store.address && <div>{store.address}</div>}
-          {store.phone && <div>Tel: {store.phone}</div>}
-        </div>
-        <div style={{ textAlign: 'right' }}>
-          <div style={{ fontWeight: 'bold', fontSize: fontSize + 2, letterSpacing: 1 }}>RECEIPT</div>
-          <div>No: {sale.receipt_no}</div>
-          <div>{formatDateTime(sale.created_at)}</div>
-          {print.show_cashier_name && <div>Cashier: {sale.sold_by_name ?? '—'}</div>}
-          {print.show_customer_info && sale.customer_name && <div>Customer: {sale.customer_name}</div>}
-        </div>
-      </div>
+      <StoreHeader
+        store={store}
+        print={print}
+        format={format}
+        fontSize={fontSize}
+        right={
+          <>
+            <div style={{ fontWeight: 'bold', fontSize: fontSize + 2, letterSpacing: 1 }}>RECEIPT</div>
+            <div>No: {sale.receipt_no}</div>
+            <div>{formatDateTime(sale.created_at)}</div>
+            <div>{store.branch_name}</div>
+            {print.show_cashier_name && <div>Cashier: {sale.sold_by_name ?? '—'}</div>}
+            {print.show_customer_info && sale.customer_name && <div>Customer: {sale.customer_name}</div>}
+          </>
+        }
+      />
 
       <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 10 }}>
         <thead>

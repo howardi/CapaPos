@@ -264,9 +264,14 @@ export interface StoreSettings {
   branch_id: string;
   branch_name: string;
   store_name: string;
-  logo: string;
+  store_logo_url: string;
+  tagline: string;
   address: string;
   phone: string;
+  phone_secondary: string;
+  email: string;
+  website: string;
+  tax_reg_no: string;
   currency_symbol: string;
   receipt_footer: string;
   warranty_terms: string;
@@ -292,6 +297,12 @@ export interface PrintSettings {
   auto_print: boolean;
   copies: number;
   show_logo: boolean;
+  show_tagline: boolean;
+  show_address: boolean;
+  show_phone: boolean;
+  show_email: boolean;
+  show_website_or_social: boolean;
+  show_tax_reg_no: boolean;
   show_cashier_name: boolean;
   show_customer_info: boolean;
   show_imei_and_serial: boolean;
@@ -301,7 +312,6 @@ export interface PrintSettings {
   show_signature_line: boolean;
   margin_mm: number;
   font_scale: FontScale;
-  header_subtitle: string;
 }
 
 export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
@@ -309,6 +319,12 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   auto_print: false,
   copies: 1,
   show_logo: true,
+  show_tagline: true,
+  show_address: true,
+  show_phone: true,
+  show_email: true,
+  show_website_or_social: true,
+  show_tax_reg_no: true,
   show_cashier_name: true,
   show_customer_info: true,
   show_imei_and_serial: true,
@@ -318,7 +334,6 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   show_signature_line: true,
   margin_mm: 4,
   font_scale: 'Normal',
-  header_subtitle: '',
 };
 
 export interface AuthUser {

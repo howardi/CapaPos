@@ -67,6 +67,12 @@ class PrintSettings(BaseModel):
     auto_print: bool = False
     copies: int = Field(default=1, ge=1, le=5)
     show_logo: bool = True
+    show_tagline: bool = True
+    show_address: bool = True
+    show_phone: bool = True
+    show_email: bool = True
+    show_website_or_social: bool = True
+    show_tax_reg_no: bool = True
     show_cashier_name: bool = True
     show_customer_info: bool = True
     show_imei_and_serial: bool = True
@@ -76,14 +82,18 @@ class PrintSettings(BaseModel):
     show_signature_line: bool = True
     margin_mm: int = Field(default=4, ge=0, le=20)
     font_scale: Literal["Compact", "Normal", "Large"] = "Normal"
-    header_subtitle: str = Field(default="", max_length=128)
 
 
 class StoreSettings(BaseModel):
     store_name: str = Field(default="My Store", max_length=128)
-    logo: str = Field(default="", max_length=500_000)
+    store_logo_url: str = Field(default="", max_length=500_000)
+    tagline: str = Field(default="", max_length=128)
     address: str = Field(default="", max_length=256)
     phone: str = Field(default="", max_length=64)
+    phone_secondary: str = Field(default="", max_length=64)
+    email: str = Field(default="", max_length=128)
+    website: str = Field(default="", max_length=128)
+    tax_reg_no: str = Field(default="", max_length=64)
     currency_symbol: str = Field(default="₦", max_length=8)
     receipt_footer: str = Field(default="", max_length=512)
     warranty_terms: str = Field(default="", max_length=512)

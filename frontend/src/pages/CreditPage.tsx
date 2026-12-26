@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CreditAccount, CreditPayment, InstallmentPlan, ReceiptFormat, Sale } from '../lib/types';
+import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { formatDate, formatDateTime, formatMoney } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -19,6 +20,7 @@ import { buildCreditReminderMessage, buildCreditStatementMessage, whatsappLink }
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
+import { StoreHeader } from '../components/StoreHeader';
 
 const PLAN_OPTIONS: InstallmentPlan[] = ['Custom', 'Weekly', 'Bi-Weekly', 'Monthly'];
 
@@ -710,6 +712,7 @@ function CreditStatementView({
   const { settings } = useAuth();
   const symbol = settings.currency_symbol;
   const fontSize = format === 'invoice_a4' ? 12.5 : format === 'thermal_80mm' ? 12 : 10.5;
+  const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   const containerStyle: React.CSSProperties = {
     fontSize,
     padding: format === 'invoice_a4' ? '10mm' : '4mm',
@@ -729,12 +732,13 @@ function CreditStatementView({
       className={`receipt ${format === 'thermal_80mm' ? 'receipt-80' : ''} ${format === 'invoice_a4' ? 'invoice-a4' : ''}`}
       style={containerStyle}
     >
-      <div style={{ textAlign: 'center' }}>
-        <div style={{ fontWeight: 'bold', fontSize: Math.round(fontSize * 1.25) }}>{settings.store_name}</div>
-        <div style={{ fontWeight: 'bold' }}>INSTALLMENT STATEMENT</div>
-        {settings.address && <div>{settings.address}</div>}
-        {settings.phone && <div>Tel: {settings.phone}</div>}
-      </div>
+      <StoreHeader
+        store={settings}
+        print={print}
+        format={format}
+        fontSize={fontSize}
+        subheading="INSTALLMENT STATEMENT"
+      />
       {divider}
       <div>Customer: {account.customer_name}</div>
       <div>Phone: {account.customer_phone}</div>

@@ -78,21 +78,52 @@ export function SettingsPage() {
   );
 }
 
+async function resizeToDataUrl(file: File, maxSide: number): Promise<string> {
+  const dataUrl: string = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('read failed'));
+    reader.readAsDataURL(file);
+  });
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('decode failed'));
+    image.src = dataUrl;
+  });
+  if (Math.max(image.width, image.height) <= maxSide) return dataUrl;
+  const scale = maxSide / Math.max(image.width, image.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) return dataUrl;
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png');
+}
+
 function StoreSettingsForm() {
-  const { settings, refreshSettings } = useAuth();
+  const { settings, refreshSettings, user } = useAuth();
   const { toast } = useToast();
+  const editable = user!.role !== 'cashier';
   const [form, setForm] = useState({
     store_name: settings.store_name,
     branch_name: settings.branch_name,
+    store_logo_url: settings.store_logo_url ?? '',
+    tagline: settings.tagline ?? '',
     address: settings.address,
     phone: settings.phone,
+    phone_secondary: settings.phone_secondary ?? '',
+    email: settings.email ?? '',
+    website: settings.website ?? '',
+    tax_reg_no: settings.tax_reg_no ?? '',
     currency_symbol: settings.currency_symbol,
     receipt_footer: settings.receipt_footer,
     warranty_terms: settings.warranty_terms,
     google_sheet_id: settings.google_sheet_id,
-    logo: settings.logo,
   });
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
 
   function set<K extends keyof typeof form>(key: K, value: string) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -100,13 +131,29 @@ function StoreSettingsForm() {
 
   async function onLogoFile(file: File | undefined) {
     if (!file) return;
-    if (file.size > 300 * 1024) {
-      toast('error', 'Logo must be under 300 KB');
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type)) {
+      toast('error', 'Logo must be a PNG, JPG, WebP or SVG image');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => set('logo', String(reader.result ?? ''));
-    reader.readAsDataURL(file);
+    try {
+      if (file.type === 'image/svg+xml') {
+        if (file.size > 500 * 1024) {
+          toast('error', 'SVG logo must be under 500 KB');
+          return;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(new Error('Could not read the file'));
+          reader.readAsDataURL(file);
+        });
+        set('store_logo_url', dataUrl);
+        return;
+      }
+      set('store_logo_url', await resizeToDataUrl(file, 400));
+    } catch {
+      toast('error', 'Could not process that image');
+    }
   }
 
   async function submit(event: React.FormEvent) {
@@ -123,23 +170,67 @@ function StoreSettingsForm() {
     }
   }
 
+  if (!editable) {
+    return (
+      <div className="card border-amber-500/30 bg-amber-950/40 p-5 text-sm text-amber-200">
+        Store profile and branding can only be edited by the store manager or owner. Ask them to sign in to update
+        these details.
+      </div>
+    );
+  }
+
   return (
     <form onSubmit={submit} className="card grid gap-4 p-5 sm:grid-cols-2">
       <div>
-        <label className="label">Store name</label>
+        <label className="label">Store name *</label>
         <input className="input" value={form.store_name} onChange={(e) => set('store_name', e.target.value)} />
       </div>
       <div>
         <label className="label">Branch name</label>
         <input className="input" value={form.branch_name} onChange={(e) => set('branch_name', e.target.value)} />
       </div>
-      <div>
-        <label className="label">Address</label>
-        <input className="input" value={form.address} onChange={(e) => set('address', e.target.value)} />
+      <div className="sm:col-span-2">
+        <label className="label">Tagline / subtitle</label>
+        <input
+          className="input"
+          value={form.tagline}
+          onChange={(e) => set('tagline', e.target.value)}
+          placeholder="Phones, Apple Devices & Computers"
+        />
+      </div>
+      <div className="sm:col-span-2">
+        <label className="label">Store address</label>
+        <textarea
+          className="input min-h-16"
+          value={form.address}
+          onChange={(e) => set('address', e.target.value)}
+          placeholder={'Shop 12, Garrison Market,\nPort Harcourt'}
+        />
       </div>
       <div>
-        <label className="label">Phone</label>
+        <label className="label">Phone number</label>
         <input className="input" value={form.phone} onChange={(e) => set('phone', e.target.value)} />
+      </div>
+      <div>
+        <label className="label">Secondary / WhatsApp number</label>
+        <input className="input" value={form.phone_secondary} onChange={(e) => set('phone_secondary', e.target.value)} />
+      </div>
+      <div>
+        <label className="label">Email address</label>
+        <input type="email" className="input" value={form.email} onChange={(e) => set('email', e.target.value)} />
+      </div>
+      <div>
+        <label className="label">Website / social handle</label>
+        <input
+          className="input"
+          value={form.website}
+          onChange={(e) => set('website', e.target.value)}
+          placeholder="@my_store or https://…"
+        />
+      </div>
+      <div>
+        <label className="label">Tax / business reg. no. (CAC, TIN)</label>
+        <input className="input" value={form.tax_reg_no} onChange={(e) => set('tax_reg_no', e.target.value)} />
       </div>
       <div>
         <label className="label">Currency symbol</label>
@@ -151,25 +242,80 @@ function StoreSettingsForm() {
           <option value="GH₵">GH₵ — Ghana Cedi</option>
         </select>
       </div>
-      <div>
-        <label className="label">Store logo (PNG/JPG, max 300 KB)</label>
-        <div className="flex items-center gap-3">
-          {form.logo && <img src={form.logo} alt="logo" className="h-10 w-10 rounded-lg border border-navy-600 object-contain p-1" />}
-          <label className="btn-secondary cursor-pointer">
-            <Upload className="h-4 w-4" /> Choose file
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={(e) => void onLogoFile(e.target.files?.[0])}
-            />
-          </label>
-          {form.logo && (
-            <button type="button" className="btn-ghost text-xs text-red-400" onClick={() => set('logo', '')}>
-              Remove
-            </button>
+      <div className="sm:col-span-2">
+        <div className="label">Store logo (PNG, JPG, WebP or SVG — resized to 400px)</div>
+        <div
+          className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-4 sm:flex-row ${
+            dragging ? 'border-emerald-400 bg-emerald-500/10' : 'border-navy-600 bg-navy-900/30'
+          }`}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            void onLogoFile(event.dataTransfer.files?.[0]);
+          }}
+        >
+          {form.store_logo_url ? (
+            <>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <span className="text-[10px] uppercase tracking-wide text-slate-500">Dark UI</span>
+                <span className="rounded-md border border-navy-600 bg-navy-900 p-1">
+                  <img src={form.store_logo_url} alt="" className="h-10 object-contain" />
+                </span>
+                <span className="text-[10px] uppercase tracking-wide text-slate-500">Light UI</span>
+                <span className="rounded-md border border-navy-600 bg-white p-1">
+                  <img src={form.store_logo_url} alt="" className="h-10 object-contain" />
+                </span>
+                <span className="text-[10px] uppercase tracking-wide text-slate-500">Receipt</span>
+                <span className="rounded-md border border-navy-600 bg-white p-1">
+                  <img
+                    src={form.store_logo_url}
+                    alt=""
+                    className="h-10 object-contain"
+                    style={{ filter: 'grayscale(100%) contrast(1.4)' }}
+                  />
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <label className="btn-secondary cursor-pointer !py-1.5 text-xs">
+                  <Upload className="h-3.5 w-3.5" /> Replace
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    className="hidden"
+                    onChange={(e) => void onLogoFile(e.target.files?.[0])}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn-ghost !py-1.5 text-xs text-red-400"
+                  onClick={() => set('store_logo_url', '')}
+                >
+                  Remove
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <Upload className="h-6 w-6 text-slate-500" />
+              <p className="text-center text-xs text-slate-500">Drag &amp; drop a logo here, or</p>
+              <label className="btn-secondary cursor-pointer !py-1.5 text-xs">
+                Choose file
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  className="hidden"
+                  onChange={(e) => void onLogoFile(e.target.files?.[0])}
+                />
+              </label>
+            </>
           )}
         </div>
+        <p className="mt-1 text-xs text-slate-500">Without a logo, receipts show the store name only.</p>
       </div>
       <div className="sm:col-span-2">
         <label className="label">Receipt footer</label>
@@ -565,6 +711,12 @@ const TEST_SALE: Sale = {
 
 const PRINT_TOGGLES: Array<{ key: keyof PrintSettings; label: string }> = [
   { key: 'show_logo', label: 'Store logo' },
+  { key: 'show_tagline', label: 'Tagline' },
+  { key: 'show_address', label: 'Address' },
+  { key: 'show_phone', label: 'Phone numbers' },
+  { key: 'show_email', label: 'Email' },
+  { key: 'show_website_or_social', label: 'Website / social handle' },
+  { key: 'show_tax_reg_no', label: 'Tax / business reg. no (A4 only)' },
   { key: 'show_cashier_name', label: 'Cashier name' },
   { key: 'show_customer_info', label: 'Customer info' },
   { key: 'show_imei_and_serial', label: 'IMEI / serial numbers' },
@@ -640,15 +792,6 @@ function PrintingSettingsForm() {
             className="input"
             value={form.margin_mm}
             onChange={(e) => set('margin_mm', Math.min(20, Math.max(0, Number(e.target.value) || 0)))}
-          />
-        </div>
-        <div className="sm:col-span-2">
-          <label className="label">Header subtitle</label>
-          <input
-            className="input"
-            value={form.header_subtitle}
-            onChange={(e) => set('header_subtitle', e.target.value)}
-            placeholder="e.g. Authorized dealer of Apple, Samsung & accessories"
           />
         </div>
       </div>
