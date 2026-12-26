@@ -1,25 +1,29 @@
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { FileBarChart2, Printer } from 'lucide-react';
+import { Download, FileBarChart2, Printer } from 'lucide-react';
 import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { EmptyState } from '../components/EmptyState';
 import { endOfDayIso, formatDate, formatDateTime, formatMoney, startOfDayIso } from '../lib/utils';
-import type { PaymentMethod } from '../lib/types';
+import type { PaymentMethod, Sale } from '../lib/types';
 
 export function ZReportPage() {
   const { user, settings } = useAuth();
   const symbol = settings.currency_symbol;
   const canViewProfit = user!.role !== 'cashier';
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const today = new Date().toISOString().slice(0, 10);
+  const [fromDate, setFromDate] = useState(today);
+  const [toDate, setToDate] = useState(today);
+  const [width80, setWidth80] = useState(true);
 
   const range = useMemo(() => {
-    const day = new Date(`${date}T12:00:00`);
-    if (Number.isNaN(day.getTime())) return null;
-    return { from: startOfDayIso(day), to: endOfDayIso(day) };
-  }, [date]);
+    const from = new Date(`${fromDate}T12:00:00`);
+    const to = new Date(`${toDate}T12:00:00`);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
+    return { from: startOfDayIso(from), to: endOfDayIso(to) };
+  }, [fromDate, toDate]);
 
-  const daySales = useLiveQuery(async () => {
+  const rangeSales = useLiveQuery(async () => {
     if (!range) return [];
     return db.sales
       .where('created_at')
@@ -28,8 +32,8 @@ export function ZReportPage() {
   }, [range?.from, range?.to]);
 
   const report = useMemo(() => {
-    const completed = (daySales ?? []).filter((s) => s.status === 'completed');
-    const returned = (daySales ?? []).filter((s) => s.status === 'returned');
+    const completed = (rangeSales ?? []).filter((s) => s.status === 'completed');
+    const returned = (rangeSales ?? []).filter((s) => s.status === 'returned');
     const byMethod = new Map<PaymentMethod, number>();
     for (const sale of completed) {
       for (const payment of sale.payments) {
@@ -46,6 +50,12 @@ export function ZReportPage() {
         sum + s.items.reduce((acc, i) => acc + (i.unit_price - i.cost_price) * i.qty, 0) - s.discount_amount,
       0,
     );
+    const categoryOf = (type: 'serialized' | 'accessory') =>
+      completed.reduce(
+        (sum, s) => sum + s.items.filter((i) => i.type === type).reduce((acc, i) => acc + i.unit_price * i.qty, 0),
+        0,
+      );
+    const tradeIns = completed.flatMap((s) => s.trade_ins ?? []);
     return {
       completed,
       returned,
@@ -53,39 +63,137 @@ export function ZReportPage() {
       refunds,
       gross,
       profit,
+      margin: gross > 0 ? (profit / gross) * 100 : 0,
+      serializedTotal: categoryOf('serialized'),
+      accessoryTotal: categoryOf('accessory'),
+      tradeInValue: tradeIns.reduce((sum, t) => sum + t.agreed_value, 0),
+      tradeInCount: tradeIns.length,
       itemCount: completed.reduce((n, s) => n + s.items.reduce((m, i) => m + i.qty, 0), 0),
     };
-  }, [daySales]);
+  }, [rangeSales]);
 
-  if (!range || !daySales) return null;
+  if (!range || !rangeSales) return null;
 
-  const methodList: PaymentMethod[] = ['Cash', 'Bank Transfer', 'POS Card'];
+  const methodList: PaymentMethod[] = ['Cash', 'Bank Transfer', 'POS Card', 'Trade-In Credit'];
+  const hasActivity = report.completed.length > 0 || report.returned.length > 0;
+
+  function exportCsv() {
+    const rows: string[][] = [
+      [
+        'Receipt',
+        'Date',
+        'Cashier',
+        'Customer',
+        'Serialized',
+        'Accessories',
+        'Discount',
+        'Cash',
+        'Bank Transfer',
+        'POS Card',
+        'Trade-In Credit',
+        'Total',
+        'Status',
+      ],
+    ];
+    const amount = (sale: Sale, method: PaymentMethod) =>
+      sale.payments.filter((p) => p.method === method).reduce((sum, p) => sum + p.amount, 0);
+    const all = [...report.completed, ...report.returned].sort((a, b) => a.created_at.localeCompare(b.created_at));
+    for (const sale of all) {
+      rows.push([
+        sale.receipt_no,
+        formatDateTime(sale.created_at),
+        sale.sold_by_name ?? '',
+        sale.customer_name ?? '',
+        sale.items.filter((i) => i.type === 'serialized').reduce((a, i) => a + i.unit_price * i.qty, 0).toFixed(2),
+        sale.items.filter((i) => i.type === 'accessory').reduce((a, i) => a + i.unit_price * i.qty, 0).toFixed(2),
+        sale.discount_amount.toFixed(2),
+        amount(sale, 'Cash').toFixed(2),
+        amount(sale, 'Bank Transfer').toFixed(2),
+        amount(sale, 'POS Card').toFixed(2),
+        amount(sale, 'Trade-In Credit').toFixed(2),
+        sale.total.toFixed(2),
+        sale.status,
+      ]);
+    }
+    rows.push([]);
+    rows.push([
+      'TOTALS',
+      '',
+      '',
+      '',
+      report.serializedTotal.toFixed(2),
+      report.accessoryTotal.toFixed(2),
+      '',
+      '',
+      '',
+      '',
+      report.tradeInValue.toFixed(2),
+      report.gross.toFixed(2),
+      '',
+    ]);
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `zreport-${fromDate}-to-${toDate}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <div className="card flex flex-wrap items-end gap-3 p-4">
         <div>
-          <label className="label">Report date</label>
-          <input type="date" className="input w-44" value={date} onChange={(e) => setDate(e.target.value)} />
+          <label className="label">From</label>
+          <input type="date" className="input w-40" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+        </div>
+        <div>
+          <label className="label">To</label>
+          <input type="date" className="input w-40" value={toDate} onChange={(e) => setToDate(e.target.value)} />
         </div>
         <div className="flex-1" />
-        <button className="btn-primary" onClick={() => window.print()} disabled={report.completed.length === 0 && report.returned.length === 0}>
+        <div className="flex rounded-lg bg-navy-800 p-0.5">
+          <button
+            onClick={() => setWidth80(true)}
+            className={`rounded-md px-2.5 py-1 text-xs ${width80 ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'}`}
+          >
+            80mm
+          </button>
+          <button
+            onClick={() => setWidth80(false)}
+            className={`rounded-md px-2.5 py-1 text-xs ${!width80 ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'}`}
+          >
+            A4
+          </button>
+        </div>
+        <button className="btn-secondary" onClick={exportCsv} disabled={!hasActivity}>
+          <Download className="h-4 w-4" /> Export CSV
+        </button>
+        <button className="btn-primary" onClick={() => window.print()} disabled={!hasActivity}>
           <Printer className="h-4 w-4" /> Print Z-Report
         </button>
       </div>
 
-      {daySales.length === 0 ? (
-        <EmptyState icon={FileBarChart2} title="No activity on this day" description="Pick a date with sales to generate the end-of-day Z-report." />
+      {rangeSales.length === 0 ? (
+        <EmptyState
+          icon={FileBarChart2}
+          title="No activity in this period"
+          description="Pick a date range with sales to generate the end-of-day Z-report."
+        />
       ) : (
         <div className="card bg-white p-6 text-slate-900">
-          <div id="zreport-print-area" className="bg-white text-slate-900">
+          <div id="zreport-print-area" className={`bg-white text-slate-900 ${width80 ? 'zreport-80 mx-auto' : ''}`}>
             <div className="border-b-2 border-slate-900 pb-3 text-center">
               <h2 className="text-lg font-bold">{settings.store_name}</h2>
               <p className="text-xs">{settings.branch_name}</p>
               {settings.address && <p className="text-xs">{settings.address}</p>}
               {settings.phone && <p className="text-xs">Tel: {settings.phone}</p>}
               <p className="mt-2 text-sm font-bold uppercase tracking-widest">End-of-Day Z-Report</p>
-              <p className="text-xs">{formatDate(range.from)}</p>
+              <p className="text-xs">
+                {formatDate(range.from)}
+                {fromDate !== toDate ? ` — ${formatDate(range.to)}` : ''}
+              </p>
               <p className="text-[10px] text-slate-500">Generated {formatDateTime(new Date().toISOString())}</p>
             </div>
 
@@ -102,6 +210,30 @@ export function ZReportPage() {
                 <div className="text-slate-500">Returns</div>
                 <div className="text-sm font-bold">{report.returned.length}</div>
               </div>
+            </div>
+
+            <div className="mt-4">
+              <h3 className="mb-1 border-b border-slate-300 pb-1 text-xs font-bold uppercase">Sales Breakdown</h3>
+              <table className="w-full text-xs">
+                <tbody>
+                  <tr>
+                    <td className="py-1">Serialized devices</td>
+                    <td className="py-1 text-right font-semibold">{formatMoney(report.serializedTotal, symbol)}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1">Accessories</td>
+                    <td className="py-1 text-right font-semibold">{formatMoney(report.accessoryTotal, symbol)}</td>
+                  </tr>
+                  {report.tradeInCount > 0 && (
+                    <tr>
+                      <td className="py-1">
+                        Trade-ins accepted ({report.tradeInCount} device{report.tradeInCount === 1 ? '' : 's'})
+                      </td>
+                      <td className="py-1 text-right font-semibold">{formatMoney(report.tradeInValue, symbol)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
 
             <div className="mt-4">
@@ -128,10 +260,16 @@ export function ZReportPage() {
                 <span className="font-bold">{formatMoney(report.gross, symbol)}</span>
               </div>
               {canViewProfit && (
-                <div className="flex justify-between">
-                  <span>Gross profit</span>
-                  <span className="font-semibold">{formatMoney(report.profit, symbol)}</span>
-                </div>
+                <>
+                  <div className="flex justify-between">
+                    <span>Gross profit</span>
+                    <span className="font-semibold">{formatMoney(report.profit, symbol)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-500">
+                    <span>Margin</span>
+                    <span>{report.margin.toFixed(1)}%</span>
+                  </div>
+                </>
               )}
               <div className="flex justify-between text-red-700">
                 <span>Refunds issued</span>

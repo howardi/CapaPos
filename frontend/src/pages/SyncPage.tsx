@@ -18,7 +18,16 @@ const STATUS_STYLES: Record<SyncEvent['status'], string> = {
 };
 
 function eventSummary(event: SyncEvent): string {
-  const payload = event.payload as { sale?: { receipt_no?: string; id?: string }; name?: string; id?: string; sku?: string; brand?: string; model?: string; imei_1?: string };
+  const payload = event.payload as {
+    sale?: { receipt_no?: string; id?: string };
+    name?: string;
+    id?: string;
+    sku?: string;
+    brand?: string;
+    model?: string;
+    imei_1?: string;
+    reference?: string;
+  };
   switch (event.entity_type) {
     case 'sale':
       return event.action === 'create' ? `Sale ${payload.sale?.receipt_no ?? payload.sale?.id ?? ''}` : `Return on ${payload.sale?.receipt_no ?? payload.sale?.id ?? ''}`;
@@ -34,6 +43,8 @@ function eventSummary(event: SyncEvent): string {
       return `Customer ${payload.name ?? payload.id ?? ''}`;
     case 'settings':
       return 'Store settings';
+    case 'transfer':
+      return `Transfer ${payload.reference ?? payload.id ?? ''}`;
   }
 }
 

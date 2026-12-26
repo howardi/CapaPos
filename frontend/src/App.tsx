@@ -6,8 +6,11 @@ import { DashboardPage } from './pages/DashboardPage';
 import { PosPage } from './pages/PosPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { WarrantyPage } from './pages/WarrantyPage';
+import { CustomersPage } from './pages/CustomersPage';
+import { TransfersPage } from './pages/TransfersPage';
 import { SalesPage } from './pages/SalesPage';
 import { ZReportPage } from './pages/ZReportPage';
+import { ImportExportPage } from './pages/ImportExportPage';
 import { SyncPage } from './pages/SyncPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -25,8 +28,11 @@ export default function App() {
         <Route path="/pos" element={<PosPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
         <Route path="/warranty" element={<WarrantyPage />} />
+        <Route path="/customers" element={<CustomersPage />} />
+        <Route path="/transfers" element={<TransfersPage />} />
         <Route path="/sales" element={<SalesPage />} />
         <Route path="/zreport" element={<ZReportPage />} />
+        <Route path="/import-export" element={<ImportExportPage />} />
         <Route path="/sync" element={<SyncPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

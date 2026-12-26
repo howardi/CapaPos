@@ -1,14 +1,14 @@
 export type Role = 'cashier' | 'store_manager' | 'owner_admin';
 
-export type UnitStatus = 'in_stock' | 'sold' | 'reserved' | 'returned' | 'damaged';
+export type UnitStatus = 'in_stock' | 'sold' | 'reserved' | 'returned' | 'damaged' | 'trade_in_pending_check';
 
-export type UnitCondition = 'Brand New' | 'Open Box' | 'Used' | 'Refurbished';
+export type UnitCondition = 'Brand New' | 'Open Box' | 'Used' | 'Refurbished' | 'Damaged';
 
 export type CarrierLock = 'Unlocked' | 'Locked';
 
-export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'POS Card';
+export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'POS Card' | 'Trade-In Credit';
 
-export type LedgerReason = 'sale' | 'intake' | 'adjustment' | 'return' | 'restock';
+export type LedgerReason = 'sale' | 'intake' | 'adjustment' | 'return' | 'restock' | 'transfer';
 
 export interface SerializedUnit {
   id: string;
@@ -30,6 +30,9 @@ export interface SerializedUnit {
   status: UnitStatus;
   sale_id?: string;
   sold_at?: string;
+  trade_in_at?: string;
+  trade_in_customer?: string;
+  inspection_notes?: string;
   branch_id: string;
   created_at: string;
   updated_at: string;
@@ -77,6 +80,22 @@ export interface ReturnedItem {
   restocked: boolean;
 }
 
+export interface TradeInDetail {
+  unit_id: string;
+  brand: string;
+  model: string;
+  storage?: string;
+  color?: string;
+  imei_1: string;
+  serial_number?: string;
+  condition: 'Used' | 'Damaged' | 'Open Box';
+  battery_health_pct?: number | null;
+  inspection_notes?: string;
+  agreed_value: number;
+  customer_name: string;
+  customer_phone: string;
+}
+
 export interface Sale {
   id: string;
   receipt_no: string;
@@ -96,6 +115,7 @@ export interface Sale {
   returned_items?: ReturnedItem[];
   returned_at?: string;
   returned_by?: string;
+  trade_ins?: TradeInDetail[];
   created_at: string;
   updated_at: string;
 }
@@ -108,8 +128,37 @@ export interface StockLedgerEntry {
   reason: LedgerReason;
   reference?: string;
   sale_id?: string;
+  transfer_id?: string;
   branch_id: string;
   created_at: string;
+}
+
+export type TransferStatus = 'pending' | 'in_transit' | 'received' | 'cancelled';
+
+export interface TransferItem {
+  type: 'serialized' | 'accessory';
+  entity_id: string;
+  name: string;
+  serial_or_sku: string;
+  qty: number;
+}
+
+export interface Transfer {
+  id: string;
+  reference: string;
+  from_branch_id: string;
+  from_branch_name: string;
+  to_branch_id: string;
+  to_branch_name: string;
+  items: TransferItem[];
+  status: TransferStatus;
+  notes?: string;
+  created_by: string;
+  created_by_name?: string;
+  received_by?: string;
+  received_at?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Customer {
@@ -128,7 +177,8 @@ export type SyncEntityType =
   | 'stock_ledger'
   | 'product'
   | 'customer'
-  | 'settings';
+  | 'settings'
+  | 'transfer';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
 
@@ -167,9 +217,48 @@ export interface StoreSettings {
   currency_symbol: string;
   receipt_footer: string;
   warranty_terms: string;
+  google_sheet_id: string;
+  print: PrintSettings;
   created_at: string;
   updated_at: string;
 }
+
+export type ReceiptFormat = 'thermal_58mm' | 'thermal_80mm' | 'invoice_a4';
+export type FontScale = 'Compact' | 'Normal' | 'Large';
+
+export interface PrintSettings {
+  format: ReceiptFormat;
+  auto_print: boolean;
+  copies: number;
+  show_logo: boolean;
+  show_cashier_name: boolean;
+  show_customer_info: boolean;
+  show_imei_and_serial: boolean;
+  show_warranty_terms: boolean;
+  show_qr_code: boolean;
+  show_trade_in_details: boolean;
+  show_signature_line: boolean;
+  margin_mm: number;
+  font_scale: FontScale;
+  header_subtitle: string;
+}
+
+export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
+  format: 'thermal_58mm',
+  auto_print: false,
+  copies: 1,
+  show_logo: true,
+  show_cashier_name: true,
+  show_customer_info: true,
+  show_imei_and_serial: true,
+  show_warranty_terms: true,
+  show_qr_code: true,
+  show_trade_in_details: true,
+  show_signature_line: true,
+  margin_mm: 4,
+  font_scale: 'Normal',
+  header_subtitle: '',
+};
 
 export interface AuthUser {
   id: string;
@@ -196,6 +285,7 @@ export interface PullPayload {
   stock_ledger: StockLedgerEntry[];
   users: Partial<OfflineUser>[];
   settings: StoreSettings[];
+  transfers: Transfer[];
 }
 
 export interface PushResultItem {

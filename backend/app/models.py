@@ -2,7 +2,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-EntityType = Literal["sale", "serialized_unit", "stock_ledger", "product", "customer", "settings"]
+EntityType = Literal["sale", "serialized_unit", "stock_ledger", "product", "customer", "settings", "transfer"]
 SyncAction = Literal["create", "update", "adjust"]
 Role = Literal["cashier", "store_manager", "owner_admin"]
 
@@ -51,6 +51,23 @@ class UserUpdate(BaseModel):
     active: bool | None = None
 
 
+class PrintSettings(BaseModel):
+    format: Literal["thermal_58mm", "thermal_80mm", "invoice_a4"] = "thermal_58mm"
+    auto_print: bool = False
+    copies: int = Field(default=1, ge=1, le=5)
+    show_logo: bool = True
+    show_cashier_name: bool = True
+    show_customer_info: bool = True
+    show_imei_and_serial: bool = True
+    show_warranty_terms: bool = True
+    show_qr_code: bool = True
+    show_trade_in_details: bool = True
+    show_signature_line: bool = True
+    margin_mm: int = Field(default=4, ge=0, le=20)
+    font_scale: Literal["Compact", "Normal", "Large"] = "Normal"
+    header_subtitle: str = Field(default="", max_length=128)
+
+
 class StoreSettings(BaseModel):
     store_name: str = Field(default="My Store", max_length=128)
     logo: str = Field(default="", max_length=500_000)
@@ -61,3 +78,5 @@ class StoreSettings(BaseModel):
     warranty_terms: str = Field(default="", max_length=512)
     branch_name: str = Field(default="Main Branch", max_length=128)
     branch_id: str = Field(default="MAIN", max_length=32)
+    google_sheet_id: str = Field(default="", max_length=256)
+    print: PrintSettings = Field(default_factory=PrintSettings)

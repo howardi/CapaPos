@@ -4,11 +4,80 @@ import { RotateCcw, Search, ShieldCheck } from 'lucide-react';
 import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { formatDate, formatDateTime, formatMoney, warrantyExpiry, warrantyStatus } from '../lib/utils';
-import type { Sale, SerializedUnit } from '../lib/types';
+import type { Sale, SerializedUnit, StockLedgerEntry } from '../lib/types';
 
 interface UnitHistory {
   unit: SerializedUnit;
   purchases: Array<{ sale: Sale; returned: boolean }>;
+}
+
+interface TimelineEvent {
+  at: string;
+  title: string;
+  detail?: string;
+  kind: 'intake' | 'trade_in' | 'sale' | 'return' | 'transfer';
+}
+
+const TIMELINE_DOT: Record<TimelineEvent['kind'], string> = {
+  intake: 'bg-emerald-400',
+  trade_in: 'bg-fuchsia-400',
+  sale: 'bg-sky-400',
+  return: 'bg-amber-400',
+  transfer: 'bg-violet-400',
+};
+
+function buildTimeline(unit: SerializedUnit, sales: Sale[], ledger: StockLedgerEntry[]): TimelineEvent[] {
+  const events: TimelineEvent[] = [
+    {
+      at: unit.created_at,
+      title: unit.trade_in_at ? 'Trade-in received' : 'Intake — added to inventory',
+      detail: unit.trade_in_at
+        ? [unit.trade_in_customer ? `from ${unit.trade_in_customer}` : null, unit.condition].filter(Boolean).join(' • ')
+        : `${unit.condition}${unit.cost_price ? ` • cost ${unit.cost_price}` : ''}`,
+      kind: unit.trade_in_at ? 'trade_in' : 'intake',
+    },
+  ];
+  if (unit.trade_in_at && unit.created_at !== unit.trade_in_at) {
+    events.push({
+      at: unit.trade_in_at,
+      title: 'Trade-in pending check',
+      detail: 'Awaiting manager approval',
+      kind: 'trade_in',
+    });
+  }
+  for (const entry of ledger) {
+    if (entry.serialized_unit_id === unit.id) {
+      events.push({
+        at: entry.created_at,
+        title: 'Branch transfer',
+        detail: entry.reference,
+        kind: 'transfer',
+      });
+    }
+  }
+  const unitSales = sales
+    .filter((sale) => sale.items.some((item) => item.entity_id === unit.id))
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+  let soldBefore = false;
+  for (const sale of unitSales) {
+    events.push({
+      at: sale.created_at,
+      title: soldBefore ? 'Resold' : 'Sold',
+      detail: `${sale.receipt_no}${sale.customer_name ? ` • ${sale.customer_name}` : ''}`,
+      kind: 'sale',
+    });
+    soldBefore = true;
+    if (sale.status === 'returned' && sale.returned_at) {
+      events.push({
+        at: sale.returned_at,
+        title: 'Returned / refunded',
+        detail: sale.receipt_no,
+        kind: 'return',
+      });
+    }
+  }
+  events.sort((a, b) => a.at.localeCompare(b.at));
+  return events;
 }
 
 export function WarrantyPage() {
@@ -21,6 +90,7 @@ export function WarrantyPage() {
 
   const allUnits = useLiveQuery(() => db.serialized_units.toArray(), [], []);
   const allSales = useLiveQuery(() => db.sales.toArray(), [], []);
+  const allLedger = useLiveQuery(() => db.stock_ledger.toArray(), [], []);
 
   const allHistories = useMemo<UnitHistory[]>(() => {
     return allUnits.map((unit) => ({
@@ -84,6 +154,25 @@ export function WarrantyPage() {
 
       {result && (
         <>
+          <div className="card p-5">
+            <h2 className="mb-4 text-sm font-semibold text-slate-200">Device Timeline</h2>
+            <div>
+              {buildTimeline(result.unit, allSales, allLedger).map((event, index, events) => (
+                <div key={index} className="relative flex gap-3">
+                  <div className="flex flex-col items-center">
+                    <span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${TIMELINE_DOT[event.kind]}`} />
+                    {index < events.length - 1 && <span className="w-px flex-1 bg-navy-700" />}
+                  </div>
+                  <div className={`min-w-0 flex-1 ${index < events.length - 1 ? 'pb-5' : ''}`}>
+                    <div className="text-xs font-semibold text-slate-200">{event.title}</div>
+                    {event.detail && <div className="text-[11px] text-slate-500">{event.detail}</div>}
+                    <div className="text-[10px] text-slate-600">{formatDateTime(event.at)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           <div className="card p-5">
             <h2 className="mb-4 text-sm font-semibold text-slate-200">Device</h2>
             <dl className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">

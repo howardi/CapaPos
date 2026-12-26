@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Boxes,
   FileBarChart2,
+  FileSpreadsheet,
   History,
   LayoutDashboard,
   Lock,
@@ -12,27 +14,34 @@ import {
   Settings,
   ShieldCheck,
   ShoppingCart,
+  Truck,
+  Users,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { SyncBadge } from './SyncBadge';
+import { StockAlertBell } from './StockAlertBell';
 
 interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
   roles?: string[];
-  badge?: 'pending' | 'conflicts';
+  badge?: 'pending' | 'conflicts' | 'lowStock';
 }
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/pos', label: 'POS Terminal', icon: ShoppingCart },
-  { to: '/inventory', label: 'Inventory', icon: Boxes },
-  { to: '/warranty', label: 'Warranty Lookup', icon: ShieldCheck },
+  { to: '/inventory', label: 'Inventory', icon: Boxes, badge: 'lowStock' },
+  { to: '/warranty', label: 'Device Timeline', icon: ShieldCheck },
+  { to: '/customers', label: 'Customers', icon: Users },
+  { to: '/transfers', label: 'Stock Transfers', icon: Truck, roles: ['owner_admin', 'store_manager'] },
   { to: '/sales', label: 'Sales & Returns', icon: History },
   { to: '/zreport', label: 'Z-Report', icon: FileBarChart2, roles: ['owner_admin', 'store_manager'] },
+  { to: '/import-export', label: 'Import / Export', icon: FileSpreadsheet, roles: ['owner_admin', 'store_manager'] },
   { to: '/sync', label: 'Sync Center', icon: RefreshCw, badge: 'conflicts' },
   { to: '/settings', label: 'Settings', icon: Settings, roles: ['owner_admin'] },
 ];
@@ -41,9 +50,12 @@ const PAGE_TITLES: Record<string, string> = {
   '/': 'Dashboard',
   '/pos': 'POS Terminal',
   '/inventory': 'Inventory',
-  '/warranty': 'Warranty & IMEI Lookup',
+  '/warranty': 'Device Timeline & Warranty Lookup',
+  '/customers': 'Customers',
+  '/transfers': 'Stock Transfers',
   '/sales': 'Sales & Returns',
   '/zreport': 'End-of-Day Z-Report',
+  '/import-export': 'Import / Export Center',
   '/sync': 'Sync & Conflicts Center',
   '/settings': 'Settings',
 };
@@ -53,6 +65,17 @@ export function Layout() {
   const location = useLocation();
   const counts = useSyncCounts();
   const syncState = useSyncState();
+
+  const lowStock = useLiveQuery(
+    async () => {
+      const products = await db.products.toArray();
+      return products
+        .filter((p) => p.quantity_on_hand <= p.reorder_level)
+        .sort((a, b) => a.quantity_on_hand - b.quantity_on_hand);
+    },
+    [],
+    [],
+  );
 
   const navItems = useMemo(
     () => NAV_ITEMS.filter((item) => !item.roles || (user && item.roles.includes(user.role))),
@@ -74,7 +97,14 @@ export function Layout() {
         <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const count = item.badge === 'pending' ? counts.pending : item.badge === 'conflicts' ? counts.conflicts : 0;
+            const count =
+              item.badge === 'pending'
+                ? counts.pending
+                : item.badge === 'conflicts'
+                  ? counts.conflicts
+                  : item.badge === 'lowStock'
+                    ? lowStock.length
+                    : 0;
             return (
               <NavLink
                 key={item.to}
@@ -139,6 +169,7 @@ export function Layout() {
             {syncState.lastError && navigator.onLine && (
               <span className="hidden text-xs text-amber-400 md:inline">{syncState.lastError}</span>
             )}
+            <StockAlertBell products={lowStock} />
             <SyncBadge />
           </div>
         </header>

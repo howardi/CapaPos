@@ -119,4 +119,36 @@ export const api = {
   listUsers(): Promise<Array<{ id: string; username: string; display_name: string; role: string; active: boolean }>> {
     return request('/api/auth/users');
   },
+
+  googleSheetsStatus(): Promise<{
+    configured: boolean;
+    authorized: boolean;
+    linked_sheet_id: string;
+    message: string;
+  }> {
+    return request('/api/integrations/google-sheets/status', {}, 15000);
+  },
+
+  googleSheetsAuthorizeUrl(): Promise<{ auth_url: string }> {
+    return request('/api/integrations/google-sheets/authorize', {}, 15000);
+  },
+
+  googleSheetsExport(sheetId?: string): Promise<{ spreadsheet_id: string; tabs: string[] }> {
+    return request(
+      '/api/integrations/google-sheets/export',
+      { method: 'POST', body: JSON.stringify(sheetId ? { sheet_id: sheetId } : {}) },
+      60000,
+    );
+  },
+
+  googleSheetsImport(sheetId?: string): Promise<{
+    spreadsheet_id: string;
+    tabs: Array<{ name: string; headers: string[]; rows: string[][] }>;
+  }> {
+    return request(
+      '/api/integrations/google-sheets/import',
+      { method: 'POST', body: JSON.stringify(sheetId ? { sheet_id: sheetId } : {}) },
+      60000,
+    );
+  },
 };

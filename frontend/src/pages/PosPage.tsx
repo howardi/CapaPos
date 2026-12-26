@@ -1,47 +1,74 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Minus, Plus, Printer, ScanBarcode, Trash2, User as UserIcon, X } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
-import type { Payment, PaymentMethod, Sale, SaleItem } from '../lib/types';
-import { formatDate, formatDateTime, formatMoney, warrantyExpiry } from '../lib/utils';
+import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X } from 'lucide-react';
+import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
+import type { Payment, PaymentMethod, ReceiptFormat, Sale, SaleItem, TradeInDetail } from '../lib/types';
+import { formatMoney, uuid } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { checkoutSale, createCustomer, db } from '../db/dexie';
 import { Modal } from '../components/Modal';
+import { ReceiptView } from '../components/ReceiptView';
 
 interface ReceiptModalProps {
   sale: Sale;
   onClose: () => void;
+  autoPrint?: boolean;
 }
 
-export function ReceiptModal({ sale, onClose }: ReceiptModalProps) {
+const FORMAT_LABELS: Array<{ value: ReceiptFormat; label: string }> = [
+  { value: 'thermal_58mm', label: '58mm' },
+  { value: 'thermal_80mm', label: '80mm' },
+  { value: 'invoice_a4', label: 'A4' },
+];
+
+export function ReceiptModal({ sale, onClose, autoPrint = false }: ReceiptModalProps) {
   const { settings } = useAuth();
-  const [width, setWidth] = useState<'58' | '80'>('58');
-  const symbol = settings.currency_symbol;
-  const receiptRef = `CapaPOS|${sale.receipt_no}|${sale.total}`;
+  const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
+  const [format, setFormat] = useState<ReceiptFormat>(print.format);
+  const [printCopies, setPrintCopies] = useState(1);
+
+  useEffect(() => {
+    if (!autoPrint) return;
+    const timer = setTimeout(() => {
+      setPrintCopies(print.copies);
+      setTimeout(() => {
+        window.print();
+        setPrintCopies(1);
+      }, 200);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [autoPrint, print.copies]);
+
+  const handlePrint = () => {
+    setPrintCopies(print.copies);
+    setTimeout(() => {
+      window.print();
+      setPrintCopies(1);
+    }, 200);
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative flex max-h-[92vh] w-full max-w-xl flex-col rounded-xl border border-navy-600 bg-navy-850 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-navy-700 px-5 py-3">
+      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-navy-600 bg-navy-850 shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Receipt {sale.receipt_no}</h2>
           <div className="flex items-center gap-2">
             <div className="flex rounded-lg bg-navy-800 p-0.5">
-              <button
-                onClick={() => setWidth('58')}
-                className={`rounded-md px-2.5 py-1 text-xs ${width === '58' ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'}`}
-              >
-                58mm
-              </button>
-              <button
-                onClick={() => setWidth('80')}
-                className={`rounded-md px-2.5 py-1 text-xs ${width === '80' ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'}`}
-              >
-                80mm
-              </button>
+              {FORMAT_LABELS.map((f) => (
+                <button
+                  key={f.value}
+                  onClick={() => setFormat(f.value)}
+                  className={`rounded-md px-2.5 py-1 text-xs ${format === f.value ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'}`}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
-            <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={() => window.print()}>
+            <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={handlePrint}>
               <Printer className="h-3.5 w-3.5" /> Print
+              {printCopies > 1 ? ` ×${printCopies}` : ''}
             </button>
             <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
               <X className="h-5 w-5" />
@@ -50,69 +77,10 @@ export function ReceiptModal({ sale, onClose }: ReceiptModalProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
-          <div id="receipt-print-area" className={`receipt mx-auto shadow-2xl ${width === '80' ? 'receipt-80' : ''}`}>
-            <div style={{ textAlign: 'center' }}>
-              {settings.logo && <img src={settings.logo} alt="logo" style={{ maxHeight: 40, margin: '0 auto 4px' }} />}
-              <div style={{ fontWeight: 'bold', fontSize: width === '80' ? 16 : 13 }}>{settings.store_name}</div>
-              {settings.branch_name !== settings.store_name && <div>{settings.branch_name}</div>}
-              {settings.address && <div>{settings.address}</div>}
-              {settings.phone && <div>Tel: {settings.phone}</div>}
-            </div>
-            <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-            <div>Receipt: {sale.receipt_no}</div>
-            <div>Date: {formatDateTime(sale.created_at)}</div>
-            <div>Cashier: {sale.sold_by_name ?? '—'}</div>
-            {sale.customer_name && <div>Customer: {sale.customer_name}</div>}
-            <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-            <table style={{ width: '100%' }}>
-              <tbody>
-                {sale.items.map((item, index) => (
-                  <tr key={index} style={{ verticalAlign: 'top' }}>
-                    <td colSpan={2}>
-                      <div style={{ fontWeight: 'bold' }}>{item.name}</div>
-                      <div>
-                        {item.type === 'serialized' ? `IMEI/SN: ${item.serial_or_sku}` : `SKU: ${item.serial_or_sku}`}
-                      </div>
-                      {item.qty > 1 && <div>Qty: {item.qty}</div>}
-                      {item.type === 'serialized' && item.warranty_months != null && item.warranty_months > 0 && (
-                        <div>Warranty until: {formatDate(warrantyExpiry(sale.created_at, item.warranty_months))}</div>
-                      )}
-                    </td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      {formatMoney(item.unit_price * item.qty, symbol)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-            <div>Subtotal: <span style={{ float: 'right' }}>{formatMoney(sale.subtotal, symbol)}</span></div>
-            {sale.discount_amount > 0 && (
-              <div>
-                Discount{sale.discount_type === 'percent' ? ` (${sale.discount_value}%)` : ''}:{' '}
-                <span style={{ float: 'right' }}>-{formatMoney(sale.discount_amount, symbol)}</span>
-              </div>
-            )}
-            <div style={{ fontWeight: 'bold', fontSize: width === '80' ? 14 : 12 }}>
-              TOTAL: <span style={{ float: 'right' }}>{formatMoney(sale.total, symbol)}</span>
-            </div>
-            <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-            {sale.payments.map((payment, index) => (
-              <div key={index}>
-                {payment.method}: <span style={{ float: 'right' }}>{formatMoney(payment.amount, symbol)}</span>
-              </div>
+          <div id="receipt-print-area" className="mx-auto space-y-4">
+            {Array.from({ length: printCopies }).map((_, index) => (
+              <ReceiptView key={index} sale={sale} format={format} />
             ))}
-            <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-            {settings.warranty_terms && <div style={{ fontSize: width === '80' ? 11 : 10 }}>{settings.warranty_terms}</div>}
-            {settings.receipt_footer && (
-              <div style={{ textAlign: 'center', marginTop: 4, fontSize: width === '80' ? 11 : 10 }}>
-                {settings.receipt_footer}
-              </div>
-            )}
-            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}>
-              <QRCodeSVG value={receiptRef} size={width === '80' ? 64 : 52} />
-            </div>
-            <div style={{ textAlign: 'center', fontSize: 9 }}>{sale.receipt_no}</div>
           </div>
         </div>
       </div>
@@ -126,6 +94,7 @@ interface CartRow extends SaleItem {
 
 export function PosPage() {
   const { user, settings } = useAuth();
+  const { toast } = useToast();
   const symbol = settings.currency_symbol;
   const [query, setQuery] = useState('');
   const [cart, setCart] = useState<CartRow[]>([]);
@@ -139,6 +108,8 @@ export function PosPage() {
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [newCustomerName, setNewCustomerName] = useState('');
   const [newCustomerPhone, setNewCustomerPhone] = useState('');
+  const [showTradeIn, setShowTradeIn] = useState(false);
+  const [tradeIns, setTradeIns] = useState<TradeInDetail[]>([]);
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -178,7 +149,8 @@ export function PosPage() {
   }, [subtotal, discountType, discountValue]);
   const total = subtotal - discountAmount;
   const paid = payments.reduce((sum, p) => sum + p.amount, 0);
-  const remaining = Math.max(total - paid, 0);
+  const tradeInValue = tradeIns.reduce((sum, t) => sum + t.agreed_value, 0);
+  const remaining = Math.max(total - paid - tradeInValue, 0);
 
   function addToCart(item: Omit<CartRow, 'cart_key'>) {
     setCart((current) => {
@@ -260,7 +232,7 @@ export function PosPage() {
 
   async function completeSale() {
     if (cart.length === 0) return;
-    if (paid < total) {
+    if (paid + tradeInValue < total) {
       alert(`Payment is short by ${formatMoney(remaining, symbol)}`);
       return;
     }
@@ -270,6 +242,7 @@ export function PosPage() {
         discountType,
         discountValue: Number(discountValue) || 0,
         payments: payments.map((p) => ({ ...p })),
+        tradeIns,
         customerId: customerId || undefined,
         customerName: customerName || undefined,
         soldBy: user!.id,
@@ -277,6 +250,20 @@ export function PosPage() {
         branchId: settings.branch_id,
       });
       setReceiptSale(sale);
+      const accessoryIds = cart.filter((item) => item.type === 'accessory').map((item) => item.entity_id);
+      if (accessoryIds.length > 0) {
+        const touched = await db.products.bulkGet(accessoryIds);
+        const flagged = touched.filter(
+          (product): product is NonNullable<typeof product> =>
+            product !== undefined && product.quantity_on_hand <= product.reorder_level,
+        );
+        if (flagged.length > 0) {
+          toast(
+            'warning',
+            `Low stock: ${flagged.map((product) => `${product.name} (${product.quantity_on_hand} left)`).join(', ')}`,
+          );
+        }
+      }
       setCart([]);
       setDiscountType('none');
       setDiscountValue('');
@@ -284,6 +271,7 @@ export function PosPage() {
       setCustomerName('');
       setPayments([]);
       setPaymentAmount('');
+      setTradeIns([]);
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not complete sale');
     }
@@ -482,7 +470,12 @@ export function PosPage() {
 
       <div className="space-y-4 xl:col-span-2">
         <div className="card p-5">
-          <h2 className="mb-3 text-sm font-semibold text-slate-200">Payment</h2>
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-200">Payment</h2>
+            <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowTradeIn(true)}>
+              <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap
+            </button>
+          </div>
           <div className="space-y-1.5 text-sm">
             <div className="flex justify-between text-slate-400">
               <span>Subtotal</span>
@@ -498,6 +491,12 @@ export function PosPage() {
               <span>Total</span>
               <span>{formatMoney(total, symbol)}</span>
             </div>
+            {tradeInValue > 0 && (
+              <div className="flex justify-between text-emerald-300">
+                <span>Trade-In Credit</span>
+                <span>-{formatMoney(tradeInValue, symbol)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-emerald-300">
               <span>Paid</span>
               <span>{formatMoney(paid, symbol)}</span>
@@ -522,6 +521,27 @@ export function PosPage() {
               </div>
             ))}
           </div>
+
+          {tradeIns.length > 0 && (
+            <div className="mt-4 space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Traded-in devices</h3>
+              {tradeIns.map((t) => (
+                <div key={t.unit_id} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
+                  <span className="text-slate-300">
+                    {t.brand} {t.model}
+                    <span className="ml-1.5 font-mono text-[10px] text-emerald-400">{t.imei_1}</span>
+                  </span>
+                  <span className="font-semibold">{formatMoney(t.agreed_value, symbol)}</span>
+                  <button
+                    className="btn-ghost !p-1 text-red-400"
+                    onClick={() => setTradeIns((current) => current.filter((row) => row.unit_id !== t.unit_id))}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="mt-3 flex gap-2">
             <select className="input w-40" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}>
@@ -581,8 +601,165 @@ export function PosPage() {
         }}
       />
 
-      {receiptSale && <ReceiptModal sale={receiptSale} onClose={() => setReceiptSale(null)} />}
+      <TradeInModal open={showTradeIn} onClose={() => setShowTradeIn(false)} onAdd={(t) => setTradeIns((c) => [...c, t])} />
+
+      {receiptSale && (
+        <ReceiptModal sale={receiptSale} onClose={() => setReceiptSale(null)} autoPrint={settings.print?.auto_print ?? false} />
+      )}
     </div>
+  );
+}
+
+interface TradeInModalProps {
+  open: boolean;
+  onClose: () => void;
+  onAdd: (detail: TradeInDetail) => void;
+}
+
+function TradeInModal({ open, onClose, onAdd }: TradeInModalProps) {
+  const [brand, setBrand] = useState('');
+  const [model, setModel] = useState('');
+  const [storage, setStorage] = useState('');
+  const [color, setColor] = useState('');
+  const [imei1, setImei1] = useState('');
+  const [serialNumber, setSerialNumber] = useState('');
+  const [condition, setCondition] = useState<'Used' | 'Damaged' | 'Open Box'>('Used');
+  const [batteryHealth, setBatteryHealth] = useState('');
+  const [notes, setNotes] = useState('');
+  const [value, setValue] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+
+  const valid =
+    brand.trim() && model.trim() && imei1.trim() && customerName.trim() && customerPhone.trim() && Number(value) > 0;
+
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!valid) return;
+    onAdd({
+      unit_id: uuid(),
+      brand: brand.trim(),
+      model: model.trim(),
+      storage: storage.trim() || undefined,
+      color: color.trim() || undefined,
+      imei_1: imei1.trim(),
+      serial_number: serialNumber.trim() || undefined,
+      condition,
+      battery_health_pct: batteryHealth === '' ? null : Number(batteryHealth),
+      inspection_notes: notes.trim() || undefined,
+      agreed_value: Math.round(Number(value) * 100) / 100,
+      customer_name: customerName.trim(),
+      customer_phone: customerPhone.trim(),
+    });
+    setBrand('');
+    setModel('');
+    setStorage('');
+    setColor('');
+    setImei1('');
+    setSerialNumber('');
+    setCondition('Used');
+    setBatteryHealth('');
+    setNotes('');
+    setValue('');
+    onClose();
+  }
+
+  return (
+    <Modal open={open} onClose={onClose} title="Trade-In / Swap">
+      <form onSubmit={submit}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="label">Customer name *</label>
+            <input className="input" value={customerName} onChange={(e) => setCustomerName(e.target.value)} required />
+          </div>
+          <div>
+            <label className="label">Customer phone *</label>
+            <input className="input" value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} required />
+          </div>
+          <div>
+            <label className="label">Brand *</label>
+            <input className="input" value={brand} onChange={(e) => setBrand(e.target.value)} required />
+          </div>
+          <div>
+            <label className="label">Model *</label>
+            <input className="input" value={model} onChange={(e) => setModel(e.target.value)} required />
+          </div>
+          <div>
+            <label className="label">Storage</label>
+            <input className="input" placeholder="128GB" value={storage} onChange={(e) => setStorage(e.target.value)} />
+          </div>
+          <div>
+            <label className="label">Color</label>
+            <input className="input" placeholder="Black" value={color} onChange={(e) => setColor(e.target.value)} />
+          </div>
+          <div>
+            <label className="label">IMEI 1 *</label>
+            <input className="input" value={imei1} onChange={(e) => setImei1(e.target.value)} required />
+          </div>
+          <div>
+            <label className="label">Serial number</label>
+            <input className="input" value={serialNumber} onChange={(e) => setSerialNumber(e.target.value)} />
+          </div>
+          <div>
+            <label className="label">Condition</label>
+            <select
+              className="input"
+              value={condition}
+              onChange={(e) => setCondition(e.target.value as 'Used' | 'Damaged' | 'Open Box')}
+            >
+              <option value="Used">Used</option>
+              <option value="Open Box">Open Box</option>
+              <option value="Damaged">Damaged</option>
+            </select>
+          </div>
+          <div>
+            <label className="label">Battery health %</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              className="input"
+              placeholder="e.g. 87"
+              value={batteryHealth}
+              onChange={(e) => setBatteryHealth(e.target.value)}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label">Agreed trade-in value *</label>
+            <input
+              type="number"
+              min={0}
+              step={0.01}
+              className="input"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              required
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label">Inspection notes</label>
+            <textarea
+              className="input min-h-[60px]"
+              placeholder="Scratches, missing accessories, functional checks…"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+        </div>
+        <p className="mt-3 text-[11px] text-slate-500">
+          The traded-in device enters inventory as “pending check” with cost price = agreed value. A manager approves
+          it (and sets the selling price) from Inventory before it can be sold.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn-primary" disabled={!valid}>
+            Add Trade-In
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

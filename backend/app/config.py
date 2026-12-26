@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     admin_password: str = "ChangeMe123!"
     admin_pin: str = "1234"
 
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/integrations/google-sheets/oauth-callback"
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

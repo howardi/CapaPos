@@ -3,10 +3,12 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Battery,
   Boxes,
+  CheckCircle2,
   Edit3,
   PackagePlus,
   Pencil,
   Plus,
+  Printer,
   ScanBarcode,
   Smartphone,
   Trash2,
@@ -27,11 +29,13 @@ import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { LabelModal, type LabelData } from '../components/LabelModal';
+import { ACCESSORY_CATEGORIES } from '../lib/categories';
 import type { CarrierLock, Product, SerializedUnit, UnitCondition } from '../lib/types';
 import { formatDateTime, formatMoney } from '../lib/utils';
 
-const CONDITION_OPTIONS: UnitCondition[] = ['Brand New', 'Open Box', 'Used', 'Refurbished'];
-const STATUS_OPTIONS = ['in_stock', 'sold', 'reserved', 'returned', 'damaged'] as const;
+const CONDITION_OPTIONS: UnitCondition[] = ['Brand New', 'Open Box', 'Used', 'Refurbished', 'Damaged'];
+const STATUS_OPTIONS = ['in_stock', 'sold', 'reserved', 'returned', 'damaged', 'trade_in_pending_check'] as const;
 
 function statusBadge(status: string) {
   const map: Record<string, string> = {
@@ -40,6 +44,7 @@ function statusBadge(status: string) {
     reserved: 'bg-violet-500/15 text-violet-300',
     returned: 'bg-amber-500/15 text-amber-300',
     damaged: 'bg-red-500/15 text-red-300',
+    trade_in_pending_check: 'bg-fuchsia-500/15 text-fuchsia-300',
   };
   return <span className={`badge ${map[status] ?? 'bg-navy-700 text-slate-300'}`}>{status.replace('_', ' ')}</span>;
 }
@@ -88,6 +93,7 @@ function SerializedTab() {
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<SerializedUnit | null>(null);
   const [removing, setRemoving] = useState<SerializedUnit | null>(null);
+  const [label, setLabel] = useState<LabelData | null>(null);
 
   const units = useLiveQuery(() => db.serialized_units.orderBy('updated_at').reverse().toArray(), [], []);
 
@@ -203,6 +209,9 @@ function SerializedTab() {
                   <div className="text-[10px] text-slate-500">
                     {[unit.storage, unit.ram, unit.color].filter(Boolean).join(' • ')}
                   </div>
+                  {unit.trade_in_customer && (
+                    <div className="text-[10px] text-fuchsia-300">Trade-in from {unit.trade_in_customer}</div>
+                  )}
                 </td>
                 <td className="td">{unit.condition}</td>
                 <td className="td">
@@ -224,6 +233,33 @@ function SerializedTab() {
                 {canManage && (
                   <td className="td text-right">
                     <div className="flex justify-end gap-1">
+                      <button
+                        className="btn-ghost !p-1"
+                        title="Print label"
+                        onClick={() =>
+                          setLabel({
+                            title: `${unit.brand} ${unit.model}`,
+                            subtitle: [unit.storage, unit.color].filter(Boolean).join(' • ') || unit.condition,
+                            barcode: unit.imei_1 || unit.serial_number || unit.id,
+                            price: unit.selling_price,
+                          })
+                        }
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                      </button>
+                      {unit.status === 'trade_in_pending_check' && (
+                        <button
+                          className="btn-ghost !px-2 !py-1 text-xs text-emerald-400 hover:text-emerald-300"
+                          title="Approve trade-in — makes the device sellable"
+                          onClick={() => {
+                            updateSerializedUnit(unit.id, { status: 'in_stock' })
+                              .then(() => toast('success', 'Trade-in approved — device is now in stock'))
+                              .catch((error: Error) => toast('error', error.message));
+                          }}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                        </button>
+                      )}
                       <button
                         className="btn-ghost !p-1"
                         title="Edit"
@@ -278,6 +314,7 @@ function SerializedTab() {
           }
         }}
       />
+      {label && <LabelModal open onClose={() => setLabel(null)} data={label} />}
     </div>
   );
 }
@@ -536,17 +573,27 @@ function AccessoriesTab() {
   const symbol = settings.currency_symbol;
 
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [adjusting, setAdjusting] = useState<{ product: Product; mode: 'restock' | 'adjust' } | null>(null);
+  const [label, setLabel] = useState<LabelData | null>(null);
 
   const products = useLiveQuery(() => db.products.orderBy('name').toArray(), [], []);
 
+  const categoryOptions = useMemo(() => {
+    const existing = new Set((products ?? []).map((p) => p.category).filter(Boolean));
+    return Array.from(new Set([...ACCESSORY_CATEGORIES, ...existing])).sort();
+  }, [products]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter((p) => `${p.name} ${p.sku} ${p.barcode ?? ''} ${p.category}`.toLowerCase().includes(q));
-  }, [products, search]);
+    return (products ?? []).filter((p) => {
+      if (categoryFilter && p.category !== categoryFilter) return false;
+      if (!q) return true;
+      return `${p.name} ${p.sku} ${p.barcode ?? ''} ${p.category}`.toLowerCase().includes(q);
+    });
+  }, [products, search, categoryFilter]);
 
   if (products.length === 0) {
     return (
@@ -568,13 +615,21 @@ function AccessoriesTab() {
 
   return (
     <div className="card">
-      <div className="flex items-center gap-2 border-b border-navy-700 p-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
         <input
           className="input w-72"
           placeholder="Search name / SKU / barcode…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <select className="input !w-56" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+          <option value="">All categories</option>
+          {categoryOptions.map((category) => (
+            <option key={category} value={category}>
+              {category}
+            </option>
+          ))}
+        </select>
         <div className="flex-1" />
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
           <Plus className="h-4 w-4" /> Add Accessory
@@ -629,6 +684,20 @@ function AccessoriesTab() {
                   <td className="td text-right text-slate-500">{product.reorder_level}</td>
                   <td className="td">
                     <div className="flex justify-end gap-1">
+                      <button
+                        className="btn-ghost !p-1"
+                        title="Print label"
+                        onClick={() =>
+                          setLabel({
+                            title: product.name,
+                            subtitle: product.category,
+                            barcode: product.barcode || product.sku,
+                            price: product.selling_price,
+                          })
+                        }
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         className="btn-ghost !p-1 text-emerald-400"
                         title="Quick restock (+1)"
@@ -688,6 +757,7 @@ function AccessoriesTab() {
           }}
         />
       )}
+      {label && <LabelModal open onClose={() => setLabel(null)} data={label} />}
     </div>
   );
 }
@@ -762,7 +832,18 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
         </div>
         <div>
           <label className="label">Category</label>
-          <input className="input" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Chargers" />
+          <input
+            className="input"
+            list="accessory-categories-add"
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            placeholder="Chargers"
+          />
+          <datalist id="accessory-categories-add">
+            {ACCESSORY_CATEGORIES.map((option) => (
+              <option key={option} value={option} />
+            ))}
+          </datalist>
         </div>
         <div>
           <label className="label">Compatible models (comma-separated)</label>
@@ -842,7 +923,12 @@ function EditAccessoryModal({
         </div>
         <div>
           <label className="label">Category</label>
-          <input className="input" value={category} onChange={(e) => setCategory(e.target.value)} />
+          <input className="input" list="accessory-categories-edit" value={category} onChange={(e) => setCategory(e.target.value)} />
+          <datalist id="accessory-categories-edit">
+            {ACCESSORY_CATEGORIES.map((option) => (
+              <option key={option} value={option} />
+            ))}
+          </datalist>
         </div>
         <div>
           <label className="label">Compatible models</label>

@@ -10,6 +10,7 @@ import {
 } from '../db/dexie';
 
 const SYNC_INTERVAL_MS = 30_000;
+const MAX_BACKOFF_MS = 10 * 60_000;
 
 export type SyncPhase = 'idle' | 'pushing' | 'pulling' | 'error';
 
@@ -27,6 +28,9 @@ class SyncEngine {
   private listeners = new Set<Listener>();
   private running = false;
   private intervalId: ReturnType<typeof setInterval> | null = null;
+  private backoffTimer: ReturnType<typeof setTimeout> | null = null;
+  private consecutiveFailures = 0;
+  private nextAttemptAt = 0;
   private hasToken: () => boolean = () => false;
 
   start(hasToken: () => boolean): void {
@@ -36,6 +40,9 @@ class SyncEngine {
     window.addEventListener('online', this.onConnectivityChange);
     window.addEventListener('offline', this.onConnectivityChange);
     this.intervalId = setInterval(() => {
+      // A failed sync schedules its own retry with backoff; skip interval ticks
+      // until that attempt is due.
+      if (Date.now() < this.nextAttemptAt) return;
       if (navigator.onLine && this.hasToken()) void this.syncNow();
     }, SYNC_INTERVAL_MS);
     if (navigator.onLine && this.hasToken()) {
@@ -51,6 +58,8 @@ class SyncEngine {
     window.removeEventListener('offline', this.onConnectivityChange);
     if (this.intervalId !== null) clearInterval(this.intervalId);
     this.intervalId = null;
+    if (this.backoffTimer !== null) clearTimeout(this.backoffTimer);
+    this.backoffTimer = null;
   }
 
   subscribe(listener: Listener): () => void {
@@ -61,8 +70,23 @@ class SyncEngine {
 
   private onConnectivityChange = (): void => {
     this.setState({ online: navigator.onLine });
-    if (navigator.onLine && this.hasToken()) void this.syncNow();
+    // Reconnecting is a user-visible change: try immediately, resetting backoff.
+    if (navigator.onLine && this.hasToken()) {
+      this.consecutiveFailures = 0;
+      this.nextAttemptAt = 0;
+      void this.syncNow();
+    }
   };
+
+  private scheduleRetry(): void {
+    if (this.backoffTimer !== null) return;
+    const delay = Math.min(SYNC_INTERVAL_MS * 2 ** this.consecutiveFailures, MAX_BACKOFF_MS);
+    this.nextAttemptAt = Date.now() + delay;
+    this.backoffTimer = setTimeout(() => {
+      this.backoffTimer = null;
+      if (navigator.onLine && this.hasToken()) void this.syncNow();
+    }, delay);
+  }
 
   private setState(patch: Partial<SyncState>): void {
     this.state = { ...this.state, ...patch };
@@ -108,12 +132,16 @@ class SyncEngine {
       const pull = await api.pull(since);
       await applyPull(pull);
       await setMeta('last_synced_at', pull.server_time);
+      this.consecutiveFailures = 0;
+      this.nextAttemptAt = 0;
       this.setState({ phase: 'idle', lastSyncAt: pull.server_time });
     } catch (error) {
+      this.consecutiveFailures += 1;
       this.setState({
         phase: 'idle',
         lastError: error instanceof Error ? error.message : 'Sync failed',
       });
+      this.scheduleRetry();
     }
   }
 }

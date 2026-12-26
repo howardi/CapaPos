@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { KeyRound, Save, Store, Upload, UserPlus, Users } from 'lucide-react';
+import { Download, KeyRound, Printer, Save, Store, Upload, UserPlus, Users } from 'lucide-react';
 import { db, updateSettings } from '../db/dexie';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useSyncState } from '../context/SyncContext';
-import type { Role } from '../lib/types';
+import { ReceiptView } from '../components/ReceiptView';
+import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
+import type { PrintSettings, Role, Sale, StoreSettings } from '../lib/types';
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'users'>('store');
+  const [tab, setTab] = useState<'store' | 'printing' | 'users'>('store');
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-lg bg-navy-800 p-1 sm:w-72">
+      <div className="flex gap-1 rounded-lg bg-navy-800 p-1 sm:w-[30rem]">
         <button
           onClick={() => setTab('store')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -22,15 +24,32 @@ export function SettingsPage() {
           <Store className="h-4 w-4" /> Store
         </button>
         <button
+          onClick={() => setTab('printing')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'printing' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Printer className="h-4 w-4" /> Printing &amp; Receipts
+        </button>
+        <button
           onClick={() => setTab('users')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
             tab === 'users' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Users className="h-4 w-4" /> Users & PINs
+          <Users className="h-4 w-4" /> Users &amp; PINs
         </button>
       </div>
-      {tab === 'store' ? <StoreSettingsForm /> : <UsersManagement />}
+      {tab === 'store' ? (
+        <div className="space-y-4">
+          <StoreSettingsForm />
+          <BackupCard />
+        </div>
+      ) : tab === 'printing' ? (
+        <PrintingSettingsForm />
+      ) : (
+        <UsersManagement />
+      )}
     </div>
   );
 }
@@ -46,6 +65,7 @@ function StoreSettingsForm() {
     currency_symbol: settings.currency_symbol,
     receipt_footer: settings.receipt_footer,
     warranty_terms: settings.warranty_terms,
+    google_sheet_id: settings.google_sheet_id,
     logo: settings.logo,
   });
   const [busy, setBusy] = useState(false);
@@ -145,12 +165,86 @@ function StoreSettingsForm() {
           placeholder="Warranty covers manufacturer defects only."
         />
       </div>
+      <div className="sm:col-span-2">
+        <label className="label">Google Sheet ID (for Google Sheets sync)</label>
+        <input
+          className="input"
+          value={form.google_sheet_id}
+          onChange={(e) => set('google_sheet_id', e.target.value)}
+          placeholder="Optional — leave empty and the first export creates a sheet automatically"
+        />
+      </div>
       <div className="flex justify-end gap-2 sm:col-span-2">
         <button type="submit" className="btn-primary" disabled={busy}>
           <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Settings'}
         </button>
       </div>
     </form>
+  );
+}
+
+function BackupCard() {
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+
+  async function downloadBackup() {
+    setBusy(true);
+    try {
+      const [products, serialized_units, sales, customers, stock_ledger, transfers, sync_queue, settings, meta] =
+        await Promise.all([
+          db.products.toArray(),
+          db.serialized_units.toArray(),
+          db.sales.toArray(),
+          db.customers.toArray(),
+          db.stock_ledger.toArray(),
+          db.transfers.toArray(),
+          db.sync_queue.toArray(),
+          db.settings.toArray(),
+          db.meta.toArray(),
+        ]);
+      const payload = {
+        app: 'CapaPOS',
+        format_version: 2,
+        exported_at: new Date().toISOString(),
+        products,
+        serialized_units,
+        sales,
+        customers,
+        stock_ledger,
+        transfers,
+        sync_queue,
+        settings,
+        meta,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `capapos-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      toast('success', 'Local backup downloaded — keep it somewhere safe');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Backup failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card flex flex-wrap items-center gap-4 p-5">
+      <div className="min-w-0 flex-1">
+        <h3 className="text-sm font-semibold text-slate-200">Local Backup</h3>
+        <p className="text-xs text-slate-400">
+          Downloads this device&apos;s full offline database (products, devices, sales, customers, stock movements,
+          transfers and the sync queue) as a JSON file. Run this before clearing browser data or replacing this
+          machine.
+        </p>
+      </div>
+      <button className="btn-secondary" onClick={() => void downloadBackup()} disabled={busy}>
+        <Download className="h-4 w-4" /> {busy ? 'Preparing…' : 'Download Backup'}
+      </button>
+    </div>
   );
 }
 
@@ -161,6 +255,222 @@ interface ServerUser {
   role: Role;
   active: boolean;
   created_at?: string;
+}
+
+/* ------------------------------ printing & receipts ------------------------------ */
+
+const TEST_SALE: Sale = {
+  id: 'test-print',
+  receipt_no: 'TEST-0001',
+  items: [
+    {
+      type: 'serialized',
+      entity_id: 'u-test',
+      name: 'iPhone 15 128GB',
+      serial_or_sku: '356789012345678',
+      qty: 1,
+      unit_price: 520000,
+      cost_price: 450000,
+      warranty_months: 12,
+    },
+    {
+      type: 'accessory',
+      entity_id: 'p-test',
+      name: 'Bluetooth Speaker X10',
+      serial_or_sku: 'ACC-0001',
+      qty: 2,
+      unit_price: 22000,
+      cost_price: 15000,
+    },
+  ],
+  subtotal: 564000,
+  discount_type: 'none',
+  discount_value: 0,
+  discount_amount: 0,
+  total: 564000,
+  payments: [{ method: 'Cash', amount: 564000 }],
+  sold_by: 'test',
+  sold_by_name: 'Test Cashier',
+  branch_id: 'MAIN',
+  status: 'completed',
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+};
+
+const PRINT_TOGGLES: Array<{ key: keyof PrintSettings; label: string }> = [
+  { key: 'show_logo', label: 'Store logo' },
+  { key: 'show_cashier_name', label: 'Cashier name' },
+  { key: 'show_customer_info', label: 'Customer info' },
+  { key: 'show_imei_and_serial', label: 'IMEI / serial numbers' },
+  { key: 'show_warranty_terms', label: 'Warranty terms' },
+  { key: 'show_qr_code', label: 'QR code' },
+  { key: 'show_trade_in_details', label: 'Trade-in / swap details' },
+  { key: 'show_signature_line', label: 'Signature line (A4 only)' },
+];
+
+function PrintingSettingsForm() {
+  const { settings, refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [form, setForm] = useState<PrintSettings>({ ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) });
+  const [busy, setBusy] = useState(false);
+  const [showTest, setShowTest] = useState(false);
+
+  function set<K extends keyof PrintSettings>(key: K, value: PrintSettings[K]) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await updateSettings({ print: { ...form } });
+      await refreshSettings();
+      toast('success', 'Print settings saved — will sync to the server');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save print settings');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const previewSettings = { ...settings, print: { ...form } };
+
+  return (
+    <form onSubmit={submit} className="card space-y-5 p-5">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div>
+          <label className="label">Default receipt format</label>
+          <select className="input" value={form.format} onChange={(e) => set('format', e.target.value as PrintSettings['format'])}>
+            <option value="thermal_58mm">Thermal 58mm (stacked)</option>
+            <option value="thermal_80mm">Thermal 80mm</option>
+            <option value="invoice_a4">Invoice A4 (formal)</option>
+          </select>
+        </div>
+        <div>
+          <label className="label">Print copies</label>
+          <input
+            type="number"
+            min={1}
+            max={5}
+            className="input"
+            value={form.copies}
+            onChange={(e) => set('copies', Math.min(5, Math.max(1, Number(e.target.value) || 1)))}
+          />
+        </div>
+        <div>
+          <label className="label">Font scale</label>
+          <select className="input" value={form.font_scale} onChange={(e) => set('font_scale', e.target.value as PrintSettings['font_scale'])}>
+            <option value="Compact">Compact</option>
+            <option value="Normal">Normal</option>
+            <option value="Large">Large</option>
+          </select>
+        </div>
+        <div>
+          <label className="label">Margin (mm)</label>
+          <input
+            type="number"
+            min={0}
+            max={20}
+            className="input"
+            value={form.margin_mm}
+            onChange={(e) => set('margin_mm', Math.min(20, Math.max(0, Number(e.target.value) || 0)))}
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="label">Header subtitle</label>
+          <input
+            className="input"
+            value={form.header_subtitle}
+            onChange={(e) => set('header_subtitle', e.target.value)}
+            placeholder="e.g. Authorized dealer of Apple, Samsung & accessories"
+          />
+        </div>
+      </div>
+
+      <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+        <input
+          type="checkbox"
+          className="h-4 w-4 accent-emerald-500"
+          checked={form.auto_print}
+          onChange={(e) => set('auto_print', e.target.checked)}
+        />
+        Automatically open the print dialog after checkout
+      </label>
+
+      <div>
+        <div className="label">Receipt content</div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {PRINT_TOGGLES.map((toggle) => (
+            <label key={toggle.key} className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-emerald-500"
+                checked={form[toggle.key] as boolean}
+                onChange={(e) => set(toggle.key, e.target.checked as never)}
+              />
+              {toggle.label}
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 border-t border-navy-700 pt-4">
+        <button type="submit" className="btn-primary" disabled={busy}>
+          <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Print Settings'}
+        </button>
+        <button type="button" className="btn-secondary" onClick={() => setShowTest(true)}>
+          <Printer className="h-4 w-4" /> Print Test Receipt
+        </button>
+        <span className="text-xs text-slate-500">Test prints use the current form values — no save needed.</span>
+      </div>
+
+      {showTest && <TestReceiptModal settingsOverride={previewSettings} onClose={() => setShowTest(false)} />}
+    </form>
+  );
+}
+
+function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: StoreSettings; onClose: () => void }) {
+  const [format, setFormat] = useState<PrintSettings['format']>(settingsOverride.print.format);
+  const [copies, setCopies] = useState(1);
+
+  const printNow = () => {
+    setCopies(settingsOverride.print.copies);
+    setTimeout(() => {
+      window.print();
+      setCopies(1);
+    }, 200);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-navy-600 bg-navy-850 shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
+          <h2 className="text-sm font-semibold text-slate-100">Test Receipt</h2>
+          <div className="flex items-center gap-2">
+            <select className="input !w-auto !py-1 text-xs" value={format} onChange={(e) => setFormat(e.target.value as PrintSettings['format'])}>
+              <option value="thermal_58mm">58mm</option>
+              <option value="thermal_80mm">80mm</option>
+              <option value="invoice_a4">A4</option>
+            </select>
+            <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={printNow}>
+              <Printer className="h-3.5 w-3.5" /> Print{copies > 1 ? ` ×${copies}` : ''}
+            </button>
+            <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
+              ×
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
+          <div id="receipt-print-area" className="mx-auto space-y-4">
+            {Array.from({ length: copies }).map((_, index) => (
+              <ReceiptView key={index} sale={TEST_SALE} format={format} settingsOverride={settingsOverride} />
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function UsersManagement() {

@@ -15,7 +15,12 @@ import type {
   SyncAction,
   SyncEntityType,
   SyncEvent,
+  TradeInDetail,
+  Transfer,
+  TransferItem,
+  TransferStatus,
 } from '../lib/types';
+import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { nowIso, receiptNo, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
@@ -32,6 +37,7 @@ export interface CheckoutInput {
   discountType: 'none' | 'fixed' | 'percent';
   discountValue: number;
   payments: Payment[];
+  tradeIns?: TradeInDetail[];
   customerId?: string;
   customerName?: string;
   soldBy: string;
@@ -47,6 +53,7 @@ export class CapaPosDB extends Dexie {
   sales!: Table<Sale, string>;
   customers!: Table<Customer, string>;
   stock_ledger!: Table<StockLedgerEntry, string>;
+  transfers!: Table<Transfer, string>;
   users_offline!: Table<OfflineUser, string>;
   sync_queue!: Table<SyncEvent, string>;
   settings!: Table<StoreSettings, string>;
@@ -78,6 +85,18 @@ export class CapaPosDB extends Dexie {
         meta: 'key',
       })
       .upgrade((tx) => tx.table('users_offline').clear());
+    this.version(3).stores({
+      products: 'id, sku, barcode, name, category, updated_at',
+      serialized_units: 'id, imei_1, imei_2, serial_number, brand, model, status, condition, updated_at',
+      sales: 'id, receipt_no, status, created_at, updated_at',
+      customers: 'id, name, phone, created_at, updated_at',
+      stock_ledger: 'id, product_id, serialized_unit_id, reason, created_at',
+      transfers: 'id, status, from_branch_id, to_branch_id, created_at, updated_at',
+      users_offline: 'id, username, display_name, role, updated_at',
+      sync_queue: 'client_event_id, entity_type, status, created_at',
+      settings: 'id, updated_at',
+      meta: 'key',
+    });
   }
 }
 
@@ -114,6 +133,8 @@ export async function ensureSettings(): Promise<StoreSettings> {
       currency_symbol: '₦',
       receipt_footer: 'Thank you for shopping with us!',
       warranty_terms: 'Warranty covers manufacturer defects only.',
+      google_sheet_id: '',
+      print: { ...DEFAULT_PRINT_SETTINGS },
       created_at: ts,
       updated_at: ts,
     };
@@ -232,6 +253,210 @@ export async function adjustStock(
   });
 }
 
+/* ---------------------------------- stock transfers ---------------------------------- */
+
+export interface NewTransferInput {
+  from_branch_id: string;
+  from_branch_name: string;
+  to_branch_id: string;
+  to_branch_name: string;
+  items: TransferItem[];
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+}
+
+function transferReference(): string {
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `TRF-${stamp}-${rand}`;
+}
+
+export async function createTransfer(input: NewTransferInput): Promise<Transfer> {
+  if (input.items.length === 0) throw new CapaPosError('Transfer has no items');
+  const ts = nowIso();
+  const transfer: Transfer = {
+    id: uuid(),
+    reference: transferReference(),
+    from_branch_id: input.from_branch_id,
+    from_branch_name: input.from_branch_name,
+    to_branch_id: input.to_branch_id,
+    to_branch_name: input.to_branch_name,
+    items: input.items,
+    status: 'pending',
+    notes: input.notes,
+    created_by: input.createdBy,
+    created_by_name: input.createdByName,
+    created_at: ts,
+    updated_at: ts,
+  };
+  await db.transaction(
+    'rw',
+    [db.transfers, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
+    async () => {
+      const ledgerEntries: StockLedgerEntry[] = [];
+      for (const item of input.items) {
+        if (item.type === 'serialized') {
+          const unit = await db.serialized_units.get(item.entity_id);
+          if (!unit) throw new CapaPosError(`Device not found: ${item.serial_or_sku}`);
+          if (unit.status !== 'in_stock') {
+            throw new CapaPosError(`Device ${item.serial_or_sku} is not in stock (status: ${unit.status})`);
+          }
+          const updated = { ...unit, status: 'reserved' as const, updated_at: ts };
+          await db.serialized_units.put(updated);
+          await enqueue('serialized_unit', 'update', { ...updated });
+        } else {
+          const product = await db.products.get(item.entity_id);
+          if (!product) throw new CapaPosError(`Product not found: ${item.name}`);
+          if (product.quantity_on_hand < item.qty) {
+            throw new CapaPosError(`Not enough stock for ${item.name} (have ${product.quantity_on_hand})`);
+          }
+          await db.products.put({
+            ...product,
+            quantity_on_hand: round2(product.quantity_on_hand - item.qty),
+            updated_at: ts,
+          });
+          ledgerEntries.push({
+            id: uuid(),
+            product_id: item.entity_id,
+            change: -item.qty,
+            reason: 'transfer',
+            reference: transfer.reference,
+            transfer_id: transfer.id,
+            branch_id: input.from_branch_id,
+            created_at: ts,
+          });
+        }
+      }
+      for (const entry of ledgerEntries) {
+        await db.stock_ledger.put(entry);
+        await enqueue('stock_ledger', 'adjust', { ...entry });
+      }
+      await db.transfers.put(transfer);
+      await enqueue('transfer', 'create', { ...transfer });
+    },
+  );
+  return transfer;
+}
+
+export async function markTransferInTransit(transferId: string): Promise<void> {
+  await db.transaction('rw', [db.transfers, db.sync_queue], async () => {
+    const transfer = await db.transfers.get(transferId);
+    if (!transfer) throw new CapaPosError('Transfer not found');
+    if (transfer.status !== 'pending') {
+      throw new CapaPosError(`Only pending transfers can be marked in transit (status: ${transfer.status})`);
+    }
+    const next = { ...transfer, status: 'in_transit' as TransferStatus, updated_at: nowIso() };
+    await db.transfers.put(next);
+    await enqueue('transfer', 'update', { ...next });
+  });
+}
+
+export async function cancelTransfer(transferId: string): Promise<void> {
+  await db.transaction(
+    'rw',
+    [db.transfers, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
+    async () => {
+      const transfer = await db.transfers.get(transferId);
+      if (!transfer) throw new CapaPosError('Transfer not found');
+      if (transfer.status !== 'pending' && transfer.status !== 'in_transit') {
+        throw new CapaPosError(`Transfer cannot be cancelled (status: ${transfer.status})`);
+      }
+      const ts = nowIso();
+      // Release reserved devices and return accessory stock to the source branch.
+      for (const item of transfer.items) {
+        if (item.type === 'serialized') {
+          const unit = await db.serialized_units.get(item.entity_id);
+          if (unit && unit.status === 'reserved') {
+            const updated = { ...unit, status: 'in_stock' as const, updated_at: ts };
+            await db.serialized_units.put(updated);
+            await enqueue('serialized_unit', 'update', { ...updated });
+          }
+        } else {
+          const product = await db.products.get(item.entity_id);
+          if (product) {
+            await db.products.put({
+              ...product,
+              quantity_on_hand: round2(product.quantity_on_hand + item.qty),
+              updated_at: ts,
+            });
+            const entry: StockLedgerEntry = {
+              id: uuid(),
+              product_id: item.entity_id,
+              change: item.qty,
+              reason: 'transfer',
+              reference: `${transfer.reference} (cancelled)`,
+              transfer_id: transfer.id,
+              branch_id: transfer.from_branch_id,
+              created_at: ts,
+            };
+            await db.stock_ledger.put(entry);
+            await enqueue('stock_ledger', 'adjust', { ...entry });
+          }
+        }
+      }
+      const updated = { ...transfer, status: 'cancelled' as TransferStatus, updated_at: ts };
+      await db.transfers.put(updated);
+      await enqueue('transfer', 'update', { ...updated });
+    },
+  );
+}
+
+export async function receiveTransfer(transferId: string, actorId: string, toBranchId: string): Promise<void> {
+  await db.transaction(
+    'rw',
+    [db.transfers, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
+    async () => {
+      const transfer = await db.transfers.get(transferId);
+      if (!transfer) throw new CapaPosError('Transfer not found');
+      if (transfer.status !== 'in_transit') {
+        throw new CapaPosError(`Only in-transit transfers can be received (status: ${transfer.status})`);
+      }
+      const ts = nowIso();
+      for (const item of transfer.items) {
+        if (item.type === 'serialized') {
+          const unit = await db.serialized_units.get(item.entity_id);
+          if (!unit) {
+            throw new CapaPosError(`Device ${item.serial_or_sku} not found locally — sync first, then receive`);
+          }
+          const updated = { ...unit, status: 'in_stock' as const, branch_id: toBranchId, updated_at: ts };
+          await db.serialized_units.put(updated);
+          await enqueue('serialized_unit', 'update', { ...updated });
+        } else {
+          const product = await db.products.get(item.entity_id);
+          if (!product) throw new CapaPosError(`Product not found locally — sync first, then receive`);
+          await db.products.put({
+            ...product,
+            quantity_on_hand: round2(product.quantity_on_hand + item.qty),
+            updated_at: ts,
+          });
+          const entry: StockLedgerEntry = {
+            id: uuid(),
+            product_id: item.entity_id,
+            change: item.qty,
+            reason: 'transfer',
+            reference: transfer.reference,
+            transfer_id: transfer.id,
+            branch_id: toBranchId,
+            created_at: ts,
+          };
+          await db.stock_ledger.put(entry);
+          await enqueue('stock_ledger', 'adjust', { ...entry });
+        }
+      }
+      const updated = {
+        ...transfer,
+        status: 'received' as TransferStatus,
+        received_by: actorId,
+        received_at: ts,
+        updated_at: ts,
+      };
+      await db.transfers.put(updated);
+      await enqueue('transfer', 'update', { ...updated });
+    },
+  );
+}
+
 /* ---------------------------------- customers ---------------------------------- */
 
 export async function createCustomer(input: NewCustomer): Promise<Customer> {
@@ -259,10 +484,37 @@ export async function updateCustomer(id: string, patch: Partial<Customer>): Prom
 export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   if (input.items.length === 0) throw new CapaPosError('Cart is empty');
   const { subtotal, discountAmount, total } = computeTotals(input.items, input.discountType, input.discountValue);
+  const tradeIns = input.tradeIns ?? [];
+  const tradeInValue = round2(tradeIns.reduce((sum, t) => sum + t.agreed_value, 0));
   const paid = round2(input.payments.reduce((sum, p) => sum + p.amount, 0));
-  if (paid < total) throw new CapaPosError(`Payment is short: ${total - paid} remaining`);
+  if (paid + tradeInValue < total) {
+    throw new CapaPosError(`Payment is short: ${round2(total - paid - tradeInValue)} remaining`);
+  }
 
   const ts = nowIso();
+  const tradeInUnits: SerializedUnit[] = tradeIns.map((t) => ({
+    id: t.unit_id,
+    imei_1: t.imei_1,
+    serial_number: t.serial_number,
+    brand: t.brand,
+    model: t.model,
+    storage: t.storage,
+    color: t.color,
+    condition: t.condition,
+    battery_health_pct: t.battery_health_pct ?? null,
+    carrier_lock_status: 'Unlocked',
+    cost_price: round2(t.agreed_value),
+    selling_price: 0,
+    warranty_months: 0,
+    inspection_notes: t.inspection_notes,
+    status: 'trade_in_pending_check',
+    trade_in_at: ts,
+    trade_in_customer: t.customer_name,
+    branch_id: input.branchId,
+    created_at: ts,
+    updated_at: ts,
+  }));
+
   const sale: Sale = {
     id: uuid(),
     receipt_no: receiptNo(input.branchId),
@@ -272,13 +524,17 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     discount_value: input.discountValue,
     discount_amount: discountAmount,
     total,
-    payments: input.payments.map((p) => ({ ...p, amount: round2(p.amount) })),
+    payments: [
+      ...(tradeInValue > 0 ? [{ method: 'Trade-In Credit' as const, amount: tradeInValue }] : []),
+      ...input.payments.map((p) => ({ ...p, amount: round2(p.amount) })),
+    ],
     customer_id: input.customerId,
     customer_name: input.customerName,
     sold_by: input.soldBy,
     sold_by_name: input.soldByName,
     branch_id: input.branchId,
     status: 'completed',
+    trade_ins: tradeIns.length > 0 ? tradeIns : undefined,
     created_at: ts,
     updated_at: ts,
   };
@@ -287,6 +543,9 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     'rw',
     [db.sales, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
     async () => {
+      for (const unit of tradeInUnits) {
+        await db.serialized_units.put(unit);
+      }
       const ledgerEntries: StockLedgerEntry[] = [];
       for (const item of input.items) {
         if (item.type === 'serialized') {
@@ -329,7 +588,11 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
         await db.stock_ledger.put(entry);
       }
       await db.sales.put(sale);
-      await enqueue('sale', 'create', { sale: { ...sale }, ledger_entries: ledgerEntries });
+      await enqueue('sale', 'create', {
+        sale: { ...sale },
+        ledger_entries: ledgerEntries,
+        trade_in_units: tradeInUnits,
+      });
     },
   );
   return sale;
@@ -540,6 +803,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.sales,
       db.customers,
       db.stock_ledger,
+      db.transfers,
       db.users_offline,
       db.settings,
       db.sync_queue,
@@ -568,6 +832,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const doc of pull.serialized_units) await upsertIfNewer(db.serialized_units, doc);
       for (const doc of pull.sales) await upsertIfNewer(db.sales, doc);
       for (const doc of pull.customers) await upsertIfNewer(db.customers, doc);
+      for (const doc of pull.transfers) await upsertIfNewer(db.transfers, doc);
 
       for (const entry of pull.stock_ledger) {
         if (protectedIds.has(entry.id)) continue;

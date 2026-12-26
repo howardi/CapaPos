@@ -20,7 +20,12 @@ def _conflict(event_id: str, message: str) -> SyncPushResult:
     return SyncPushResult(client_event_id=event_id, status="conflict", message=message)
 
 
-async def _record_event(db, event: SyncEventIn, result_status: str, message: str) -> None:
+async def _claim_event(db, event: SyncEventIn) -> bool:
+    """Atomically claim a client_event_id via the unique index.
+
+    False means another request already claimed or applied this event, so the
+    caller must not apply it again (offline re-push idempotency guarantee).
+    """
     try:
         await db.events.insert_one(
             {
@@ -31,13 +36,21 @@ async def _record_event(db, event: SyncEventIn, result_status: str, message: str
                 "payload": event.payload,
                 "created_at": event.created_at,
                 "processed_at": now_iso(),
-                "status": result_status,
-                "message": message,
+                "status": "processing",
+                "message": "",
                 "processed_by": "server",
             }
         )
+        return True
     except DuplicateKeyError:
-        pass
+        return False
+
+
+async def _finalize_event(db, event: SyncEventIn, result_status: str, message: str) -> None:
+    await db.events.update_one(
+        {"_id": event.client_event_id},
+        {"$set": {"status": result_status, "message": message, "processed_at": now_iso()}},
+    )
 
 
 async def _upsert_with_staleness(db, collection: str, payload: dict[str, Any]) -> tuple[bool, str]:
@@ -112,6 +125,20 @@ async def _apply_sale(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPu
                 }
             },
         )
+
+    # Apply: register traded-in devices (pending manager check; insert-only so an
+    # already-known IMEI/unit id on the server is never clobbered).
+    for unit in payload.get("trade_in_units") or []:
+        unit_id = unit.get("id")
+        if not unit_id:
+            continue
+        existing_unit = await db.serialized_units.find_one({"_id": unit_id})
+        if existing_unit is None:
+            doc = {**unit, "_id": unit_id, "updated_at": unit.get("updated_at") or sold_at}
+            try:
+                await db.serialized_units.replace_one({"_id": unit_id}, doc, upsert=True)
+            except DuplicateKeyError:
+                pass
 
     # Apply: decrement accessories and write ledger entries (deltas, never blind overwrites).
     for item in accessory_items:
@@ -208,68 +235,82 @@ async def _apply_stock_ledger(db, event: SyncEventIn, payload: dict[str, Any]) -
 
 
 async def process_event(db, event: SyncEventIn, user_role: str) -> SyncPushResult:
-    existing = await db.events.find_one({"client_event_id": event.client_event_id})
-    if existing is not None:
-        if existing.get("status") == "applied":
+    # Claim the id first: if anything was recorded before, do not re-apply.
+    if not await _claim_event(db, event):
+        existing = await db.events.find_one({"client_event_id": event.client_event_id})
+        if existing is not None and existing.get("status") == "applied":
             return SyncPushResult(
                 client_event_id=event.client_event_id, status="duplicate", message="Already applied"
             )
-        return _conflict(event.client_event_id, existing.get("message") or "Previously conflicted")
+        if existing is not None and existing.get("status") == "processing":
+            return _conflict(
+                event.client_event_id,
+                "A previous attempt did not complete; use Retry after confirming the server state",
+            )
+        return _conflict(event.client_event_id, (existing or {}).get("message") or "Previously conflicted")
 
-    if event.entity_type not in CASHIER_ALLOWED and user_role == "cashier":
-        result = _conflict(
-            event.client_event_id,
-            "Cashiers cannot push stock changes; ask a manager to perform this action online",
-        )
-        await _record_event(db, event, "conflict", result.message)
-        return result
+    try:
+        if event.entity_type not in CASHIER_ALLOWED and user_role == "cashier":
+            result = _conflict(
+                event.client_event_id,
+                "Cashiers cannot push stock changes; ask a manager to perform this action online",
+            )
+        else:
+            payload = event.payload or {}
+            if event.entity_type == "sale" and event.action == "create":
+                result = await _apply_sale(db, event, payload)
+            elif event.entity_type == "sale" and event.action == "update":
+                result = await _apply_sale_update(db, event, payload)
+            elif event.entity_type == "stock_ledger" and event.action == "adjust":
+                result = await _apply_stock_ledger(db, event, payload)
+            elif event.entity_type == "product":
+                if event.action == "update":
+                    payload = {**payload}
+                    payload.pop("quantity_on_hand", None)  # quantities only change via ledger deltas
+                ok, message = await _upsert_with_staleness(db, "products", payload)
+                result = (
+                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
+                    if ok
+                    else _conflict(event.client_event_id, message)
+                )
+            elif event.entity_type == "serialized_unit":
+                ok, message = await _upsert_with_staleness(db, "serialized_units", payload)
+                result = (
+                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
+                    if ok
+                    else _conflict(event.client_event_id, message)
+                )
+            elif event.entity_type == "customer":
+                ok, message = await _upsert_with_staleness(db, "customers", payload)
+                result = (
+                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
+                    if ok
+                    else _conflict(event.client_event_id, message)
+                )
+            elif event.entity_type == "transfer":
+                ok, message = await _upsert_with_staleness(db, "transfers", payload)
+                result = (
+                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
+                    if ok
+                    else _conflict(event.client_event_id, message)
+                )
+            elif event.entity_type == "settings":
+                ok, message = await _upsert_with_staleness(db, "settings", payload)
+                result = (
+                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
+                    if ok
+                    else _conflict(event.client_event_id, message)
+                )
+            else:
+                result = _conflict(
+                    event.client_event_id,
+                    f"Unsupported combination: {event.entity_type}/{event.action}",
+                )
+    except Exception as exc:  # noqa: BLE001 - one bad event must not kill the batch
+        logger.exception("Failed to process event %s", event.client_event_id)
+        result = _conflict(event.client_event_id, f"Server error: {exc}")
 
-    payload = event.payload or {}
-    result: SyncPushResult
-    if event.entity_type == "sale" and event.action == "create":
-        result = await _apply_sale(db, event, payload)
-    elif event.entity_type == "sale" and event.action == "update":
-        result = await _apply_sale_update(db, event, payload)
-    elif event.entity_type == "stock_ledger" and event.action == "adjust":
-        result = await _apply_stock_ledger(db, event, payload)
-    elif event.entity_type == "product":
-        if event.action == "update":
-            payload = {**payload}
-            payload.pop("quantity_on_hand", None)  # quantities only change via ledger deltas
-        ok, message = await _upsert_with_staleness(db, "products", payload)
-        result = (
-            SyncPushResult(client_event_id=event.client_event_id, status="applied")
-            if ok
-            else _conflict(event.client_event_id, message)
-        )
-    elif event.entity_type == "serialized_unit":
-        ok, message = await _upsert_with_staleness(db, "serialized_units", payload)
-        result = (
-            SyncPushResult(client_event_id=event.client_event_id, status="applied")
-            if ok
-            else _conflict(event.client_event_id, message)
-        )
-    elif event.entity_type == "customer":
-        ok, message = await _upsert_with_staleness(db, "customers", payload)
-        result = (
-            SyncPushResult(client_event_id=event.client_event_id, status="applied")
-            if ok
-            else _conflict(event.client_event_id, message)
-        )
-    elif event.entity_type == "settings":
-        ok, message = await _upsert_with_staleness(db, "settings", payload)
-        result = (
-            SyncPushResult(client_event_id=event.client_event_id, status="applied")
-            if ok
-            else _conflict(event.client_event_id, message)
-        )
-    else:
-        result = _conflict(
-            event.client_event_id,
-            f"Unsupported combination: {event.entity_type}/{event.action}",
-        )
-
-    await _record_event(db, event, result.status, result.message)
+    await _finalize_event(db, event, result.status, result.message)
     return result
 
 
@@ -282,7 +323,7 @@ async def sync_push(body: SyncPushIn, user: dict = Depends(current_user)) -> Syn
     for event in sorted(body.events, key=lambda e: e.created_at):
         try:
             results.append(await process_event(db, event, user["role"]))
-        except Exception as exc:  # noqa: BLE001 - one bad event must not kill the batch
+        except Exception as exc:  # noqa: BLE001 - safety net for claim-time DB errors
             logger.exception("Failed to process event %s", event.client_event_id)
             results.append(_conflict(event.client_event_id, f"Server error: {exc}"))
     return SyncPushOut(results=results, server_time=now_iso())
@@ -330,4 +371,5 @@ async def sync_pull(
         "stock_ledger": await _fetch("stock_ledger", ts_field="created_at"),
         "users": users_out,
         "settings": await _fetch("settings"),
+        "transfers": await _fetch("transfers"),
     }

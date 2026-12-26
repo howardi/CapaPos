@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 
-type ToastKind = 'success' | 'error' | 'info';
+type ToastKind = 'success' | 'error' | 'info' | 'warning';
 
 interface Toast {
   id: number;
@@ -23,12 +23,14 @@ const KIND_STYLES: Record<ToastKind, string> = {
   success: 'border-emerald-500/40 bg-emerald-950 text-emerald-200',
   error: 'border-red-500/40 bg-red-950 text-red-200',
   info: 'border-sky-500/40 bg-sky-950 text-sky-200',
+  warning: 'border-amber-500/40 bg-amber-950 text-amber-200',
 };
 
 const KIND_ICONS: Record<ToastKind, typeof Info> = {
   success: CheckCircle2,
   error: AlertTriangle,
   info: Info,
+  warning: AlertTriangle,
 };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
