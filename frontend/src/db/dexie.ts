@@ -9,13 +9,20 @@ import type {
   Payment,
   Product,
   PullPayload,
+  PurchaseOrder,
+  PurchaseOrderItem,
   PushResponse,
+  RepairPartUsed,
+  RepairPayment,
+  RepairStatus,
+  RepairTicket,
   ReturnedItem,
   Sale,
   SaleItem,
   SerializedUnit,
   StockLedgerEntry,
   StoreSettings,
+  Supplier,
   SyncAction,
   SyncEntityType,
   SyncEvent,
@@ -78,6 +85,9 @@ export class CapaPosDB extends Dexie {
   vendor_credits!: Table<VendorCredit, string>;
   vendor_credit_payments!: Table<VendorCreditPayment, string>;
   audit_logs!: Table<AuditLogEntry, string>;
+  repair_tickets!: Table<RepairTicket, string>;
+  suppliers!: Table<Supplier, string>;
+  purchase_orders!: Table<PurchaseOrder, string>;
 
   constructor() {
     super('capapos');
@@ -149,6 +159,13 @@ export class CapaPosDB extends Dexie {
       vendor_credits: 'id, vendor_phone, direction, status, date_collected, due_date, created_at, updated_at',
       vendor_credit_payments: 'id, vendor_credit_id, created_at',
     });
+
+    // v8: repairs & job tickets, suppliers, purchase orders.
+    this.version(8).stores({
+      repair_tickets: 'id, ticket_number, status, customer_phone, date_received, updated_at',
+      suppliers: 'id, name, phone, updated_at',
+      purchase_orders: 'id, po_number, status, supplier_id, created_at, updated_at',
+    });
   }
 }
 
@@ -194,6 +211,7 @@ export async function ensureSettings(): Promise<StoreSettings> {
       receipt_templates: builtInTemplates(),
       vendor_credit_cashier_visible: true,
       vendor_credit_hide_financials: true,
+      repair_default_warranty_days: 30,
       receipt_footer: 'Thank you for shopping with us!',
       warranty_terms: 'Warranty covers manufacturer defects only.',
       google_sheet_id: '',
@@ -216,6 +234,7 @@ export async function ensureSettings(): Promise<StoreSettings> {
     if (settings.currency_decimal_places == null) missing.currency_decimal_places = 2;
     if (settings.vendor_credit_cashier_visible == null) missing.vendor_credit_cashier_visible = true;
     if (settings.vendor_credit_hide_financials == null) missing.vendor_credit_hide_financials = true;
+    if (settings.repair_default_warranty_days == null) missing.repair_default_warranty_days = 30;
     if (Object.keys(missing).length > 0) {
       settings = { ...settings, ...missing, updated_at: nowIso() };
       await db.settings.put(settings);
@@ -1348,6 +1367,794 @@ export async function markVendorCreditReturned(recordId: string, actorId: string
   );
 }
 
+/* ---------------------------------- repairs & job tickets ---------------------------------- */
+
+export function repairTicketBalance(
+  ticket: Pick<RepairTicket, 'estimated_total' | 'deposit_paid' | 'payments'>,
+): number {
+  const finalPaid = (ticket.payments ?? [])
+    .filter((p) => p.kind === 'final')
+    .reduce((sum, p) => sum + p.amount, 0);
+  return round2(Math.max(0, round2(ticket.estimated_total) - round2(ticket.deposit_paid) - finalPaid));
+}
+
+export async function nextRepairTicketNumber(): Promise<string> {
+  const tickets = await db.repair_tickets.toArray();
+  let max = 1000;
+  for (const ticket of tickets) {
+    const match = /REP-(\d+)/.exec(ticket.ticket_number ?? '');
+    if (match) max = Math.max(max, parseInt(match[1], 10));
+  }
+  return `REP-${max + 1}`;
+}
+
+async function deductRepairPart(
+  ticketNumber: string,
+  part: RepairPartUsed,
+  branchId: string,
+  ts: string,
+): Promise<void> {
+  if (!part.product_id) return;
+  const product = await db.products.get(part.product_id);
+  if (!product) throw new CapaPosError(`Part "${part.name}" not found in inventory`);
+  if (product.quantity_on_hand < part.quantity) {
+    throw new CapaPosError(
+      `Not enough stock for part "${part.name}" (have ${product.quantity_on_hand}, need ${part.quantity})`,
+    );
+  }
+  await db.products.put({
+    ...product,
+    quantity_on_hand: round2(product.quantity_on_hand - part.quantity),
+    updated_at: ts,
+  });
+  const entry: StockLedgerEntry = {
+    id: uuid(),
+    product_id: product.id,
+    change: -part.quantity,
+    reason: 'repair',
+    reference: `Repair ${ticketNumber}`,
+    branch_id: branchId,
+    created_at: ts,
+  };
+  await db.stock_ledger.put(entry);
+  await enqueue('stock_ledger', 'adjust', { ...entry });
+}
+
+async function restoreRepairPart(
+  ticketNumber: string,
+  part: RepairPartUsed,
+  branchId: string,
+  ts: string,
+): Promise<void> {
+  if (!part.product_id) return;
+  const product = await db.products.get(part.product_id);
+  if (!product) return;
+  await db.products.put({
+    ...product,
+    quantity_on_hand: round2(product.quantity_on_hand + part.quantity),
+    updated_at: ts,
+  });
+  const entry: StockLedgerEntry = {
+    id: uuid(),
+    product_id: product.id,
+    change: part.quantity,
+    reason: 'repair',
+    reference: `Repair ${ticketNumber} — part returned`,
+    branch_id: branchId,
+    created_at: ts,
+  };
+  await db.stock_ledger.put(entry);
+  await enqueue('stock_ledger', 'adjust', { ...entry });
+}
+
+export interface NewRepairTicketInput {
+  customerId?: string;
+  customerName: string;
+  customerPhone: string;
+  deviceType: RepairTicket['device_type'];
+  brand: string;
+  model: string;
+  color?: string;
+  imeiOrSerial?: string;
+  devicePasscodeNote?: string;
+  faultDescription: string;
+  accessoriesLeft?: string;
+  preExistingConditions?: string;
+  assignedTechnician?: string;
+  parts: RepairPartUsed[];
+  laborCost: number;
+  estimatedTotal: number;
+  depositPayments: Payment[];
+  warrantyDays: number;
+  estimatedReadyDate?: string;
+  receivedBy: string;
+  receivedByName?: string;
+  branchId: string;
+}
+
+export async function createRepairTicket(input: NewRepairTicketInput): Promise<RepairTicket> {
+  const customerName = input.customerName.trim();
+  const customerPhone = input.customerPhone.trim();
+  if (!customerName) throw new CapaPosError('Customer name is required');
+  if (!customerPhone) throw new CapaPosError('Customer phone number is required');
+  if (!input.faultDescription.trim()) throw new CapaPosError('Fault description is required');
+  if (!input.brand.trim() || !input.model.trim()) throw new CapaPosError('Brand and model are required');
+
+  const ts = nowIso();
+  const depositPayments: RepairPayment[] = input.depositPayments
+    .filter((p) => p.amount > 0)
+    .map((p) => ({
+      id: uuid(),
+      kind: 'deposit' as const,
+      method: p.method,
+      amount: round2(p.amount),
+      recorded_by: input.receivedBy,
+      recorded_by_name: input.receivedByName,
+      created_at: ts,
+    }));
+  const depositPaid = round2(depositPayments.reduce((sum, p) => sum + p.amount, 0));
+
+  let ticket!: RepairTicket;
+  await db.transaction(
+    'rw',
+    [db.repair_tickets, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
+    async () => {
+      const ticketNumber = await nextRepairTicketNumber();
+      ticket = {
+        id: uuid(),
+        ticket_number: ticketNumber,
+        branch_id: input.branchId,
+        ...(input.customerId ? { customer_id: input.customerId } : {}),
+        customer_name: customerName,
+        customer_phone: customerPhone,
+        device_type: input.deviceType,
+        brand: input.brand.trim(),
+        model: input.model.trim(),
+        ...(input.color?.trim() ? { color: input.color.trim() } : {}),
+        ...(input.imeiOrSerial?.trim() ? { imei_or_serial: input.imeiOrSerial.trim() } : {}),
+        ...(input.devicePasscodeNote?.trim()
+          ? { device_passcode_note: input.devicePasscodeNote.trim() }
+          : {}),
+        fault_description: input.faultDescription.trim(),
+        ...(input.accessoriesLeft?.trim() ? { accessories_left: input.accessoriesLeft.trim() } : {}),
+        ...(input.preExistingConditions?.trim()
+          ? { pre_existing_conditions: input.preExistingConditions.trim() }
+          : {}),
+        ...(input.assignedTechnician?.trim()
+          ? { assigned_technician: input.assignedTechnician.trim() }
+          : {}),
+        parts_used: input.parts,
+        labor_cost: round2(input.laborCost || 0),
+        estimated_total: round2(input.estimatedTotal || 0),
+        deposit_paid: depositPaid,
+        payments: depositPayments,
+        balance_due: 0,
+        status: 'received',
+        warranty_days: input.warrantyDays ?? 30,
+        date_received: ts,
+        ...(input.estimatedReadyDate ? { estimated_ready_date: input.estimatedReadyDate } : {}),
+        received_by: input.receivedBy,
+        received_by_name: input.receivedByName,
+        created_at: ts,
+        updated_at: ts,
+      };
+      ticket.balance_due = repairTicketBalance(ticket);
+
+      for (const part of input.parts) {
+        await deductRepairPart(ticketNumber, part, input.branchId, ts);
+      }
+
+      await db.repair_tickets.put(ticket);
+      await enqueue('repair_ticket', 'create', { ...ticket });
+      await logAudit({
+        action: 'repair_ticket_created',
+        entity_type: 'repair_ticket',
+        entity_id: ticket.id,
+        after: {
+          ticket_number: ticket.ticket_number,
+          customer_name: ticket.customer_name,
+          device: `${ticket.brand} ${ticket.model}`,
+          estimated_total: ticket.estimated_total,
+          deposit_paid: ticket.deposit_paid,
+        },
+        actorId: input.receivedBy,
+        actorName: input.receivedByName ?? '',
+      });
+    },
+  );
+  return ticket;
+}
+
+export async function assignRepairParts(
+  ticketId: string,
+  parts: RepairPartUsed[],
+  actorId: string,
+  actorName: string,
+): Promise<RepairTicket> {
+  let ticket!: RepairTicket;
+  await db.transaction(
+    'rw',
+    [db.repair_tickets, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
+    async () => {
+      const current = await db.repair_tickets.get(ticketId);
+      if (!current) throw new CapaPosError('Repair ticket not found');
+      if (current.status === 'cancelled' || current.status === 'picked_up') {
+        throw new CapaPosError('Cannot add parts to a closed ticket');
+      }
+      const ts = nowIso();
+      for (const part of parts) {
+        await deductRepairPart(current.ticket_number, part, current.branch_id, ts);
+      }
+      ticket = { ...current, parts_used: [...current.parts_used, ...parts], updated_at: ts };
+      await db.repair_tickets.put(ticket);
+      await enqueue('repair_ticket', 'update', { ...ticket });
+      await logAudit({
+        action: 'repair_parts_assigned',
+        entity_type: 'repair_ticket',
+        entity_id: ticketId,
+        after: { parts: parts.map((p) => `${p.name} x${p.quantity}`) },
+        actorId,
+        actorName,
+      });
+    },
+  );
+  return ticket;
+}
+
+export async function removeRepairPart(
+  ticketId: string,
+  partIndex: number,
+  actorId: string,
+  actorName: string,
+): Promise<RepairTicket> {
+  let ticket!: RepairTicket;
+  await db.transaction(
+    'rw',
+    [db.repair_tickets, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
+    async () => {
+      const current = await db.repair_tickets.get(ticketId);
+      if (!current) throw new CapaPosError('Repair ticket not found');
+      if (current.status === 'cancelled' || current.status === 'picked_up') {
+        throw new CapaPosError('Cannot remove parts from a closed ticket');
+      }
+      const removed = current.parts_used[partIndex];
+      if (!removed) throw new CapaPosError('Part not found on this ticket');
+      const ts = nowIso();
+      await restoreRepairPart(current.ticket_number, removed, current.branch_id, ts);
+      const parts_used = current.parts_used.filter((_, index) => index !== partIndex);
+      ticket = { ...current, parts_used, updated_at: ts };
+      await db.repair_tickets.put(ticket);
+      await enqueue('repair_ticket', 'update', { ...ticket });
+      await logAudit({
+        action: 'repair_part_removed',
+        entity_type: 'repair_ticket',
+        entity_id: ticketId,
+        before: { part: `${removed.name} x${removed.quantity}` },
+        actorId,
+        actorName,
+      });
+    },
+  );
+  return ticket;
+}
+
+export interface RepairTicketDetailPatch {
+  assigned_technician?: string;
+  estimated_total?: number;
+  labor_cost?: number;
+  estimated_ready_date?: string;
+  warranty_days?: number;
+  fault_description?: string;
+  accessories_left?: string;
+  pre_existing_conditions?: string;
+}
+
+export async function updateRepairTicketDetails(
+  ticketId: string,
+  patch: RepairTicketDetailPatch,
+  actorId: string,
+  actorName: string,
+): Promise<RepairTicket> {
+  let ticket!: RepairTicket;
+  await db.transaction('rw', [db.repair_tickets, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.repair_tickets.get(ticketId);
+    if (!current) throw new CapaPosError('Repair ticket not found');
+    if (current.status === 'cancelled' || current.status === 'picked_up') {
+      throw new CapaPosError('Cannot edit a closed ticket');
+    }
+    const ts = nowIso();
+    ticket = {
+      ...current,
+      ...patch,
+      estimated_total: round2(patch.estimated_total ?? current.estimated_total),
+      labor_cost: round2(patch.labor_cost ?? current.labor_cost),
+      updated_at: ts,
+    };
+    ticket.balance_due = repairTicketBalance(ticket);
+    await db.repair_tickets.put(ticket);
+    await enqueue('repair_ticket', 'update', { ...ticket });
+    const priceChanged =
+      patch.estimated_total != null || patch.labor_cost != null;
+    await logAudit({
+      action: priceChanged ? 'repair_price_changed' : 'repair_details_updated',
+      entity_type: 'repair_ticket',
+      entity_id: ticketId,
+      ...(priceChanged
+        ? {
+            before: {
+              estimated_total: current.estimated_total,
+              labor_cost: current.labor_cost,
+            },
+            after: { estimated_total: ticket.estimated_total, labor_cost: ticket.labor_cost },
+          }
+        : { after: patch }),
+      actorId,
+      actorName,
+    });
+  });
+  return ticket;
+}
+
+export async function updateRepairTicketStatus(
+  ticketId: string,
+  status: RepairStatus,
+  actorId: string,
+  actorName: string,
+  cancelReason?: string,
+): Promise<RepairTicket> {
+  let ticket!: RepairTicket;
+  await db.transaction(
+    'rw',
+    [db.repair_tickets, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
+    async () => {
+      const current = await db.repair_tickets.get(ticketId);
+      if (!current) throw new CapaPosError('Repair ticket not found');
+      if (current.status === 'picked_up') throw new CapaPosError('Ticket is already picked up');
+      if (current.status === 'cancelled' && status !== 'cancelled') {
+        throw new CapaPosError('Cancelled tickets cannot be reopened');
+      }
+      const ts = nowIso();
+      ticket = { ...current, status, updated_at: ts };
+      if (status === 'cancelled') {
+        for (const part of current.parts_used) {
+          await restoreRepairPart(current.ticket_number, part, current.branch_id, ts);
+        }
+        ticket.cancelled_by = actorId;
+        ticket.cancelled_at = ts;
+        if (cancelReason?.trim()) ticket.cancel_reason = cancelReason.trim();
+        ticket.parts_used = [];
+        ticket.balance_due = repairTicketBalance(ticket);
+      }
+      if (status === 'picked_up' && !ticket.date_picked_up) {
+        ticket.date_picked_up = ts;
+      }
+      await db.repair_tickets.put(ticket);
+      await enqueue('repair_ticket', 'update', { ...ticket });
+      await logAudit({
+        action: status === 'cancelled' ? 'repair_cancelled' : 'repair_status_changed',
+        entity_type: 'repair_ticket',
+        entity_id: ticketId,
+        before: { status: current.status },
+        after: { status, ticket_number: current.ticket_number },
+        reason: cancelReason ?? '',
+        actorId,
+        actorName,
+      });
+    },
+  );
+  return ticket;
+}
+
+export async function collectRepairPayment(
+  ticketId: string,
+  payments: Payment[],
+  actorId: string,
+  actorName: string,
+): Promise<RepairTicket> {
+  const finalPayments = payments.filter((p) => p.amount > 0);
+  if (finalPayments.length === 0) throw new CapaPosError('Enter at least one payment');
+  let ticket!: RepairTicket;
+  await db.transaction('rw', [db.repair_tickets, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.repair_tickets.get(ticketId);
+    if (!current) throw new CapaPosError('Repair ticket not found');
+    if (current.status === 'picked_up') throw new CapaPosError('Ticket is already picked up');
+    if (current.status === 'cancelled') throw new CapaPosError('Ticket is cancelled');
+    const ts = nowIso();
+    const newPayments: RepairPayment[] = finalPayments.map((p) => ({
+      id: uuid(),
+      kind: 'final' as const,
+      method: p.method,
+      amount: round2(p.amount),
+      recorded_by: actorId,
+      recorded_by_name: actorName,
+      created_at: ts,
+    }));
+    ticket = {
+      ...current,
+      payments: [...current.payments, ...newPayments],
+      status: 'picked_up',
+      date_picked_up: ts,
+      updated_at: ts,
+    };
+    ticket.balance_due = repairTicketBalance(ticket);
+    await db.repair_tickets.put(ticket);
+    await enqueue('repair_ticket', 'update', { ...ticket });
+    await logAudit({
+      action: 'repair_payment_collected',
+      entity_type: 'repair_ticket',
+      entity_id: ticketId,
+      before: { balance_due: current.balance_due, status: current.status },
+      after: {
+        collected: round2(finalPayments.reduce((sum, p) => sum + p.amount, 0)),
+        balance_due: ticket.balance_due,
+        status: ticket.status,
+      },
+      actorId,
+      actorName,
+    });
+  });
+  return ticket;
+}
+
+/* ---------------------------------- suppliers & purchase orders ---------------------------------- */
+
+export interface NewSupplierInput {
+  name: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  specialty?: string;
+  notes?: string;
+  branchId: string;
+  actorId: string;
+  actorName?: string;
+}
+
+export async function createSupplier(input: NewSupplierInput): Promise<Supplier> {
+  const name = input.name.trim();
+  const phone = input.phone.trim();
+  if (!name) throw new CapaPosError('Supplier name is required');
+  if (!phone) throw new CapaPosError('Supplier phone number is required');
+  const ts = nowIso();
+  const supplier: Supplier = {
+    id: uuid(),
+    branch_id: input.branchId,
+    name,
+    phone,
+    ...(input.email?.trim() ? { email: input.email.trim() } : {}),
+    ...(input.address?.trim() ? { address: input.address.trim() } : {}),
+    ...(input.specialty?.trim() ? { specialty: input.specialty.trim() } : {}),
+    ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+    created_at: ts,
+    updated_at: ts,
+  };
+  await db.transaction('rw', [db.suppliers, db.audit_logs, db.sync_queue], async () => {
+    await db.suppliers.put(supplier);
+    await enqueue('supplier', 'create', { ...supplier });
+    await logAudit({
+      action: 'supplier_created',
+      entity_type: 'supplier',
+      entity_id: supplier.id,
+      after: { name: supplier.name, phone: supplier.phone },
+      actorId: input.actorId,
+      actorName: input.actorName ?? '',
+    });
+  });
+  return supplier;
+}
+
+export type SupplierPatch = Partial<
+  Pick<Supplier, 'name' | 'phone' | 'email' | 'address' | 'specialty' | 'notes'>
+>;
+
+export async function updateSupplier(
+  supplierId: string,
+  patch: SupplierPatch,
+  actorId: string,
+  actorName: string,
+): Promise<Supplier> {
+  let supplier!: Supplier;
+  await db.transaction('rw', [db.suppliers, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.suppliers.get(supplierId);
+    if (!current) throw new CapaPosError('Supplier not found');
+    supplier = { ...current, ...patch, updated_at: nowIso() };
+    if (!supplier.name.trim()) throw new CapaPosError('Supplier name is required');
+    if (!supplier.phone.trim()) throw new CapaPosError('Supplier phone number is required');
+    await db.suppliers.put(supplier);
+    await enqueue('supplier', 'update', { ...supplier });
+    await logAudit({
+      action: 'supplier_updated',
+      entity_type: 'supplier',
+      entity_id: supplierId,
+      before: { name: current.name, phone: current.phone },
+      after: { name: supplier.name, phone: supplier.phone },
+      actorId,
+      actorName,
+    });
+  });
+  return supplier;
+}
+
+export function poTotalCost(items: PurchaseOrderItem[], shippingOtherCost: number): number {
+  return round2(
+    items.reduce((sum, item) => sum + item.unit_cost * item.ordered_qty, 0) +
+      (shippingOtherCost || 0),
+  );
+}
+
+export async function nextPurchaseOrderNumber(): Promise<string> {
+  const orders = await db.purchase_orders.toArray();
+  let max = 1000;
+  for (const order of orders) {
+    const match = /PO-(\d+)/.exec(order.po_number ?? '');
+    if (match) max = Math.max(max, parseInt(match[1], 10));
+  }
+  return `PO-${max + 1}`;
+}
+
+export interface NewPurchaseOrderInput {
+  supplierId: string;
+  supplierName: string;
+  items: PurchaseOrderItem[];
+  shippingOtherCost: number;
+  status?: 'draft' | 'ordered';
+  notes?: string;
+  createdBy: string;
+  createdByName?: string;
+  branchId: string;
+}
+
+export async function createPurchaseOrder(input: NewPurchaseOrderInput): Promise<PurchaseOrder> {
+  if (!input.supplierId) throw new CapaPosError('Supplier is required');
+  if (input.items.length === 0) throw new CapaPosError('Add at least one item to the order');
+  for (const item of input.items) {
+    if (!(item.ordered_qty > 0)) throw new CapaPosError(`Quantity for "${item.name}" must be greater than zero`);
+  }
+  const ts = nowIso();
+  const items = input.items.map((item) => ({
+    ...item,
+    ordered_qty: Math.round(item.ordered_qty),
+    received_qty: 0,
+    unit_cost: round2(item.unit_cost || 0),
+  }));
+  const status = input.status === 'ordered' ? 'ordered' : 'draft';
+  let order!: PurchaseOrder;
+  await db.transaction('rw', [db.purchase_orders, db.audit_logs, db.sync_queue], async () => {
+    const poNumber = await nextPurchaseOrderNumber();
+    order = {
+      id: uuid(),
+      po_number: poNumber,
+      branch_id: input.branchId,
+      supplier_id: input.supplierId,
+      supplier_name: input.supplierName.trim(),
+      items,
+      shipping_other_cost: round2(input.shippingOtherCost || 0),
+      total_cost: poTotalCost(items, input.shippingOtherCost || 0),
+      status,
+      ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+      created_by: input.createdBy,
+      created_by_name: input.createdByName,
+      created_at: ts,
+      updated_at: ts,
+    };
+    await db.purchase_orders.put(order);
+    await enqueue('purchase_order', 'create', { ...order });
+    await logAudit({
+      action: 'purchase_order_created',
+      entity_type: 'purchase_order',
+      entity_id: order.id,
+      after: {
+        po_number: order.po_number,
+        supplier_name: order.supplier_name,
+        items: order.items.length,
+        total_cost: order.total_cost,
+        status: order.status,
+      },
+      actorId: input.createdBy,
+      actorName: input.createdByName ?? '',
+    });
+  });
+  return order;
+}
+
+export interface UpdatePurchaseOrderInput {
+  status?: PurchaseOrder['status'];
+  notes?: string;
+  shipping_other_cost?: number;
+  supplier_id?: string;
+  supplier_name?: string;
+  items?: PurchaseOrderItem[];
+}
+
+export async function updatePurchaseOrder(
+  poId: string,
+  patch: UpdatePurchaseOrderInput,
+  actorId: string,
+  actorName: string,
+): Promise<PurchaseOrder> {
+  let order!: PurchaseOrder;
+  await db.transaction('rw', [db.purchase_orders, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.purchase_orders.get(poId);
+    if (!current) throw new CapaPosError('Purchase order not found');
+    if (current.status === 'received' && patch.status && patch.status !== 'received') {
+      throw new CapaPosError('A fully received order cannot change status');
+    }
+    if (current.status === 'cancelled' && patch.status && patch.status !== 'cancelled') {
+      throw new CapaPosError('Cancelled orders cannot be reopened');
+    }
+    const ts = nowIso();
+    const items = patch.items ?? current.items;
+    for (const item of items) {
+      if (!(item.ordered_qty > 0)) throw new CapaPosError(`Quantity for "${item.name}" must be greater than zero`);
+      if (item.received_qty > item.ordered_qty) {
+        throw new CapaPosError(`Received qty for "${item.name}" cannot exceed ordered qty`);
+      }
+    }
+    const shipping = round2(patch.shipping_other_cost ?? current.shipping_other_cost);
+    order = {
+      ...current,
+      ...patch,
+      items,
+      shipping_other_cost: shipping,
+      total_cost: poTotalCost(items, shipping),
+      updated_at: ts,
+    };
+    await db.purchase_orders.put(order);
+    await enqueue('purchase_order', 'update', { ...order });
+    await logAudit({
+      action: 'purchase_order_updated',
+      entity_type: 'purchase_order',
+      entity_id: poId,
+      before: { status: current.status, total_cost: current.total_cost },
+      after: { status: order.status, total_cost: order.total_cost },
+      actorId,
+      actorName,
+    });
+  });
+  return order;
+}
+
+export interface ReceivePOUnit {
+  imei_1: string;
+  imei_2?: string;
+  serial_number?: string;
+  brand: string;
+  model: string;
+  storage?: string;
+  ram?: string;
+  color?: string;
+  condition: 'Brand New' | 'Open Box' | 'Used' | 'Refurbished' | 'Damaged';
+  selling_price: number;
+  warranty_months: number;
+}
+
+export interface ReceivePOItemLine {
+  itemIndex: number;
+  qty: number;
+  units?: ReceivePOUnit[];
+}
+
+export async function receivePurchaseOrderItems(
+  poId: string,
+  lines: ReceivePOItemLine[],
+  actorId: string,
+  actorName: string,
+): Promise<PurchaseOrder> {
+  let order!: PurchaseOrder;
+  await db.transaction(
+    'rw',
+    [db.purchase_orders, db.products, db.serialized_units, db.stock_ledger, db.audit_logs, db.sync_queue],
+    async () => {
+      const current = await db.purchase_orders.get(poId);
+      if (!current) throw new CapaPosError('Purchase order not found');
+      if (current.status === 'cancelled') throw new CapaPosError('Cancelled orders cannot receive items');
+      if (current.status === 'draft') {
+        throw new CapaPosError('Mark the order as "Ordered" before receiving items');
+      }
+      const ts = nowIso();
+      const items = current.items.map((item) => ({ ...item }));
+      const unitBatch: SerializedUnit[] = [];
+      for (const line of lines) {
+        const item = items[line.itemIndex];
+        if (!item) throw new CapaPosError('Order line not found');
+        const qty = Math.round(line.qty);
+        if (!(qty > 0)) continue;
+        if (item.received_qty + qty > item.ordered_qty) {
+          throw new CapaPosError(
+            `Cannot receive ${qty} of "${item.name}": only ${item.ordered_qty - item.received_qty} remaining`,
+          );
+        }
+        if (item.is_serialized) {
+          if (!line.units || line.units.length < qty) {
+            throw new CapaPosError(`Enter IMEI/serial for all ${qty} "${item.name}" units`);
+          }
+          for (const input of line.units.slice(0, qty)) {
+            if (!input.imei_1.trim() && !(input.serial_number ?? '').trim()) {
+              throw new CapaPosError('Each serialized unit needs an IMEI or serial number');
+            }
+            unitBatch.push({
+              ...input,
+              imei_1: input.imei_1.trim(),
+              serial_number: input.serial_number?.trim(),
+              id: uuid(),
+              status: 'in_stock',
+              cost_price: item.unit_cost,
+              carrier_lock_status: 'Unlocked',
+              battery_health_pct: null,
+              branch_id: current.branch_id,
+              created_at: ts,
+              updated_at: ts,
+            });
+          }
+        } else {
+          const product = item.product_id ? await db.products.get(item.product_id) : undefined;
+          if (!product) {
+            throw new CapaPosError(`Product "${item.name}" not found in inventory — create it first`);
+          }
+          await db.products.put({
+            ...product,
+            quantity_on_hand: round2(product.quantity_on_hand + qty),
+            updated_at: ts,
+          });
+          const entry: StockLedgerEntry = {
+            id: uuid(),
+            product_id: product.id,
+            change: qty,
+            reason: 'purchase_order',
+            reference: `PO ${current.po_number}`,
+            branch_id: current.branch_id,
+            created_at: ts,
+          };
+          await db.stock_ledger.put(entry);
+          await enqueue('stock_ledger', 'adjust', { ...entry });
+        }
+        item.received_qty += qty;
+      }
+
+      if (unitBatch.length > 0) {
+        await assertNoDuplicateIdentifiers(
+          unitBatch.map((u) => ({
+            imei_1: u.imei_1,
+            imei_2: u.imei_2,
+            serial_number: u.serial_number,
+          })),
+        );
+        await db.serialized_units.bulkPut(unitBatch);
+        for (const unit of unitBatch) {
+          await enqueue('serialized_unit', 'create', { ...unit });
+        }
+      }
+
+      const allReceived = items.every((item) => item.received_qty >= item.ordered_qty);
+      order = {
+        ...current,
+        items,
+        status: allReceived ? 'received' : 'partially_received',
+        updated_at: ts,
+      };
+      await db.purchase_orders.put(order);
+      await enqueue('purchase_order', 'update', { ...order });
+      await logAudit({
+        action: 'purchase_order_received',
+        entity_type: 'purchase_order',
+        entity_id: poId,
+        before: { status: current.status },
+        after: {
+          status: order.status,
+          po_number: current.po_number,
+          received_lines: lines.map((line) => ({
+            item: items[line.itemIndex]?.name,
+            qty: line.qty,
+          })),
+        },
+        actorId,
+        actorName,
+      });
+    },
+  );
+  return order;
+}
+
 /* ---------------------------------- audit trail (append-only) ---------------------------------- */
 
 export interface AuditInput {
@@ -1517,6 +2324,9 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.vendor_credits,
       db.vendor_credit_payments,
       db.audit_logs,
+      db.repair_tickets,
+      db.suppliers,
+      db.purchase_orders,
       db.sync_queue,
       db.meta,
     ],
@@ -1580,6 +2390,9 @@ export async function applyPull(pull: PullPayload): Promise<void> {
         const existing = await db.vendor_credit_payments.get(payment.id);
         if (!existing) await db.vendor_credit_payments.put(payment);
       }
+      for (const ticket of safe(pull.repair_tickets)) await upsertIfNewer(db.repair_tickets, ticket);
+      for (const supplier of safe(pull.suppliers)) await upsertIfNewer(db.suppliers, supplier);
+      for (const order of safe(pull.purchase_orders)) await upsertIfNewer(db.purchase_orders, order);
       for (const entry of safe(pull.audit_logs)) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.audit_logs.get(entry.id);
@@ -1637,6 +2450,9 @@ export interface BackupFile {
   vendor_credits: VendorCredit[];
   vendor_credit_payments: VendorCreditPayment[];
   audit_logs: AuditLogEntry[];
+  repair_tickets: RepairTicket[];
+  suppliers: Supplier[];
+  purchase_orders: PurchaseOrder[];
 }
 
 export async function exportBackup(): Promise<BackupFile> {
@@ -1656,6 +2472,9 @@ export async function exportBackup(): Promise<BackupFile> {
     vendor_credits,
     vendor_credit_payments,
     audit_logs,
+    repair_tickets,
+    suppliers,
+    purchase_orders,
   ] = await Promise.all([
     db.products.toArray(),
     db.serialized_units.toArray(),
@@ -1672,10 +2491,13 @@ export async function exportBackup(): Promise<BackupFile> {
     db.vendor_credits.toArray(),
     db.vendor_credit_payments.toArray(),
     db.audit_logs.toArray(),
+    db.repair_tickets.toArray(),
+    db.suppliers.toArray(),
+    db.purchase_orders.toArray(),
   ]);
   return {
     app: 'UchPOS',
-    format_version: 4,
+    format_version: 5,
     exported_at: new Date().toISOString(),
     products,
     serialized_units,
@@ -1692,6 +2514,9 @@ export async function exportBackup(): Promise<BackupFile> {
     vendor_credits,
     vendor_credit_payments,
     audit_logs,
+    repair_tickets,
+    suppliers,
+    purchase_orders,
   };
 }
 
@@ -1700,7 +2525,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
     throw new CapaPosError('Not a UchPOS backup file');
   }
-  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 4) {
+  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 5) {
     throw new CapaPosError('Unsupported backup format version');
   }
   const list = (key: keyof BackupFile): never[] =>
@@ -1724,6 +2549,9 @@ export async function restoreBackup(raw: unknown): Promise<void> {
       db.vendor_credits,
       db.vendor_credit_payments,
       db.audit_logs,
+      db.repair_tickets,
+      db.suppliers,
+      db.purchase_orders,
     ],
     async () => {
       await Promise.all([
@@ -1742,6 +2570,9 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.vendor_credits.clear(),
         db.vendor_credit_payments.clear(),
         db.audit_logs.clear(),
+        db.repair_tickets.clear(),
+        db.suppliers.clear(),
+        db.purchase_orders.clear(),
       ]);
       await Promise.all([
         db.products.bulkAdd(list('products')),
@@ -1759,6 +2590,9 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.vendor_credits.bulkAdd(list('vendor_credits')),
         db.vendor_credit_payments.bulkAdd(list('vendor_credit_payments')),
         db.audit_logs.bulkAdd(list('audit_logs')),
+        db.repair_tickets.bulkAdd(list('repair_tickets')),
+        db.suppliers.bulkAdd(list('suppliers')),
+        db.purchase_orders.bulkAdd(list('purchase_orders')),
       ]);
     },
   );

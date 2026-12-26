@@ -15,6 +15,9 @@ EntityType = Literal[
     "vendor_credit",
     "vendor_credit_payment",
     "audit_log",
+    "repair_ticket",
+    "supplier",
+    "purchase_order",
 ]
 SyncAction = Literal["create", "update", "adjust"]
 Role = Literal["cashier", "store_manager", "owner_admin"]

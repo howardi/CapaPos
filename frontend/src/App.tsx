@@ -15,6 +15,8 @@ import { SyncPage } from './pages/SyncPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { CreditPage } from './pages/CreditPage';
 import { AuditPage } from './pages/AuditPage';
+import { RepairsPage } from './pages/RepairsPage';
+import { SuppliersPage } from './pages/SuppliersPage';
 
 export default function App() {
   const { user } = useAuth();
@@ -37,6 +39,8 @@ export default function App() {
         <Route path="/import-export" element={<ImportExportPage />} />
         <Route path="/sync" element={<SyncPage />} />
         <Route path="/credit" element={<CreditPage />} />
+        <Route path="/repairs" element={<RepairsPage />} />
+        <Route path="/suppliers" element={<SuppliersPage />} />
         <Route
           path="/audit"
           element={user.role === 'owner_admin' ? <AuditPage /> : <Navigate to="/" replace />}

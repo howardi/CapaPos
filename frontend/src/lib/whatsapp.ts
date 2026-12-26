@@ -1,4 +1,4 @@
-import type { CreditAccount, Sale, StoreSettings } from './types';
+import type { CreditAccount, RepairTicket, Sale, StoreSettings } from './types';
 import { formatCurrency } from '../utils/currency';
 
 export function normalizeNigerianPhone(phone: string): string {
@@ -115,5 +115,34 @@ export function buildCreditReminderMessage(args: CreditStatementArgs): string {
   lines.push('');
   lines.push('Please make your payment at your earliest convenience. Thank you!');
   if (settings.phone) lines.push(`Contact: ${settings.phone}`);
+  return lines.join('\n');
+}
+
+export interface RepairMessageArgs {
+  settings: Pick<StoreSettings, 'store_name' | 'phone' | 'currency_symbol' | 'currency_decimal_places'>;
+  ticket: RepairTicket;
+}
+
+const REPAIR_STATUS_LINE: Record<RepairTicket['status'], string> = {
+  received: 'has been received and is now in our repair queue',
+  diagnosing: 'is being diagnosed by our technician',
+  waiting_parts: 'is waiting for spare parts',
+  in_repair: 'is currently being repaired',
+  ready: 'is ready for pickup',
+  picked_up: 'has been picked up — thank you for your business',
+  cancelled: 'repair has been cancelled — please contact us for details',
+};
+
+export function buildRepairStatusMessage(args: RepairMessageArgs): string {
+  const { settings, ticket } = args;
+  const lines: string[] = [];
+  lines.push(`Hello ${ticket.customer_name},`);
+  lines.push(
+    `Your ${ticket.model} (Ticket #${ticket.ticket_number}) ${REPAIR_STATUS_LINE[ticket.status]} at ${settings.store_name}.`,
+  );
+  if (ticket.status === 'ready' && ticket.balance_due > 0) {
+    lines.push(`Balance due: ${formatCurrency(ticket.balance_due, settings)}.`);
+  }
+  lines.push(`— ${settings.store_name}`);
   return lines.join('\n');
 }

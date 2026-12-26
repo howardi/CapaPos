@@ -26,7 +26,16 @@ export type CarrierLock = 'Unlocked' | 'Locked';
 
 export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'POS Card' | 'Trade-In Credit';
 
-export type LedgerReason = 'sale' | 'intake' | 'adjustment' | 'return' | 'restock' | 'transfer' | 'vendor_credit';
+export type LedgerReason =
+  | 'sale'
+  | 'intake'
+  | 'adjustment'
+  | 'return'
+  | 'restock'
+  | 'transfer'
+  | 'vendor_credit'
+  | 'repair'
+  | 'purchase_order';
 
 export interface SerializedUnit {
   id: string;
@@ -304,6 +313,127 @@ export interface VendorCreditPayment {
   created_at: string;
 }
 
+export type RepairDeviceType = 'Phone' | 'iPhone' | 'Tablet' | 'Laptop' | 'MacBook' | 'Desktop' | 'Other';
+
+export type RepairStatus =
+  | 'received'
+  | 'diagnosing'
+  | 'waiting_parts'
+  | 'in_repair'
+  | 'ready'
+  | 'picked_up'
+  | 'cancelled';
+
+export const REPAIR_STATUS_FLOW: RepairStatus[] = [
+  'received',
+  'diagnosing',
+  'waiting_parts',
+  'in_repair',
+  'ready',
+  'picked_up',
+];
+
+export interface RepairPartUsed {
+  product_id?: string;
+  sku: string;
+  name: string;
+  quantity: number;
+  unit_cost: number;
+  unit_price: number;
+}
+
+export interface RepairPayment {
+  id: string;
+  kind: 'deposit' | 'final';
+  method: PaymentMethod;
+  amount: number;
+  recorded_by: string;
+  recorded_by_name?: string;
+  created_at: string;
+}
+
+export interface RepairTicket {
+  id: string;
+  ticket_number: string;
+  branch_id: string;
+  customer_id?: string;
+  customer_name: string;
+  customer_phone: string;
+  device_type: RepairDeviceType;
+  brand: string;
+  model: string;
+  color?: string;
+  imei_or_serial?: string;
+  device_passcode_note?: string;
+  fault_description: string;
+  accessories_left?: string;
+  pre_existing_conditions?: string;
+  assigned_technician?: string;
+  parts_used: RepairPartUsed[];
+  labor_cost: number;
+  estimated_total: number;
+  deposit_paid: number;
+  payments: RepairPayment[];
+  balance_due: number;
+  status: RepairStatus;
+  warranty_days: number;
+  date_received: string;
+  estimated_ready_date?: string;
+  date_picked_up?: string;
+  received_by: string;
+  received_by_name?: string;
+  cancelled_by?: string;
+  cancelled_at?: string;
+  cancel_reason?: string;
+  currency_code?: string;
+  currency_symbol?: string;
+  currency_decimal_places?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Supplier {
+  id: string;
+  branch_id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  specialty?: string;
+  notes?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type POStatus = 'draft' | 'ordered' | 'partially_received' | 'received' | 'cancelled';
+
+export interface PurchaseOrderItem {
+  product_id?: string;
+  name: string;
+  sku_or_model: string;
+  is_serialized: boolean;
+  ordered_qty: number;
+  received_qty: number;
+  unit_cost: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  po_number: string;
+  branch_id: string;
+  supplier_id: string;
+  supplier_name: string;
+  items: PurchaseOrderItem[];
+  shipping_other_cost: number;
+  total_cost: number;
+  status: POStatus;
+  notes?: string;
+  created_by: string;
+  created_by_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   actor_id: string;
@@ -329,7 +459,10 @@ export type SyncEntityType =
   | 'credit_payment'
   | 'vendor_credit'
   | 'vendor_credit_payment'
-  | 'audit_log';
+  | 'audit_log'
+  | 'repair_ticket'
+  | 'supplier'
+  | 'purchase_order';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
 
@@ -385,6 +518,7 @@ export interface StoreSettings {
   currency_decimal_places?: number;
   vendor_credit_cashier_visible?: boolean;
   vendor_credit_hide_financials?: boolean;
+  repair_default_warranty_days?: number;
   bank_accounts: BankAccount[];
   receipt_templates: ReceiptTemplate[];
   created_at: string;
@@ -517,6 +651,9 @@ export interface PullPayload {
   vendor_credits: VendorCredit[];
   vendor_credit_payments: VendorCreditPayment[];
   audit_logs: AuditLogEntry[];
+  repair_tickets: RepairTicket[];
+  suppliers: Supplier[];
+  purchase_orders: PurchaseOrder[];
 }
 
 export interface PushResultItem {

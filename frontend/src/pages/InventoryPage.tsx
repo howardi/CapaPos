@@ -112,12 +112,24 @@ export function InventoryPage() {
 
 function LowStockTab() {
   const { toast } = useToast();
+  const { user } = useAuth();
   const alerts = useLowStockAlerts();
   const [searchParams, setSearchParams] = useSearchParams();
   const [branch, setBranch] = useState('');
   const [restocking, setRestocking] = useState<LowStockAlert | null>(null);
   const [intake, setIntake] = useState<LowStockAlert | null>(null);
   const [thresholdEdit, setThresholdEdit] = useState<LowStockAlert | null>(null);
+  const isManager = user?.role !== 'cashier';
+
+  function poHref(alert: LowStockAlert) {
+    const poLine = {
+      name: alert.name,
+      sku_or_model: alert.kind === 'accessory' ? alert.detail : alert.name,
+      is_serialized: alert.kind === 'model',
+      ordered_qty: alert.suggested_qty,
+    };
+    return `#/suppliers?po_line=${encodeURIComponent(JSON.stringify(poLine))}`;
+  }
 
   const stockParam = searchParams.get('stock');
   const kindParam = searchParams.get('kind');
@@ -319,6 +331,15 @@ function LowStockTab() {
               nowrap: true,
               render: (alert) => (
                 <div className="flex justify-end gap-1">
+                  {isManager && (
+                    <a
+                      className="btn-secondary !px-2 !py-1 text-xs"
+                      href={poHref(alert)}
+                      title="Create a purchase order with the suggested reorder quantity"
+                    >
+                      <PackagePlus className="h-3.5 w-3.5" /> Create PO
+                    </a>
+                  )}
                   {alert.kind === 'accessory' && (
                     <button className="btn-primary !px-2 !py-1 text-xs" onClick={() => setRestocking(alert)}>
                       <Plus className="h-3.5 w-3.5" /> Restock
@@ -370,6 +391,15 @@ function LowStockTab() {
                 <span className="font-semibold text-emerald-300">{alert.suggested_qty}</span>
               </div>
               <div className="mt-3 flex flex-wrap gap-2 border-t border-navy-700 pt-2">
+                {isManager && (
+                  <a
+                    className="btn-secondary !px-2.5 !py-1.5 text-xs"
+                    href={poHref(alert)}
+                    title="Create a purchase order with the suggested reorder quantity"
+                  >
+                    <PackagePlus className="h-3.5 w-3.5" /> Create PO
+                  </a>
+                )}
                 {alert.kind === 'accessory' && (
                   <button className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={() => setRestocking(alert)}>
                     <Plus className="h-3.5 w-3.5" /> Restock

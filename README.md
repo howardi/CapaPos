@@ -22,12 +22,14 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | Branches & transfers | Multi-branch store profiles with stock transfers between branches (in-transit tracking, receive with verification) |
 | Label printing | Printable sticker labels with CODE128 barcode + IMEI/serial, model and price for shelf/box labeling |
 | Warranty lookup | IMEI/serial → purchase date, customer, receipt, warranty status, return history |
-| Sales & Returns | Full history, return/refund workflow with optional restock (`returned` / `in_stock`), End-of-Day Z-Report with profit/margin analytics grouped by payment method + CSV export |
+| Repairs & job tickets | Offline-first repair workshop: tickets with tenant-scoped numbers (`REP-1001…`), customer + WhatsApp-normalized phone, device details, fault description, assigned technician, parts used (deducted from bulk inventory, restored on remove/cancel), labour + estimated total, deposit split payments, printable Repair Claim Ticket (58/80/A4) and final Repair Receipt with warranty expiry, status pipeline with Kanban board, one-click WhatsApp status alerts, balance collection at pickup. Revenue reported separately in the Z-Report |
+| Suppliers & purchase orders | Supplier directory (with auto-suggest from vendor credit records), POs with tenant-scoped numbers (`PO-1001…`), draft → ordered → received pipeline, one-click "Create Purchase Order" from Low Stock & Restock pre-filled with the suggested reorder quantity, receive items with bulk stock intake + batch IMEI/serial intake at landed cost, A4 print, Excel export, WhatsApp send to supplier |
+| Sales & Returns | Full history, return/refund workflow with optional restock (`returned` / `in_stock`), End-of-Day Z-Report with profit/margin analytics grouped by payment method (sales + repair revenue) + CSV export |
 | Import / Export Center | Fully offline Excel import/export (SheetJS) with templates, column auto-mapping and preview validation; optional Google Sheets two-way sync (OAuth, server-side token storage) with graceful fallback when unconfigured |
 | Receipts & printing | Three templates — 58mm thermal (stacked), 80mm thermal, A4 invoice (signature line) — with per-store print settings: copies, auto-print, font scale, margins, content toggles |
 | Credit & installments | Credit checkout mode in POS (customer + phone required): down payment + balance financed, plan (Custom / Weekly / Bi-Weekly / Monthly), due date, payment status (`partial` / `overdue` / `paid_off`). Dedicated Credit screen with balances, overdue alerts, offline-safe payment recording (append-only, server recomputes balances), printable 58/80/A4 statements. Managers can waive or change terms — cashiers can only record payments |
 | WhatsApp receipts | "Send on WhatsApp" on every receipt (POS, sales history, statements) plus payment reminders for overdue/upcoming installments. Nigerian phone normalization (080… → 23480…); message includes store, receipt no, itemized devices with IMEI/serial, totals, trade-in credit, balance, due date and warranty expiry |
-| Audit trail | Append-only, immutable audit log (IndexedDB + MongoDB, synced via the outbox). Auto-captures price overrides, manual discounts, returns/refunds, stock adjustments, IMEI status/trade-in changes, credit waivers/term edits, sync conflict resolutions, settings/user changes. Owner-only `/audit` screen with filters and XLSX export. Entries can never be edited or deleted — re-pushing a modified entry is rejected as a duplicate |
+| Audit trail | Append-only, immutable audit log (IndexedDB + MongoDB, synced via the outbox). Auto-captures price overrides, manual discounts, returns/refunds, stock adjustments, IMEI status/trade-in changes, credit waivers/term edits, repair cancellations/price changes/part removals, PO stock receipts, sync conflict resolutions, settings/user changes. Owner-only `/audit` screen with filters and XLSX export. Entries can never be edited or deleted — re-pushing a modified entry is rejected as a duplicate |
 | Sync Center | Live queue view, manual "Sync Now", conflict review and resolution (admin/manager) |
 | Offline login | 4–6 digit PIN unlock cached locally (salted SHA-256, same algorithm server & client) |
 | Hardening | Exponential backoff sync retries (30s → 10min cap), claim-first idempotency so re-pushed events can never double-deduct stock, full local **backup & restore** — one-click JSON download of every table (incl. credit, payments, audit trail, offline PIN profiles, sync queue) and restore with confirmation that replaces local data and syncs pending events |
@@ -58,7 +60,8 @@ frontend/           React PWA
     context/            Auth (incl. offline PIN), Sync status, Toasts
     components/         ReceiptView (3 templates), StockAlertBell, Layout…
     pages/              Login, Dashboard, POS, Inventory, Warranty, Sales, Z-Report,
-                        Sync, Settings (store/printing/users), Import/Export Center
+                        Repairs, Suppliers & POs, Sync, Settings (store/printing/users),
+                        Import/Export Center
     lib/categories.ts   accessory category catalogue
 ```
 
@@ -106,13 +109,15 @@ docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 1. Push the repo to GitHub, then **Add New Project** in Vercel.
 2. Set **Root Directory** to `frontend`, framework **Vite**. Build command `npm run build`, output `dist`.
 3. Add environment variable `VITE_API_URL` = your deployed backend URL (e.g. `https://your-api.onrender.com`).
-4. Deploy. `frontend/vercel.json` rewrites every route to `index.html`, and the service worker precaches the whole app shell so the PWA boots offline after the first visit.
+4. Deploy. `frontend/vercel.json` rewrites every route to `index.html` (excluding the service worker and static assets, with `sw.js` served no-cache and hashed assets immutable), and the service worker precaches the whole app shell so the PWA boots offline after the first visit.
 
 ### Backend (Render, Railway, Heroku or any container host)
 
 **Option A — Render/Railway/Heroku:** point the service at the `backend` directory. `Procfile` runs the seed on release (creates the default admin on first boot only) and serves `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
 
 **Option B — Docker:** `backend/Dockerfile` builds a slim Python 3.13 image that seeds then serves the API.
+
+**Option C — VPS (bare metal):** install Python ≥ 3.11, clone the repo, follow the local setup steps, then run `uvicorn app.main:app --host 0.0.0.0 --port 8000` behind nginx/caddy with TLS. The frontend build (`npm run build`) can be served from the same box or from Vercel.
 
 Environment variables (set in the host dashboard, from `backend/.env.example`):
 
@@ -127,7 +132,21 @@ Environment variables (set in the host dashboard, from `backend/.env.example`):
 
 MongoDB Atlas: allow the host's IP range, and note the sync engine uses pre-check + apply writes (no multi-document transactions), so any cluster tier works.
 
+**Backups (recommended):** take two independent backups — (1) **MongoDB Atlas** scheduled cloud backups (or `mongodump` cron on a VPS); (2) **local JSON backups** from each terminal via Settings → Backup & Restore, stored off-device (e.g. a shared drive or cloud folder), since each terminal holds the full local dataset. Restore is a one-click operation in Settings.
+
 **Important:** never commit `.env` files or any secrets — both `.env.example` files are templates only.
+
+## Printer test checklist (go-live)
+
+Before opening, print each template from a real device and check:
+
+1. **80mm thermal** — sale receipt: logo renders (not a broken box), store name/phone/address correct, all IMEIs fully visible without wrapping, totals right-aligned, QR code scans, cutter position leaves the footer intact.
+2. **58mm thermal** — same checks on narrow paper; WhatsApp line and bank details (if enabled) should not wrap mid-number.
+3. **A4 invoice** — print from Chrome/Safari with "Background graphics" enabled; signature line on its own page area, no clipped borders.
+4. **Barcode labels** — CODE128 scans on the intended scanner (test on glossy and matte label stock).
+5. **Z-Report + Repair Claim Ticket + Repair Receipt + PO** — headers, currency symbol (₦ or configured), and totals legible in both 80mm and A4 modes.
+6. **Auto-print** — Settings → Printing: enable auto-print and confirm the print dialog fires once (not twice) per sale.
+7. Test in both **dark and light theme** — receipts always print black-on-white regardless.
 
 ## Sync & conflict model
 
@@ -138,7 +157,7 @@ MongoDB Atlas: allow the host's IP range, and note the sync engine uses pre-chec
 - **Bulk accessories:** quantities only ever change via `stock_ledger` deltas — the server ignores `quantity_on_hand` on product updates and refuses adjustments that would go negative.
 - **Serialized units:** events are processed in chronological order; the first terminal to sell an IMEI wins. A second sale of the same IMEI becomes a `conflict` for an admin/manager to resolve in the Sync Center.
 - Stale writes (older `updated_at` than the server copy) are rejected as conflicts rather than silently overwriting.
-- **Local backup & restore:** Settings → Backup & Restore. Backup downloads the full IndexedDB (products, units, sales, customers, ledger, transfers, credit accounts, payments, audit trail, offline PIN profiles, settings, meta and the sync queue) as a JSON file — keep it somewhere safe, e.g. before replacing a machine. Restore replaces all local data with a backup file (with a confirmation dialog); pending events in the backup sync automatically, and the restore itself is recorded in the audit trail.
+- **Local backup & restore:** Settings → Backup & Restore. Backup downloads the full IndexedDB (products, units, sales, customers, ledger, transfers, credit accounts, payments, repair tickets, suppliers, purchase orders, audit trail, offline PIN profiles, settings, meta and the sync queue) as a JSON file — keep it somewhere safe, e.g. before replacing a machine. Restore replaces all local data with a backup file (with a confirmation dialog); pending events in the backup sync automatically, and the restore itself is recorded in the audit trail.
 
 ## API reference
 
@@ -146,7 +165,7 @@ MongoDB Atlas: allow the host's IP range, and note the sync engine uses pre-chec
 | --- | --- | --- |
 | `POST /api/auth/login` | — | username/password → JWT + cached offline users (PIN hashes) + settings |
 | `POST /api/auth/users` / `PATCH /api/auth/users/{id}` | admin | create / edit staff (password, PIN, role, active) |
-| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings / credit_account / credit_payment / audit_log); cashier limited to sale + customer + credit_payment + audit_log |
+| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings / credit_account / credit_payment / repair_ticket / supplier / purchase_order / audit_log); cashier limited to sale + customer + credit_payment + audit_log, with costs stripped from repair/PO pulls |
 | `GET /api/sync/pull?since=<iso>` | any | delta fetch for all collections since last sync |
 | `GET /api/inventory/lookup?q=` | any | product/IMEI/barcode search |
 | `GET /api/reports/summary?from=&to=` | any | totals, payment breakdown; gross profit manager+ only |

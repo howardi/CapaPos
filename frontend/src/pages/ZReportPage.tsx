@@ -34,7 +34,15 @@ export function ZReportPage() {
       .toArray();
   }, [range?.from, range?.to]);
 
+  const rangeRepairs = useLiveQuery(async () => {
+    if (!range) return [];
+    const tickets = await db.repair_tickets.toArray();
+    return tickets.filter((t) => t.payments.some((p) => p.created_at >= range.from && p.created_at <= range.to));
+  }, [range?.from, range?.to]);
+
   const report = useMemo(() => {
+    const from = range?.from ?? '';
+    const to = range?.to ?? '';
     const completed = (rangeSales ?? []).filter((s) => s.status === 'completed');
     const returned = (rangeSales ?? []).filter((s) => s.status === 'returned');
     const byMethod = new Map<PaymentMethod, number>();
@@ -43,6 +51,17 @@ export function ZReportPage() {
         byMethod.set(payment.method, (byMethod.get(payment.method) ?? 0) + payment.amount);
       }
     }
+    const repairs = rangeRepairs ?? [];
+    const repairPayments = repairs.flatMap((t) => t.payments.filter((p) => p.created_at >= from && p.created_at <= to));
+    for (const payment of repairPayments) {
+      byMethod.set(payment.method, (byMethod.get(payment.method) ?? 0) + payment.amount);
+    }
+    const repairRevenue = repairPayments.reduce((sum, p) => sum + p.amount, 0);
+    const repairDeposits = repairPayments.filter((p) => p.kind === 'deposit').reduce((sum, p) => sum + p.amount, 0);
+    const repairFinals = repairPayments.filter((p) => p.kind === 'final').reduce((sum, p) => sum + p.amount, 0);
+    const repairPickedUp = repairs.filter(
+      (t) => t.date_picked_up && t.date_picked_up >= from && t.date_picked_up <= to,
+    ).length;
     const refunds = returned.reduce(
       (sum, s) => sum + (s.returned_items?.reduce((acc, i) => acc + i.refund_amount, 0) ?? s.total),
       0,
@@ -72,13 +91,21 @@ export function ZReportPage() {
       tradeInValue: tradeIns.reduce((sum, t) => sum + t.agreed_value, 0),
       tradeInCount: tradeIns.length,
       itemCount: completed.reduce((n, s) => n + s.items.reduce((m, i) => m + i.qty, 0), 0),
+      repairs,
+      repairPayments,
+      repairRevenue,
+      repairDeposits,
+      repairFinals,
+      repairPickedUp,
+      net: gross + repairRevenue - refunds,
     };
-  }, [rangeSales]);
+  }, [rangeSales, rangeRepairs]);
 
-  if (!range || !rangeSales) return null;
+  if (!range || !rangeSales || !rangeRepairs) return null;
 
   const methodList: PaymentMethod[] = ['Cash', 'Bank Transfer', 'POS Card', 'Trade-In Credit'];
-  const hasActivity = report.completed.length > 0 || report.returned.length > 0;
+  const hasActivity =
+    report.completed.length > 0 || report.returned.length > 0 || report.repairPayments.length > 0;
 
   function exportCsv() {
     const rows: string[][] = [
@@ -118,6 +145,26 @@ export function ZReportPage() {
         sale.status,
       ]);
     }
+    const repairAmount = (payments: { method: PaymentMethod; amount: number }[], method: PaymentMethod) =>
+      payments.filter((p) => p.method === method).reduce((sum, p) => sum + p.amount, 0);
+    for (const ticket of report.repairs) {
+      const payments = ticket.payments.filter((p) => p.created_at >= (range?.from ?? '') && p.created_at <= (range?.to ?? ''));
+      rows.push([
+        ticket.ticket_number,
+        formatDateTime(ticket.date_received),
+        '',
+        ticket.customer_name,
+        '',
+        '',
+        '',
+        repairAmount(payments, 'Cash').toFixed(2),
+        repairAmount(payments, 'Bank Transfer').toFixed(2),
+        repairAmount(payments, 'POS Card').toFixed(2),
+        '0.00',
+        payments.reduce((a, p) => a + p.amount, 0).toFixed(2),
+        ticket.status,
+      ]);
+    }
     rows.push([]);
     rows.push([
       'TOTALS',
@@ -132,6 +179,21 @@ export function ZReportPage() {
       '',
       report.tradeInValue.toFixed(2),
       report.gross.toFixed(2),
+      '',
+    ]);
+    rows.push([
+      'REPAIR REVENUE',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      repairAmount(report.repairPayments, 'Cash').toFixed(2),
+      repairAmount(report.repairPayments, 'Bank Transfer').toFixed(2),
+      repairAmount(report.repairPayments, 'POS Card').toFixed(2),
+      '0.00',
+      report.repairRevenue.toFixed(2),
       '',
     ]);
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
@@ -255,6 +317,42 @@ export function ZReportPage() {
               </table>
             </div>
 
+            {report.repairPayments.length > 0 && (
+              <div className="mt-4">
+                <h3 className="mb-1 border-b border-slate-300 pb-1 text-xs font-bold uppercase">
+                  Repairs &amp; Service Revenue
+                </h3>
+                <table className="w-full text-xs">
+                  <tbody>
+                    <tr>
+                      <td className="py-1">
+                        Repair tickets paid ({report.repairs.length} ticket{report.repairs.length === 1 ? '' : 's'})
+                      </td>
+                      <td className="py-1 text-right font-semibold">{formatCurrency(report.repairRevenue, settings)}</td>
+                    </tr>
+                    {report.repairDeposits > 0 && (
+                      <tr>
+                        <td className="py-1 pl-3 text-slate-500">Deposits collected</td>
+                        <td className="py-1 text-right">{formatCurrency(report.repairDeposits, settings)}</td>
+                      </tr>
+                    )}
+                    {report.repairFinals > 0 && (
+                      <tr>
+                        <td className="py-1 pl-3 text-slate-500">Final payments</td>
+                        <td className="py-1 text-right">{formatCurrency(report.repairFinals, settings)}</td>
+                      </tr>
+                    )}
+                    {report.repairPickedUp > 0 && (
+                      <tr>
+                        <td className="py-1 pl-3 text-slate-500">Picked up in period</td>
+                        <td className="py-1 text-right">{report.repairPickedUp}</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             <div className="mt-4">
               <h3 className="mb-1 border-b border-slate-300 pb-1 text-xs font-bold uppercase">Payments Received</h3>
               <table className="w-full text-xs">
@@ -296,7 +394,7 @@ export function ZReportPage() {
               </div>
               <div className="mt-1 flex justify-between border-t-2 border-slate-900 pt-1 text-base font-bold">
                 <span>Net Total</span>
-                <span>{formatCurrency(report.gross - report.refunds, settings)}</span>
+                <span>{formatCurrency(report.net, settings)}</span>
               </div>
             </div>
 

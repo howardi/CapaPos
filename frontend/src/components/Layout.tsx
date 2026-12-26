@@ -21,6 +21,8 @@ import {
   Sun,
   Truck,
   Users,
+  Wrench,
+  Package,
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -50,6 +52,8 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/transfers', label: 'Stock Transfers', icon: Truck, roles: ['owner_admin', 'store_manager'] },
   { to: '/sales', label: 'Sales & Returns', icon: History },
   { to: '/credit', label: 'Credit & Installments', icon: CreditCard },
+  { to: '/repairs', label: 'Repairs', icon: Wrench },
+  { to: '/suppliers', label: 'Suppliers & POs', icon: Package, roles: ['owner_admin', 'store_manager'] },
   { to: '/zreport', label: 'Z-Report', icon: FileBarChart2, roles: ['owner_admin', 'store_manager'] },
   { to: '/import-export', label: 'Import / Export', icon: FileSpreadsheet, roles: ['owner_admin', 'store_manager'] },
   { to: '/sync', label: 'Sync Center', icon: RefreshCw, badge: 'conflicts' },
@@ -66,6 +70,8 @@ const PAGE_TITLES: Record<string, string> = {
   '/transfers': 'Stock Transfers',
   '/sales': 'Sales & Returns',
   '/credit': 'Credit & Installments',
+  '/repairs': 'Repairs & Job Tickets',
+  '/suppliers': 'Suppliers & Purchase Orders',
   '/zreport': 'End-of-Day Z-Report',
   '/import-export': 'Import / Export Center',
   '/sync': 'Sync & Conflicts Center',

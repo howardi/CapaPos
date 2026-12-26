@@ -60,6 +60,12 @@ function eventSummary(event: SyncEvent): string {
       return `Vendor payment ${payload.amount ?? ''} (${(payload as { vendor_credit_id?: string }).vendor_credit_id ?? ''})`;
     case 'audit_log':
       return `Audit entry ${payload.action ?? payload.id ?? ''}`;
+    case 'repair_ticket':
+      return `Repair ${(payload as { ticket_number?: string }).ticket_number ?? payload.id ?? ''}`;
+    case 'supplier':
+      return `Supplier ${payload.name ?? payload.id ?? ''}`;
+    case 'purchase_order':
+      return `Purchase order ${(payload as { po_number?: string }).po_number ?? payload.id ?? ''}`;
   }
 }
 

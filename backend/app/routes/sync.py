@@ -536,6 +536,91 @@ async def _apply_audit_log(db, event: SyncEventIn, payload: dict[str, Any]) -> S
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
+async def _apply_repair_ticket(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    ticket_id = payload.get("id")
+    if not ticket_id:
+        return _conflict(event.client_event_id, "Repair ticket is missing 'id'")
+    if not (payload.get("customer_name") or "").strip():
+        return _conflict(event.client_event_id, "Repair ticket is missing the customer name")
+    existing = await db.repair_tickets.find_one({"_id": ticket_id})
+    incoming_updated = payload.get("updated_at") or ""
+    if existing and (existing.get("updated_at") or "") > incoming_updated:
+        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+
+    # Balances are always recomputed server-side from the payments list.
+    payments = payload.get("payments") or []
+    deposit = sum(
+        float(p.get("amount") or 0)
+        for p in payments
+        if isinstance(p, dict) and p.get("kind") == "deposit"
+    )
+    final = sum(
+        float(p.get("amount") or 0)
+        for p in payments
+        if isinstance(p, dict) and p.get("kind") == "final"
+    )
+    total = float(payload.get("estimated_total") or 0)
+    balance = max(0.0, round(total - deposit - final, 2))
+    doc = {
+        **payload,
+        "_id": ticket_id,
+        "deposit_paid": round(deposit, 2),
+        "balance_due": balance,
+        "updated_at": incoming_updated or now_iso(),
+    }
+    try:
+        await db.repair_tickets.replace_one({"_id": ticket_id}, doc, upsert=True)
+    except DuplicateKeyError:
+        return _conflict(
+            event.client_event_id,
+            f"Ticket number {payload.get('ticket_number') or ''} already exists on the server",
+        )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_supplier(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    ok, message = await _upsert_with_staleness(db, "suppliers", payload)
+    return (
+        SyncPushResult(client_event_id=event.client_event_id, status="applied")
+        if ok
+        else _conflict(event.client_event_id, message)
+    )
+
+
+async def _apply_purchase_order(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    po_id = payload.get("id")
+    if not po_id:
+        return _conflict(event.client_event_id, "Purchase order is missing 'id'")
+    existing = await db.purchase_orders.find_one({"_id": po_id})
+    incoming_updated = payload.get("updated_at") or ""
+    if existing and (existing.get("updated_at") or "") > incoming_updated:
+        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+
+    # Totals are always recomputed server-side from the line items.
+    items = payload.get("items") or []
+    total = sum(
+        float(i.get("unit_cost") or 0) * int(i.get("ordered_qty") or 0)
+        for i in items
+        if isinstance(i, dict)
+    )
+    total = round(total + float(payload.get("shipping_other_cost") or 0), 2)
+    doc = {**payload, "_id": po_id, "total_cost": total, "updated_at": incoming_updated or now_iso()}
+    try:
+        await db.purchase_orders.replace_one({"_id": po_id}, doc, upsert=True)
+    except DuplicateKeyError:
+        return _conflict(
+            event.client_event_id,
+            f"PO number {payload.get('po_number') or ''} already exists on the server",
+        )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
 async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPushResult:
     # Claim the id first: if anything was recorded before, do not re-apply.
     if not await _claim_event(db, event):
@@ -575,6 +660,12 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_vendor_credit_payment(db, event, payload, user)
             elif event.entity_type == "audit_log" and event.action == "create":
                 result = await _apply_audit_log(db, event, payload)
+            elif event.entity_type == "repair_ticket" and event.action in ("create", "update"):
+                result = await _apply_repair_ticket(db, event, payload, user)
+            elif event.entity_type == "supplier" and event.action in ("create", "update"):
+                result = await _apply_supplier(db, event, payload, user)
+            elif event.entity_type == "purchase_order" and event.action in ("create", "update"):
+                result = await _apply_purchase_order(db, event, payload, user)
             elif event.entity_type == "product":
                 if event.action == "update":
                     payload = {**payload}
@@ -688,6 +779,32 @@ def _strip_vendor_costs(doc: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _strip_repair_costs(doc: dict[str, Any]) -> dict[str, Any]:
+    """Cashiers must never see spare-part unit costs on repair tickets."""
+    out = dict(doc)
+    parts = doc.get("parts_used")
+    if isinstance(parts, list):
+        out["parts_used"] = [
+            {k: v for k, v in part.items() if k != "unit_cost"}
+            for part in parts
+            if isinstance(part, dict)
+        ]
+    return out
+
+
+def _strip_po_costs(doc: dict[str, Any]) -> dict[str, Any]:
+    """Cashiers must never see supplier unit costs on purchase orders."""
+    out = dict(doc)
+    items = doc.get("items")
+    if isinstance(items, list):
+        out["items"] = [
+            {k: v for k, v in item.items() if k != "unit_cost"}
+            for item in items
+            if isinstance(item, dict)
+        ]
+    return out
+
+
 @router.get("/pull")
 async def sync_pull(
     since: str = Query(default="", description="ISO-8601 timestamp of last successful pull"),
@@ -715,6 +832,9 @@ async def sync_pull(
     credit_payments = await _fetch("credit_payments")
     vendor_credits = await _fetch("vendor_credits")
     vendor_credit_payments = await _fetch("vendor_credit_payments")
+    repair_tickets = await _fetch("repair_tickets")
+    suppliers = await _fetch("suppliers")
+    purchase_orders = await _fetch("purchase_orders")
 
     if user["role"] == "cashier":
         users_out: list[dict[str, Any]] = []
@@ -725,6 +845,9 @@ async def sync_pull(
         stock_ledger = [_strip_for_cashier(e) for e in stock_ledger]
         # Cashiers never see negotiated credit values on vendor records.
         vendor_credits = [_strip_vendor_costs(v) for v in vendor_credits]
+        # Cashiers never see spare-part or supplier unit costs.
+        repair_tickets = [_strip_repair_costs(t) for t in repair_tickets]
+        purchase_orders = [_strip_po_costs(p) for p in purchase_orders]
     else:
         users_out = [
             {k: u.get(k) for k in ("id", "username", "display_name", "role", "active", "updated_at")}
@@ -747,4 +870,7 @@ async def sync_pull(
         "vendor_credits": vendor_credits,
         "vendor_credit_payments": vendor_credit_payments,
         "audit_logs": audit_out,
+        "repair_tickets": repair_tickets,
+        "suppliers": suppliers,
+        "purchase_orders": purchase_orders,
     }

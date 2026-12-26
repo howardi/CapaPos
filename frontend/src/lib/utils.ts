@@ -57,6 +57,12 @@ export function warrantyExpiry(soldAtIso: string, warrantyMonths: number): strin
   return date.toISOString();
 }
 
+export function addDaysIso(iso: string, days: number): string {
+  const date = new Date(iso);
+  date.setDate(date.getDate() + days);
+  return date.toISOString();
+}
+
 export function warrantyStatus(soldAtIso: string | undefined, warrantyMonths: number): 'active' | 'expired' | 'none' {
   if (!soldAtIso) return 'none';
   const expiry = new Date(warrantyExpiry(soldAtIso, warrantyMonths));
