@@ -22,6 +22,9 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | Sales & Returns | Full history, return/refund workflow with optional restock (`returned` / `in_stock`), End-of-Day Z-Report with profit/margin analytics grouped by payment method + CSV export |
 | Import / Export Center | Fully offline Excel import/export (SheetJS) with templates, column auto-mapping and preview validation; optional Google Sheets two-way sync (OAuth, server-side token storage) with graceful fallback when unconfigured |
 | Receipts & printing | Three templates — 58mm thermal (stacked), 80mm thermal, A4 invoice (signature line) — with per-store print settings: copies, auto-print, font scale, margins, content toggles |
+| Credit & installments | Credit checkout mode in POS (customer + phone required): down payment + balance financed, plan (Custom / Weekly / Bi-Weekly / Monthly), due date, payment status (`partial` / `overdue` / `paid_off`). Dedicated Credit screen with balances, overdue alerts, offline-safe payment recording (append-only, server recomputes balances), printable 58/80/A4 statements. Managers can waive or change terms — cashiers can only record payments |
+| WhatsApp receipts | "Send on WhatsApp" on every receipt (POS, sales history, statements) plus payment reminders for overdue/upcoming installments. Nigerian phone normalization (080… → 23480…); message includes store, receipt no, itemized devices with IMEI/serial, totals, trade-in credit, balance, due date and warranty expiry |
+| Audit trail | Append-only, immutable audit log (IndexedDB + MongoDB, synced via the outbox). Auto-captures price overrides, manual discounts, returns/refunds, stock adjustments, IMEI status/trade-in changes, credit waivers/term edits, sync conflict resolutions, settings/user changes. Owner-only `/audit` screen with filters and XLSX export. Entries can never be edited or deleted — re-pushing a modified entry is rejected as a duplicate |
 | Sync Center | Live queue view, manual "Sync Now", conflict review and resolution (admin/manager) |
 | Offline login | 4–6 digit PIN unlock cached locally (salted SHA-256, same algorithm server & client) |
 | Hardening | Exponential backoff sync retries (30s → 10min cap), claim-first idempotency so re-pushed events can never double-deduct stock, downloadable JSON backup of the full local database |
@@ -93,6 +96,36 @@ Production build: `npm run build` → static output in `frontend/dist` (PWA serv
 docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 ```
 
+## Cloud deployment
+
+### Frontend (Vercel)
+
+1. Push the repo to GitHub, then **Add New Project** in Vercel.
+2. Set **Root Directory** to `frontend`, framework **Vite**. Build command `npm run build`, output `dist`.
+3. Add environment variable `VITE_API_URL` = your deployed backend URL (e.g. `https://your-api.onrender.com`).
+4. Deploy. `frontend/vercel.json` rewrites every route to `index.html`, and the service worker precaches the whole app shell so the PWA boots offline after the first visit.
+
+### Backend (Render, Railway, Heroku or any container host)
+
+**Option A — Render/Railway/Heroku:** point the service at the `backend` directory. `Procfile` runs the seed on release (creates the default admin on first boot only) and serves `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
+
+**Option B — Docker:** `backend/Dockerfile` builds a slim Python 3.13 image that seeds then serves the API.
+
+Environment variables (set in the host dashboard, from `backend/.env.example`):
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `MONGO_URI` | yes | MongoDB Atlas connection string (or any MongoDB ≥ 7) |
+| `MONGO_DB` | yes | e.g. `capapos` |
+| `JWT_SECRET` | yes | random ≥ 32 bytes — `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `CORS_ORIGINS` | yes | your frontend URL, e.g. `https://your-app.vercel.app` |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_PIN` | first boot | used by the release seed to create the owner account |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | optional | Google Sheets integration; redirect URI must match the OAuth client exactly |
+
+MongoDB Atlas: allow the host's IP range, and note the sync engine uses pre-check + apply writes (no multi-document transactions), so any cluster tier works.
+
+**Important:** never commit `.env` files or any secrets — both `.env.example` files are templates only.
+
 ## Sync & conflict model
 
 - Every local mutation writes to IndexedDB **and** appends an event to `sync_queue` in one transaction.
@@ -110,7 +143,7 @@ docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 | --- | --- | --- |
 | `POST /api/auth/login` | — | username/password → JWT + cached offline users (PIN hashes) + settings |
 | `POST /api/auth/users` / `PATCH /api/auth/users/{id}` | admin | create / edit staff (password, PIN, role, active) |
-| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings); cashier limited to sale + customer |
+| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings / credit_account / credit_payment / audit_log); cashier limited to sale + customer + credit_payment + audit_log |
 | `GET /api/sync/pull?since=<iso>` | any | delta fetch for all collections since last sync |
 | `GET /api/inventory/lookup?q=` | any | product/IMEI/barcode search |
 | `GET /api/reports/summary?from=&to=` | any | totals, payment breakdown; gross profit manager+ only |
@@ -124,4 +157,5 @@ docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 
 - Passwords are bcrypt-hashed; PINs are salted SHA-256 (same scheme client & server so offline unlock works). PINs are 4–6 digits, so treat the offline cache as terminal-level security, not strong auth.
 - Never commit `.env` files (both `.env.example` files are templates only).
-- Cashiers cannot see cost prices, profit, or push stock mutations — the server rejects cashier stock events.
+- Cashiers cannot see cost prices, profit, or push stock mutations — the server rejects cashier stock events and strips cost/profit fields (including sale item costs) from every pull and lookup. Cashiers also never receive the audit log.
+- Credit accounting is server-authoritative: balances are always recomputed from the payment ledger on the server, so client-spoofed balances or costs are discarded. Payments and audit entries are append-only — neither can be edited or deleted once synced.

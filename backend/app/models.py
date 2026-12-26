@@ -2,7 +2,18 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-EntityType = Literal["sale", "serialized_unit", "stock_ledger", "product", "customer", "settings", "transfer"]
+EntityType = Literal[
+    "sale",
+    "serialized_unit",
+    "stock_ledger",
+    "product",
+    "customer",
+    "settings",
+    "transfer",
+    "credit_account",
+    "credit_payment",
+    "audit_log",
+]
 SyncAction = Literal["create", "update", "adjust"]
 Role = Literal["cashier", "store_manager", "owner_admin"]
 

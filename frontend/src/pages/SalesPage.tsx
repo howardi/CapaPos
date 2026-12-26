@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Eye, History, RotateCcw, Search } from 'lucide-react';
+import { Eye, History, MessageCircle, RotateCcw, Search } from 'lucide-react';
 import { db, returnSale, round2, type RestockSpec } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -8,6 +8,7 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import type { ReturnedItem, Sale, SaleItem } from '../lib/types';
 import { formatDateTime, formatMoney } from '../lib/utils';
+import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 
 export function SalesPage() {
   const { user, settings } = useAuth();
@@ -143,6 +144,15 @@ export function SalesPage() {
 function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
   const { settings } = useAuth();
   const symbol = settings.currency_symbol;
+  const customer = useLiveQuery(
+    async () => (sale.customer_id ? db.customers.get(sale.customer_id) : undefined),
+    [sale.customer_id],
+  );
+  const credit = useLiveQuery(
+    async () => (sale.credit_account_id ? db.credit_accounts.get(sale.credit_account_id) : undefined),
+    [sale.credit_account_id],
+  );
+  const phone = credit?.customer_phone || customer?.phone || '';
   return (
     <Modal open onClose={onClose} title={`Sale ${sale.receipt_no}`} wide>
       <div className="mb-3 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
@@ -159,6 +169,18 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
           Status: <span className="text-slate-200">{sale.status}</span>
         </p>
       </div>
+      {phone && (
+        <div className="mb-3 flex justify-end">
+          <a
+            className="btn-secondary !px-3 !py-1.5 text-xs"
+            href={whatsappLink(phone, buildSaleWhatsAppMessage({ settings, sale, credit }))}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <MessageCircle className="h-3.5 w-3.5" /> Send receipt on WhatsApp
+          </a>
+        </div>
+      )}
       <table className="w-full">
         <thead>
           <tr>

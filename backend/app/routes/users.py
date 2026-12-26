@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pymongo.errors import DuplicateKeyError
 
+from ..audit import log_audit
 from ..db import get_db
 from ..models import UserCreate, UserUpdate
 from ..security import (
@@ -75,6 +76,7 @@ async def create_user(
         await db.users.insert_one(doc)
     except DuplicateKeyError:
         raise HTTPException(status_code=409, detail="Username already exists")
+    await log_audit(db, user, "user_created", "user", uid, after=_user_out(doc))
     return _user_out(doc)
 
 
@@ -88,6 +90,7 @@ async def update_user(
     target = await db.users.find_one({"_id": user_id})
     if target is None:
         raise HTTPException(status_code=404, detail="User not found")
+    before = _user_out(target)
 
     updates: dict[str, Any] = {"updated_at": now_iso()}
     if body.display_name is not None:
@@ -113,6 +116,7 @@ async def update_user(
 
     await db.users.update_one({"_id": user_id}, {"$set": updates})
     updated = await db.users.find_one({"_id": user_id})
+    await log_audit(db, user, "user_updated", "user", user_id, before=before, after=_user_out(updated))
     return _user_out(updated)
 
 

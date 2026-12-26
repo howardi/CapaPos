@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X } from 'lucide-react';
+import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { Payment, PaymentMethod, ReceiptFormat, Sale, SaleItem, TradeInDetail } from '../lib/types';
+import type { CreditAccount, InstallmentPlan, Payment, PaymentMethod, ReceiptFormat, Sale, SaleItem, TradeInDetail } from '../lib/types';
 import { formatMoney, uuid } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { checkoutSale, createCustomer, db } from '../db/dexie';
+import { checkoutSale, createCustomer, db, logAudit } from '../db/dexie';
+import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
 
 interface ReceiptModalProps {
   sale: Sale;
+  credit?: CreditAccount;
   onClose: () => void;
   autoPrint?: boolean;
 }
@@ -22,11 +24,19 @@ const FORMAT_LABELS: Array<{ value: ReceiptFormat; label: string }> = [
   { value: 'invoice_a4', label: 'A4' },
 ];
 
-export function ReceiptModal({ sale, onClose, autoPrint = false }: ReceiptModalProps) {
+export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: ReceiptModalProps) {
   const { settings } = useAuth();
   const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   const [format, setFormat] = useState<ReceiptFormat>(print.format);
   const [printCopies, setPrintCopies] = useState(1);
+
+  const customer = useLiveQuery(async () => (sale.customer_id ? db.customers.get(sale.customer_id) : undefined), [
+    sale.customer_id,
+  ]);
+  const whatsappPhone = credit?.customer_phone || customer?.phone || '';
+  const whatsappHref = whatsappPhone
+    ? whatsappLink(whatsappPhone, buildSaleWhatsAppMessage({ settings, sale, credit }))
+    : '';
 
   useEffect(() => {
     if (!autoPrint) return;
@@ -66,6 +76,17 @@ export function ReceiptModal({ sale, onClose, autoPrint = false }: ReceiptModalP
                 </button>
               ))}
             </div>
+            {whatsappHref && (
+              <a
+                className="btn-secondary !px-3 !py-1.5 text-xs"
+                href={whatsappHref}
+                target="_blank"
+                rel="noreferrer"
+                title="Send receipt on WhatsApp"
+              >
+                <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+              </a>
+            )}
             <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={handlePrint}>
               <Printer className="h-3.5 w-3.5" /> Print
               {printCopies > 1 ? ` ×${printCopies}` : ''}
@@ -90,6 +111,13 @@ export function ReceiptModal({ sale, onClose, autoPrint = false }: ReceiptModalP
 
 interface CartRow extends SaleItem {
   cart_key: string;
+  catalog_price: number;
+}
+
+function defaultDueDate(): string {
+  const date = new Date();
+  date.setDate(date.getDate() + 30);
+  return date.toISOString().slice(0, 10);
 }
 
 export function PosPage() {
@@ -111,6 +139,11 @@ export function PosPage() {
   const [showTradeIn, setShowTradeIn] = useState(false);
   const [tradeIns, setTradeIns] = useState<TradeInDetail[]>([]);
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
+  const [receiptCredit, setReceiptCredit] = useState<CreditAccount | undefined>(undefined);
+  const [creditMode, setCreditMode] = useState(false);
+  const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlan>('Monthly');
+  const [dueDate, setDueDate] = useState(defaultDueDate);
+  const [customerPhone, setCustomerPhone] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
 
   const q = query.trim().toLowerCase();
@@ -186,6 +219,7 @@ export function PosPage() {
         unit_price: exactUnit.selling_price,
         cost_price: exactUnit.cost_price,
         warranty_months: exactUnit.warranty_months,
+        catalog_price: exactUnit.selling_price,
       });
     } else if (exactProduct) {
       addToCart({
@@ -196,6 +230,7 @@ export function PosPage() {
         qty: 1,
         unit_price: exactProduct.selling_price,
         cost_price: exactProduct.cost_price,
+        catalog_price: exactProduct.selling_price,
       });
     } else if (unitResults && unitResults.length > 0) {
       const unit = unitResults[0];
@@ -208,6 +243,7 @@ export function PosPage() {
         unit_price: unit.selling_price,
         cost_price: unit.cost_price,
         warranty_months: unit.warranty_months,
+        catalog_price: unit.selling_price,
       });
     } else if (productResults && productResults.length > 0) {
       const product = productResults[0];
@@ -219,6 +255,7 @@ export function PosPage() {
         qty: 1,
         unit_price: product.selling_price,
         cost_price: product.cost_price,
+        catalog_price: product.selling_price,
       });
     }
   }
@@ -232,24 +269,80 @@ export function PosPage() {
 
   async function completeSale() {
     if (cart.length === 0) return;
-    if (paid + tradeInValue < total) {
+    if (creditMode) {
+      if (!customerName.trim() || !customerPhone.trim()) {
+        alert('Credit sales require a customer name and phone number');
+        return;
+      }
+    } else if (paid + tradeInValue < total) {
       alert(`Payment is short by ${formatMoney(remaining, symbol)}`);
       return;
     }
     try {
       const sale = await checkoutSale({
-        items: cart.map(({ cart_key: _cartKey, ...item }) => item),
+        items: cart.map(({ cart_key: _cartKey, catalog_price: _catalogPrice, ...item }) => item),
         discountType,
         discountValue: Number(discountValue) || 0,
         payments: payments.map((p) => ({ ...p })),
         tradeIns,
         customerId: customerId || undefined,
         customerName: customerName || undefined,
+        customerPhone: customerPhone || undefined,
         soldBy: user!.id,
         soldByName: user!.display_name,
         branchId: settings.branch_id,
+        ...(creditMode ? { credit: { installmentPlan, dueDate } } : {}),
       });
       setReceiptSale(sale);
+      setReceiptCredit(creditMode && sale.credit_account_id ? await db.credit_accounts.get(sale.credit_account_id) : undefined);
+      // Append-only audit entries for actions the server cannot see locally.
+      const overridden = cart.filter(
+        (item) => Math.abs(item.unit_price - item.catalog_price) > 0.004,
+      );
+      for (const item of overridden) {
+        await logAudit({
+          action: 'price_override',
+          entity_type: 'sale',
+          entity_id: sale.id,
+          after: {
+            name: item.name,
+            serial_or_sku: item.serial_or_sku,
+            catalog_price: item.catalog_price,
+            charged_price: item.unit_price,
+          },
+          actorId: user!.id,
+          actorName: user!.display_name,
+        });
+      }
+      if (discountAmount > 0) {
+        await logAudit({
+          action: 'manual_discount',
+          entity_type: 'sale',
+          entity_id: sale.id,
+          after: {
+            discount_type: discountType,
+            discount_value: Number(discountValue) || 0,
+            discount_amount: discountAmount,
+          },
+          actorId: user!.id,
+          actorName: user!.display_name,
+        });
+      }
+      if (creditMode) {
+        await logAudit({
+          action: 'credit_sale_created',
+          entity_type: 'credit_account',
+          entity_id: sale.credit_account_id ?? '',
+          after: {
+            receipt_no: sale.receipt_no,
+            installment_plan: installmentPlan,
+            due_date: dueDate,
+            remaining_balance: remaining,
+          },
+          actorId: user!.id,
+          actorName: user!.display_name,
+        });
+      }
       const accessoryIds = cart.filter((item) => item.type === 'accessory').map((item) => item.entity_id);
       if (accessoryIds.length > 0) {
         const touched = await db.products.bulkGet(accessoryIds);
@@ -269,9 +362,11 @@ export function PosPage() {
       setDiscountValue('');
       setCustomerId('');
       setCustomerName('');
+      setCustomerPhone('');
       setPayments([]);
       setPaymentAmount('');
       setTradeIns([]);
+      setCreditMode(false);
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not complete sale');
     }
@@ -308,6 +403,7 @@ export function PosPage() {
                       unit_price: unit.selling_price,
                       cost_price: unit.cost_price,
                       warranty_months: unit.warranty_months,
+                      catalog_price: unit.selling_price,
                     })
                   }
                 >
@@ -331,6 +427,7 @@ export function PosPage() {
                       qty: 1,
                       unit_price: product.selling_price,
                       cost_price: product.cost_price,
+                      catalog_price: product.selling_price,
                     })
                   }
                 >
@@ -412,7 +509,23 @@ export function PosPage() {
                         <span className="text-sm text-slate-400">1</span>
                       )}
                     </td>
-                    <td className="td text-right">{formatMoney(item.unit_price, symbol)}</td>
+                    <td className="td text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.01}
+                        title="Price override"
+                        className="input !w-24 !py-1 text-right text-sm"
+                        value={item.unit_price}
+                        onChange={(e) =>
+                          setCart((c) =>
+                            c.map((row) =>
+                              row.cart_key === item.cart_key ? { ...row, unit_price: Number(e.target.value) || 0 } : row,
+                            ),
+                          )
+                        }
+                      />
+                    </td>
                     <td className="td text-right font-semibold">
                       {formatMoney(item.unit_price * item.qty, symbol)}
                     </td>
@@ -455,14 +568,23 @@ export function PosPage() {
             <div>
               <label className="label">Customer</label>
               <div className="flex gap-2">
-                <CustomerPicker value={customerId} name={customerName} onChange={(id, name) => {
+                <CustomerPicker value={customerId} name={customerName} onChange={(id, name, phone) => {
                   setCustomerId(id);
                   setCustomerName(name);
+                  setCustomerPhone(phone);
                 }} />
                 <button className="btn-secondary !px-3" title="New customer" onClick={() => setShowCustomerModal(true)}>
                   <UserIcon className="h-4 w-4" />
                 </button>
               </div>
+              {creditMode && (
+                <input
+                  className="input mt-2"
+                  placeholder="Customer phone (required for credit)"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -470,11 +592,19 @@ export function PosPage() {
 
       <div className="space-y-4 xl:col-span-2">
         <div className="card p-5">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-200">Payment</h2>
-            <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowTradeIn(true)}>
-              <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                className={`btn-secondary !px-3 !py-1.5 text-xs ${creditMode ? '!border-emerald-600 !bg-emerald-600/30 !text-emerald-300' : ''}`}
+                onClick={() => setCreditMode((v) => !v)}
+              >
+                <CreditCard className="h-3.5 w-3.5" /> Credit / Installment
+              </button>
+              <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowTradeIn(true)}>
+                <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap
+              </button>
+            </div>
           </div>
           <div className="space-y-1.5 text-sm">
             <div className="flex justify-between text-slate-400">
@@ -498,14 +628,42 @@ export function PosPage() {
               </div>
             )}
             <div className="flex justify-between text-emerald-300">
-              <span>Paid</span>
+              <span>{creditMode ? 'Down payment' : 'Paid'}</span>
               <span>{formatMoney(paid, symbol)}</span>
             </div>
             <div className={`flex justify-between ${remaining > 0 ? 'text-red-300' : 'text-emerald-300'}`}>
-              <span>Remaining</span>
+              <span>{creditMode ? 'Balance to finance' : 'Remaining'}</span>
               <span>{formatMoney(remaining, symbol)}</span>
             </div>
           </div>
+
+          {creditMode && (
+            <div className="mt-4 space-y-2 rounded-lg border border-emerald-700/50 bg-emerald-900/20 p-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Installment terms</h3>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="label">Plan</label>
+                  <select
+                    className="input"
+                    value={installmentPlan}
+                    onChange={(e) => setInstallmentPlan(e.target.value as InstallmentPlan)}
+                  >
+                    <option value="Custom">Custom</option>
+                    <option value="Weekly">Weekly</option>
+                    <option value="Bi-Weekly">Bi-Weekly</option>
+                    <option value="Monthly">Monthly</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Due date</label>
+                  <input type="date" className="input" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Payments below are the down payment; the balance ({formatMoney(remaining, symbol)}) is financed.
+              </p>
+            </div>
+          )}
 
           <div className="mt-4 space-y-2">
             {payments.map((payment, index) => (
@@ -562,7 +720,7 @@ export function PosPage() {
               Add
             </button>
           </div>
-          {remaining > 0 && (
+          {remaining > 0 && !creditMode && (
             <button
               className="btn-ghost mt-2 w-full text-xs text-emerald-400"
               onClick={() => setPayments((c) => [...c, { method: paymentMethod, amount: Math.round(remaining * 100) / 100 }])}
@@ -572,7 +730,7 @@ export function PosPage() {
           )}
 
           <button className="btn-primary mt-4 w-full py-3 text-base" disabled={cart.length === 0} onClick={() => void completeSale()}>
-            Complete Sale {total > 0 && `— ${formatMoney(total, symbol)}`}
+            {creditMode ? 'Complete Credit Sale' : 'Complete Sale'} {total > 0 && `— ${formatMoney(total, symbol)}`}
           </button>
         </div>
 
@@ -595,6 +753,7 @@ export function PosPage() {
         onCreated={(customer) => {
           setCustomerId(customer.id);
           setCustomerName(customer.name);
+          setCustomerPhone(customer.phone ?? '');
           setNewCustomerName('');
           setNewCustomerPhone('');
           setShowCustomerModal(false);
@@ -604,7 +763,15 @@ export function PosPage() {
       <TradeInModal open={showTradeIn} onClose={() => setShowTradeIn(false)} onAdd={(t) => setTradeIns((c) => [...c, t])} />
 
       {receiptSale && (
-        <ReceiptModal sale={receiptSale} onClose={() => setReceiptSale(null)} autoPrint={settings.print?.auto_print ?? false} />
+        <ReceiptModal
+          sale={receiptSale}
+          credit={receiptCredit}
+          onClose={() => {
+            setReceiptSale(null);
+            setReceiptCredit(undefined);
+          }}
+          autoPrint={settings.print?.auto_print ?? false}
+        />
       )}
     </div>
   );
@@ -770,7 +937,7 @@ function CustomerPicker({
 }: {
   value: string;
   name: string;
-  onChange: (id: string, name: string) => void;
+  onChange: (id: string, name: string, phone: string) => void;
 }) {
   const customers = useLiveQuery(() => db.customers.orderBy('name').toArray(), [], []);
   return (
@@ -779,7 +946,7 @@ function CustomerPicker({
       value={value}
       onChange={(e) => {
         const customer = customers.find((c) => c.id === e.target.value);
-        onChange(customer?.id ?? '', customer?.name ?? '');
+        onChange(customer?.id ?? '', customer?.name ?? '', customer?.phone ?? '');
       }}
     >
       <option value="">{name || 'Walk-in customer'}</option>
@@ -800,7 +967,7 @@ interface CustomerModalProps {
   onName: (value: string) => void;
   onPhone: (value: string) => void;
   onClose: () => void;
-  onCreated: (customer: { id: string; name: string }) => void;
+  onCreated: (customer: { id: string; name: string; phone?: string }) => void;
 }
 
 function CustomerModal({ open, name, phone, onName, onPhone, onClose, onCreated }: CustomerModalProps) {

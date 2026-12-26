@@ -4,6 +4,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pymongo.errors import DuplicateKeyError
 
+from ..audit import log_audit
 from ..db import get_db
 from ..models import SyncEventIn, SyncPushIn, SyncPushOut, SyncPushResult
 from ..security import current_user, new_id, now_iso
@@ -13,7 +14,9 @@ logger = logging.getLogger("capapos.sync")
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
 # Entity types a cashier may push; managers/admins can push everything.
-CASHIER_ALLOWED = {"sale", "customer"}
+# credit_account updates (terms/waivers) are deliberately excluded.
+# audit_log is insert-only and can never be edited, so cashiers may append it.
+CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "audit_log"}
 
 
 def _conflict(event_id: str, message: str) -> SyncPushResult:
@@ -70,7 +73,9 @@ async def _upsert_with_staleness(db, collection: str, payload: dict[str, Any]) -
     return True, ""
 
 
-async def _apply_sale(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
+async def _apply_sale(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
     sale = payload.get("sale") or payload
     items = sale.get("items") or []
     if not items:
@@ -96,8 +101,10 @@ async def _apply_sale(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPu
                 f"Device {label} is not in stock on the server (status: {unit.get('status')})",
             )
 
+    accessory_products: dict[str, dict[str, Any]] = {}
     for item in accessory_items:
         product = await db.products.find_one({"_id": item.get("entity_id")})
+        accessory_products[item.get("entity_id")] = product
         if product is None:
             return _conflict(
                 event.client_event_id,
@@ -110,6 +117,16 @@ async def _apply_sale(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPu
                 f"Insufficient stock for {item.get('name')}: "
                 f"server has {product.get('quantity_on_hand')}, sale needs {qty}",
             )
+
+    # Apply authoritative server cost prices so client-sent values cannot be spoofed.
+    for item in serialized_items:
+        unit = units.get(item.get("entity_id"))
+        if unit is not None and unit.get("cost_price") is not None:
+            item["cost_price"] = unit["cost_price"]
+    for item in accessory_items:
+        product = accessory_products.get(item.get("entity_id"))
+        if product is not None and product.get("cost_price") is not None:
+            item["cost_price"] = product["cost_price"]
 
     # Apply: mark serialized units sold.
     sold_at = now_iso()
@@ -139,6 +156,10 @@ async def _apply_sale(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPu
                 await db.serialized_units.replace_one({"_id": unit_id}, doc, upsert=True)
             except DuplicateKeyError:
                 pass
+            await log_audit(
+                db, user, "trade_in_registered", "serialized_unit", unit_id,
+                after={"status": unit.get("status"), "imei_1": unit.get("imei_1")},
+            )
 
     # Apply: decrement accessories and write ledger entries (deltas, never blind overwrites).
     for item in accessory_items:
@@ -163,10 +184,62 @@ async def _apply_sale(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPu
         await db.sales.replace_one({"_id": sale_doc["_id"]}, sale_doc, upsert=True)
     except DuplicateKeyError:
         pass
+
+    # Apply: credit account embedded in the sale payload (cashier credit sale is one event).
+    credit = payload.get("credit_account")
+    if credit:
+        total = float(credit.get("total_amount") or 0)
+        down = float(credit.get("down_payment_amount") or 0)
+        remaining = max(0.0, round(total - down, 2))
+        account_id = credit.get("id") or new_id()
+        account_doc = {
+            **credit,
+            "_id": account_id,
+            "id": account_id,
+            "sale_id": sale.get("id"),
+            "remaining_balance": remaining,
+            "payment_status": "paid_off" if remaining <= 0 else "partial",
+            "updated_at": credit.get("updated_at") or sold_at,
+        }
+        try:
+            await db.credit_accounts.replace_one({"_id": account_id}, account_doc, upsert=True)
+        except DuplicateKeyError:
+            pass
+        await log_audit(
+            db, user, "credit_account_opened", "credit_account", account_id,
+            after={
+                "sale_id": sale.get("id"),
+                "total_amount": total,
+                "down_payment_amount": down,
+                "remaining_balance": remaining,
+                "installment_plan": credit.get("installment_plan"),
+                "due_date": credit.get("due_date"),
+            },
+        )
+
+    await log_audit(
+        db, user, "sale_created", "sale", sale_doc["_id"],
+        after={
+            "receipt_no": sale.get("receipt_no"),
+            "status": sale_doc["status"],
+            "total_amount": sale.get("total_amount"),
+            "items": [
+                {
+                    "type": i.get("type"),
+                    "entity_id": i.get("entity_id"),
+                    "serial_or_sku": i.get("serial_or_sku"),
+                    "qty": i.get("qty"),
+                }
+                for i in items
+            ],
+        },
+    )
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
-async def _apply_sale_update(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
+async def _apply_sale_update(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
     """Return/refund: payload carries the updated sale plus restock instructions."""
     sale = payload.get("sale") or payload
     sale_id = sale.get("id")
@@ -206,10 +279,25 @@ async def _apply_sale_update(db, event: SyncEventIn, payload: dict[str, Any]) ->
 
     sale_doc = {**sale, "_id": sale_id, "updated_at": ts}
     await db.sales.replace_one({"_id": sale_id}, sale_doc, upsert=True)
+
+    account = await db.credit_accounts.find_one({"sale_id": sale_id})
+    if account is not None and account.get("payment_status") not in ("closed", "returned"):
+        await db.credit_accounts.update_one(
+            {"_id": account["_id"]},
+            {"$set": {"remaining_balance": 0, "payment_status": "returned", "updated_at": ts}},
+        )
+
+    await log_audit(
+        db, user, "sale_returned", "sale", sale_id,
+        before={"status": existing.get("status")},
+        after={"status": sale_doc.get("status"), "restock_units": len(restock_units)},
+    )
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
-async def _apply_stock_ledger(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
+async def _apply_stock_ledger(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
     product_id = payload.get("product_id")
     change = int(payload.get("change") or 0)
     product = await db.products.find_one({"_id": product_id})
@@ -231,10 +319,131 @@ async def _apply_stock_ledger(db, event: SyncEventIn, payload: dict[str, Any]) -
         await db.stock_ledger.replace_one({"_id": doc["_id"]}, doc, upsert=True)
     except DuplicateKeyError:
         pass
+    await log_audit(
+        db, user, "stock_adjusted", "product", product_id,
+        before={"quantity_on_hand": current},
+        after={"quantity_on_hand": current + change, "change": change},
+        reason=payload.get("reason") or payload.get("note") or "",
+    )
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
-async def process_event(db, event: SyncEventIn, user_role: str) -> SyncPushResult:
+async def _apply_credit_payment(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    account_id = payload.get("account_id")
+    account = await db.credit_accounts.find_one({"_id": account_id})
+    if account is None:
+        return _conflict(event.client_event_id, "Credit account not found on the server")
+
+    payment_id = payload.get("id") or new_id()
+    if await db.credit_payments.find_one({"_id": payment_id}) is None:
+        doc = {**payload, "_id": payment_id, "created_at": payload.get("created_at") or now_iso()}
+        try:
+            await db.credit_payments.insert_one(doc)
+        except DuplicateKeyError:
+            pass
+
+    # Server-side balance recompute: remaining = total - down - waived - sum(payments).
+    paid = 0.0
+    cursor = db.credit_payments.find({"account_id": account_id})
+    async for p in cursor:
+        paid += float(p.get("amount") or 0)
+    total = float(account.get("total_amount") or 0)
+    down = float(account.get("down_payment_amount") or 0)
+    waived = float(account.get("waived_amount") or 0)
+    remaining = max(0.0, round(total - down - waived - paid, 2))
+    await db.credit_accounts.update_one(
+        {"_id": account_id},
+        {
+            "$set": {
+                "remaining_balance": remaining,
+                "payment_status": "paid_off" if remaining <= 0 else "partial",
+                "updated_at": now_iso(),
+            }
+        },
+    )
+    await log_audit(
+        db, user, "credit_payment", "credit_payment", payment_id,
+        before={"remaining_balance": account.get("remaining_balance")},
+        after={"amount": payload.get("amount"), "remaining_balance": remaining},
+        reason=payload.get("method") or "",
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_credit_account_update(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    account_id = payload.get("id")
+    if not account_id:
+        return _conflict(event.client_event_id, "Credit account update is missing 'id'")
+    existing = await db.credit_accounts.find_one({"_id": account_id})
+    if existing is None:
+        return _conflict(event.client_event_id, "Credit account not found on the server")
+    incoming_updated = payload.get("updated_at") or ""
+    if (existing.get("updated_at") or "") > incoming_updated:
+        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+
+    # Balances are always recomputed server-side; terms and waivers come from the payload.
+    waived = float(
+        payload.get("waived_amount")
+        if payload.get("waived_amount") is not None
+        else (existing.get("waived_amount") or 0)
+    )
+    total = float(existing.get("total_amount") or 0)
+    down = float(existing.get("down_payment_amount") or 0)
+    paid = 0.0
+    cursor = db.credit_payments.find({"account_id": account_id})
+    async for p in cursor:
+        paid += float(p.get("amount") or 0)
+    remaining = max(0.0, round(total - down - waived - paid, 2))
+    doc = {
+        **payload,
+        "_id": account_id,
+        "waived_amount": waived,
+        "remaining_balance": remaining,
+        "payment_status": "paid_off" if remaining <= 0 else "partial",
+        "updated_at": incoming_updated or now_iso(),
+    }
+    try:
+        await db.credit_accounts.replace_one({"_id": account_id}, doc)
+    except DuplicateKeyError:
+        return _conflict(event.client_event_id, "Duplicate credit account (sale already has an account)")
+    await log_audit(
+        db, user,
+        "credit_waived" if payload.get("waive_reason") else "credit_terms_updated",
+        "credit_account", account_id,
+        before={
+            "installment_plan": existing.get("installment_plan"),
+            "due_date": existing.get("due_date"),
+            "waived_amount": existing.get("waived_amount"),
+            "remaining_balance": existing.get("remaining_balance"),
+        },
+        after={
+            "installment_plan": doc.get("installment_plan"),
+            "due_date": doc.get("due_date"),
+            "waived_amount": waived,
+            "remaining_balance": remaining,
+        },
+        reason=payload.get("waive_reason") or payload.get("reason") or "",
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_audit_log(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
+    """Append-only: client audit entries are inserted once and can never overwrite."""
+    doc_id = payload.get("id") or new_id()
+    if await db.audit_logs.find_one({"_id": doc_id}) is not None:
+        return SyncPushResult(
+            client_event_id=event.client_event_id, status="duplicate", message="Audit entry already exists"
+        )
+    doc = {**payload, "_id": doc_id, "created_at": payload.get("created_at") or now_iso()}
+    await db.audit_logs.insert_one(doc)
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPushResult:
     # Claim the id first: if anything was recorded before, do not re-apply.
     if not await _claim_event(db, event):
         existing = await db.events.find_one({"client_event_id": event.client_event_id})
@@ -250,19 +459,25 @@ async def process_event(db, event: SyncEventIn, user_role: str) -> SyncPushResul
         return _conflict(event.client_event_id, (existing or {}).get("message") or "Previously conflicted")
 
     try:
-        if event.entity_type not in CASHIER_ALLOWED and user_role == "cashier":
+        if event.entity_type not in CASHIER_ALLOWED and user["role"] == "cashier":
             result = _conflict(
                 event.client_event_id,
-                "Cashiers cannot push stock changes; ask a manager to perform this action online",
+                "Cashiers cannot push stock or credit term changes; ask a manager to perform this action online",
             )
         else:
             payload = event.payload or {}
             if event.entity_type == "sale" and event.action == "create":
-                result = await _apply_sale(db, event, payload)
+                result = await _apply_sale(db, event, payload, user)
             elif event.entity_type == "sale" and event.action == "update":
-                result = await _apply_sale_update(db, event, payload)
+                result = await _apply_sale_update(db, event, payload, user)
             elif event.entity_type == "stock_ledger" and event.action == "adjust":
-                result = await _apply_stock_ledger(db, event, payload)
+                result = await _apply_stock_ledger(db, event, payload, user)
+            elif event.entity_type == "credit_payment" and event.action == "create":
+                result = await _apply_credit_payment(db, event, payload, user)
+            elif event.entity_type == "credit_account" and event.action == "update":
+                result = await _apply_credit_account_update(db, event, payload, user)
+            elif event.entity_type == "audit_log" and event.action == "create":
+                result = await _apply_audit_log(db, event, payload)
             elif event.entity_type == "product":
                 if event.action == "update":
                     payload = {**payload}
@@ -301,6 +516,11 @@ async def process_event(db, event: SyncEventIn, user_role: str) -> SyncPushResul
                     if ok
                     else _conflict(event.client_event_id, message)
                 )
+                if ok:
+                    await log_audit(
+                        db, user, "settings_updated", "settings", payload.get("id") or "",
+                        after={"branch_name": payload.get("branch_name"), "store_name": payload.get("store_name")},
+                    )
             else:
                 result = _conflict(
                     event.client_event_id,
@@ -309,6 +529,15 @@ async def process_event(db, event: SyncEventIn, user_role: str) -> SyncPushResul
     except Exception as exc:  # noqa: BLE001 - one bad event must not kill the batch
         logger.exception("Failed to process event %s", event.client_event_id)
         result = _conflict(event.client_event_id, f"Server error: {exc}")
+
+    if result.status == "conflict":
+        try:
+            await log_audit(
+                db, user, "sync_conflict", event.entity_type, event.client_event_id,
+                reason=result.message,
+            )
+        except Exception:  # noqa: BLE001 - audit must never block sync
+            logger.exception("Failed to write sync conflict audit for %s", event.client_event_id)
 
     await _finalize_event(db, event, result.status, result.message)
     return result
@@ -322,7 +551,7 @@ async def sync_push(body: SyncPushIn, user: dict = Depends(current_user)) -> Syn
     # terminal to sell an IMEI is the one the server accepts.
     for event in sorted(body.events, key=lambda e: e.created_at):
         try:
-            results.append(await process_event(db, event, user["role"]))
+            results.append(await process_event(db, event, user))
         except Exception as exc:  # noqa: BLE001 - safety net for claim-time DB errors
             logger.exception("Failed to process event %s", event.client_event_id)
             results.append(_conflict(event.client_event_id, f"Server error: {exc}"))
@@ -337,6 +566,19 @@ def _parse_since(since: str) -> str:
     return since
 
 
+def _strip_for_cashier(doc: dict[str, Any]) -> dict[str, Any]:
+    """Cashiers must never see cost prices, profits or margins in the UI or the API."""
+    out: dict[str, Any] = {}
+    for key, value in doc.items():
+        if key in ("cost_price", "profit", "margin", "purchase_price"):
+            continue
+        if key == "items" and isinstance(value, list):
+            out[key] = [_strip_for_cashier(i) for i in value if isinstance(i, dict)]
+        else:
+            out[key] = value
+    return out
+
+
 @router.get("/pull")
 async def sync_pull(
     since: str = Query(default="", description="ISO-8601 timestamp of last successful pull"),
@@ -344,7 +586,6 @@ async def sync_pull(
 ) -> dict[str, Any]:
     db = get_db()
     since = _parse_since(since)
-    query = {"updated_at": {"$gt": since}} if since else {}
 
     async def _fetch(collection: str, ts_field: str = "updated_at") -> list[dict[str, Any]]:
         docs = []
@@ -354,22 +595,41 @@ async def sync_pull(
             docs.append(doc)
         return docs
 
+    products = await _fetch("products")
+    serialized_units = await _fetch("serialized_units")
+    sales = await _fetch("sales")
+    customers = await _fetch("customers")
+    stock_ledger = await _fetch("stock_ledger", ts_field="created_at")
+    settings = await _fetch("settings")
+    transfers = await _fetch("transfers")
+    credit_accounts = await _fetch("credit_accounts")
+    credit_payments = await _fetch("credit_payments")
+
     if user["role"] == "cashier":
-        users_out = []
+        users_out: list[dict[str, Any]] = []
+        audit_out: list[dict[str, Any]] = []
+        products = [_strip_for_cashier(p) for p in products]
+        serialized_units = [_strip_for_cashier(u) for u in serialized_units]
+        sales = [_strip_for_cashier(s) for s in sales]
+        stock_ledger = [_strip_for_cashier(e) for e in stock_ledger]
     else:
         users_out = [
             {k: u.get(k) for k in ("id", "username", "display_name", "role", "active", "updated_at")}
             for u in await _fetch("users")
         ]
+        audit_out = await _fetch("audit_logs")
 
     return {
         "server_time": now_iso(),
-        "products": await _fetch("products"),
-        "serialized_units": await _fetch("serialized_units"),
-        "sales": await _fetch("sales"),
-        "customers": await _fetch("customers"),
-        "stock_ledger": await _fetch("stock_ledger", ts_field="created_at"),
+        "products": products,
+        "serialized_units": serialized_units,
+        "sales": sales,
+        "customers": customers,
+        "stock_ledger": stock_ledger,
         "users": users_out,
-        "settings": await _fetch("settings"),
-        "transfers": await _fetch("transfers"),
+        "settings": settings,
+        "transfers": transfers,
+        "credit_accounts": credit_accounts,
+        "credit_payments": credit_payments,
+        "audit_logs": audit_out,
     }

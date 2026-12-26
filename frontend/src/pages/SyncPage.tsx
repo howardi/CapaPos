@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { AlertTriangle, CheckCircle2, CloudOff, RefreshCw, RotateCcw, Trash2, Wifi } from 'lucide-react';
-import { db, discardConflict, retryConflict } from '../db/dexie';
+import { db, discardConflict, logAudit, retryConflict } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
@@ -27,6 +27,10 @@ function eventSummary(event: SyncEvent): string {
     model?: string;
     imei_1?: string;
     reference?: string;
+    customer_name?: string;
+    account_id?: string;
+    amount?: number;
+    action?: string;
   };
   switch (event.entity_type) {
     case 'sale':
@@ -45,6 +49,12 @@ function eventSummary(event: SyncEvent): string {
       return 'Store settings';
     case 'transfer':
       return `Transfer ${payload.reference ?? payload.id ?? ''}`;
+    case 'credit_account':
+      return `Credit terms ${payload.id ?? ''}`;
+    case 'credit_payment':
+      return `Credit payment ${payload.amount ?? ''} (${payload.account_id ?? ''})`;
+    case 'audit_log':
+      return `Audit entry ${payload.action ?? payload.id ?? ''}`;
   }
 }
 
@@ -55,6 +65,33 @@ export function SyncPage() {
   const counts = useSyncCounts();
   const canResolve = user!.role !== 'cashier';
   const [discarding, setDiscarding] = useState<SyncEvent | null>(null);
+
+  async function handleRetry(event: SyncEvent) {
+    await retryConflict(event.client_event_id);
+    await logAudit({
+      action: 'sync_conflict_retried',
+      entity_type: event.entity_type,
+      entity_id: event.client_event_id,
+      reason: event.server_message ?? '',
+      actorId: user!.id,
+      actorName: user!.display_name,
+    });
+    toast('info', 'Event re-queued — will retry on next sync');
+    void syncEngine.syncNow();
+  }
+
+  async function handleDiscard(event: SyncEvent) {
+    await discardConflict(event.client_event_id);
+    await logAudit({
+      action: 'sync_conflict_discarded',
+      entity_type: event.entity_type,
+      entity_id: event.client_event_id,
+      reason: event.server_message ?? '',
+      actorId: user!.id,
+      actorName: user!.display_name,
+    });
+    toast('success', 'Event discarded');
+  }
 
   const events = useLiveQuery(() => db.sync_queue.orderBy('created_at').reverse().limit(200).toArray(), [], []);
 
@@ -134,12 +171,7 @@ export function SyncPage() {
                     <span className="ml-auto flex gap-2">
                       <button
                         className="btn-ghost !py-0.5 text-xs text-sky-400"
-                        onClick={() =>
-                          void retryConflict(event.client_event_id).then(() => {
-                            toast('info', 'Event re-queued — will retry on next sync');
-                            void syncEngine.syncNow();
-                          })
-                        }
+                        onClick={() => void handleRetry(event)}
                       >
                         <RotateCcw className="h-3 w-3" /> Retry
                       </button>
@@ -208,7 +240,7 @@ export function SyncPage() {
         onClose={() => setDiscarding(null)}
         onConfirm={() => {
           if (discarding) {
-            void discardConflict(discarding.client_event_id).then(() => toast('success', 'Event discarded'));
+            void handleDiscard(discarding);
           }
         }}
         title="Discard conflicting event?"

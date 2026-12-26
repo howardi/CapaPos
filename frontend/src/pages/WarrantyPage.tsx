@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { RotateCcw, Search, ShieldCheck } from 'lucide-react';
+import { RotateCcw, Search, ShieldCheck, CreditCard } from 'lucide-react';
 import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { formatDate, formatDateTime, formatMoney, warrantyExpiry, warrantyStatus } from '../lib/utils';
@@ -91,6 +91,7 @@ export function WarrantyPage() {
   const allUnits = useLiveQuery(() => db.serialized_units.toArray(), [], []);
   const allSales = useLiveQuery(() => db.sales.toArray(), [], []);
   const allLedger = useLiveQuery(() => db.stock_ledger.toArray(), [], []);
+  const allCreditAccounts = useLiveQuery(() => db.credit_accounts.toArray(), [], []);
 
   const allHistories = useMemo<UnitHistory[]>(() => {
     return allUnits.map((unit) => ({
@@ -202,6 +203,9 @@ export function WarrantyPage() {
                     : warrantyStatus(sale.created_at, result.unit.warranty_months);
                   const saleItem = sale.items.find((i) => i.type === 'serialized' && i.entity_id === result.unit.id);
                   const unitPrice = saleItem ? saleItem.unit_price * saleItem.qty : sale.total;
+                  const credit = !returned
+                    ? allCreditAccounts.find((a) => a.sale_id === sale.id && a.remaining_balance > 0)
+                    : undefined;
                   return (
                     <div
                       key={sale.id}
@@ -224,6 +228,11 @@ export function WarrantyPage() {
                             }`}
                           >
                             {status === 'active' ? 'Warranty active' : 'Warranty expired'}
+                          </span>
+                        )}
+                        {credit && (
+                          <span className="badge bg-purple-500/15 text-purple-300">
+                            <CreditCard className="h-3 w-3" /> Installment active — {formatMoney(credit.remaining_balance, symbol)} left
                           </span>
                         )}
                       </div>

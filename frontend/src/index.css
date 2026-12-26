@@ -144,4 +144,15 @@
     margin: 0;
     box-shadow: none;
   }
+  #credit-statement-print-area,
+  #credit-statement-print-area * {
+    visibility: visible;
+  }
+  #credit-statement-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    margin: 0;
+    box-shadow: none;
+  }
 }

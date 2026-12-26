@@ -116,6 +116,7 @@ export interface Sale {
   returned_at?: string;
   returned_by?: string;
   trade_ins?: TradeInDetail[];
+  credit_account_id?: string;
   created_at: string;
   updated_at: string;
 }
@@ -171,6 +172,54 @@ export interface Customer {
   updated_at: string;
 }
 
+export type InstallmentPlan = 'Custom' | 'Weekly' | 'Bi-Weekly' | 'Monthly';
+
+export type CreditStatus = 'partial' | 'paid_off' | 'returned';
+
+export interface CreditAccount {
+  id: string;
+  sale_id: string;
+  customer_id?: string;
+  customer_name: string;
+  customer_phone: string;
+  total_amount: number;
+  down_payment_amount: number;
+  waived_amount: number;
+  remaining_balance: number;
+  installment_plan: InstallmentPlan;
+  due_date: string;
+  payment_status: CreditStatus;
+  created_by: string;
+  created_by_name?: string;
+  branch_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreditPayment {
+  id: string;
+  account_id: string;
+  amount: number;
+  method: string;
+  received_by: string;
+  received_by_name?: string;
+  branch_id: string;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actor_id: string;
+  actor_name: string;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  before?: unknown;
+  after?: unknown;
+  reason: string;
+  created_at: string;
+}
+
 export type SyncEntityType =
   | 'sale'
   | 'serialized_unit'
@@ -178,7 +227,10 @@ export type SyncEntityType =
   | 'product'
   | 'customer'
   | 'settings'
-  | 'transfer';
+  | 'transfer'
+  | 'credit_account'
+  | 'credit_payment'
+  | 'audit_log';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
 
@@ -286,6 +338,9 @@ export interface PullPayload {
   users: Partial<OfflineUser>[];
   settings: StoreSettings[];
   transfers: Transfer[];
+  credit_accounts: CreditAccount[];
+  credit_payments: CreditPayment[];
+  audit_logs: AuditLogEntry[];
 }
 
 export interface PushResultItem {

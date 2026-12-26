@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Boxes,
+  CreditCard,
   FileBarChart2,
   FileSpreadsheet,
   History,
@@ -11,6 +12,7 @@ import {
   LogOut,
   RefreshCw,
   ScanBarcode,
+  ScrollText,
   Settings,
   ShieldCheck,
   ShoppingCart,
@@ -43,6 +45,8 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/zreport', label: 'Z-Report', icon: FileBarChart2, roles: ['owner_admin', 'store_manager'] },
   { to: '/import-export', label: 'Import / Export', icon: FileSpreadsheet, roles: ['owner_admin', 'store_manager'] },
   { to: '/sync', label: 'Sync Center', icon: RefreshCw, badge: 'conflicts' },
+  { to: '/credit', label: 'Credit & Installments', icon: CreditCard },
+  { to: '/audit', label: 'Audit Trail', icon: ScrollText, roles: ['owner_admin'] },
   { to: '/settings', label: 'Settings', icon: Settings, roles: ['owner_admin'] },
 ];
 
@@ -57,6 +61,8 @@ const PAGE_TITLES: Record<string, string> = {
   '/zreport': 'End-of-Day Z-Report',
   '/import-export': 'Import / Export Center',
   '/sync': 'Sync & Conflicts Center',
+  '/credit': 'Credit & Installments',
+  '/audit': 'Audit Trail',
   '/settings': 'Settings',
 };
 

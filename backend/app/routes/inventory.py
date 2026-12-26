@@ -36,4 +36,10 @@ async def lookup(
         doc.pop("_id", None)
         units.append(doc)
 
+    if user["role"] == "cashier":
+        for doc in products + units:
+            doc.pop("cost_price", None)
+            doc.pop("profit", None)
+            doc.pop("margin", None)
+
     return {"products": products, "serialized_units": units}

@@ -1,6 +1,10 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  AuditLogEntry,
+  CreditAccount,
+  CreditPayment,
   Customer,
+  InstallmentPlan,
   OfflineUser,
   Payment,
   Product,
@@ -32,6 +36,11 @@ export type NewSerializedUnit = Omit<
 export type NewProduct = Omit<Product, 'id' | 'branch_id' | 'created_at' | 'updated_at'>;
 export type NewCustomer = Omit<Customer, 'id' | 'created_at' | 'updated_at'>;
 
+export interface CreditCheckoutInput {
+  installmentPlan: InstallmentPlan;
+  dueDate: string;
+}
+
 export interface CheckoutInput {
   items: SaleItem[];
   discountType: 'none' | 'fixed' | 'percent';
@@ -40,9 +49,11 @@ export interface CheckoutInput {
   tradeIns?: TradeInDetail[];
   customerId?: string;
   customerName?: string;
+  customerPhone?: string;
   soldBy: string;
   soldByName: string;
   branchId: string;
+  credit?: CreditCheckoutInput;
 }
 
 export class CapaPosError extends Error {}
@@ -58,6 +69,9 @@ export class CapaPosDB extends Dexie {
   sync_queue!: Table<SyncEvent, string>;
   settings!: Table<StoreSettings, string>;
   meta!: Table<{ key: string; value: string }, string>;
+  credit_accounts!: Table<CreditAccount, string>;
+  credit_payments!: Table<CreditPayment, string>;
+  audit_logs!: Table<AuditLogEntry, string>;
 
   constructor() {
     super('capapos');
@@ -96,6 +110,21 @@ export class CapaPosDB extends Dexie {
       sync_queue: 'client_event_id, entity_type, status, created_at',
       settings: 'id, updated_at',
       meta: 'key',
+    });
+    this.version(4).stores({
+      products: 'id, sku, barcode, name, category, updated_at',
+      serialized_units: 'id, imei_1, imei_2, serial_number, brand, model, status, condition, updated_at',
+      sales: 'id, receipt_no, status, created_at, updated_at',
+      customers: 'id, name, phone, created_at, updated_at',
+      stock_ledger: 'id, product_id, serialized_unit_id, reason, created_at',
+      transfers: 'id, status, from_branch_id, to_branch_id, created_at, updated_at',
+      users_offline: 'id, username, display_name, role, updated_at',
+      sync_queue: 'client_event_id, entity_type, status, created_at',
+      settings: 'id, updated_at',
+      meta: 'key',
+      credit_accounts: 'id, sale_id, customer_phone, payment_status, due_date, updated_at',
+      credit_payments: 'id, account_id, created_at',
+      audit_logs: 'id, action, entity_type, created_at',
     });
   }
 }
@@ -487,7 +516,16 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   const tradeIns = input.tradeIns ?? [];
   const tradeInValue = round2(tradeIns.reduce((sum, t) => sum + t.agreed_value, 0));
   const paid = round2(input.payments.reduce((sum, p) => sum + p.amount, 0));
-  if (paid + tradeInValue < total) {
+  const credit = input.credit;
+  if (credit) {
+    if (!input.customerName?.trim() || !input.customerPhone?.trim()) {
+      throw new CapaPosError('Credit sales require the customer name and phone number');
+    }
+    const financed = round2(total - paid - tradeInValue);
+    if (financed <= 0) {
+      throw new CapaPosError('Payments already cover the total; no credit is needed');
+    }
+  } else if (paid + tradeInValue < total) {
     throw new CapaPosError(`Payment is short: ${round2(total - paid - tradeInValue)} remaining`);
   }
 
@@ -515,6 +553,7 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     updated_at: ts,
   }));
 
+  const creditAccountId = credit ? uuid() : undefined;
   const sale: Sale = {
     id: uuid(),
     receipt_no: receiptNo(input.branchId),
@@ -535,13 +574,36 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     branch_id: input.branchId,
     status: 'completed',
     trade_ins: tradeIns.length > 0 ? tradeIns : undefined,
+    ...(creditAccountId ? { credit_account_id: creditAccountId } : {}),
     created_at: ts,
     updated_at: ts,
   };
 
+  const creditAccount: CreditAccount | undefined = credit
+    ? {
+        id: creditAccountId as string,
+        sale_id: sale.id,
+        customer_id: input.customerId,
+        customer_name: (input.customerName ?? '').trim(),
+        customer_phone: (input.customerPhone ?? '').trim(),
+        total_amount: total,
+        down_payment_amount: round2(paid + tradeInValue),
+        waived_amount: 0,
+        remaining_balance: round2(total - paid - tradeInValue),
+        installment_plan: credit.installmentPlan,
+        due_date: credit.dueDate,
+        payment_status: 'partial',
+        created_by: input.soldBy,
+        created_by_name: input.soldByName,
+        branch_id: input.branchId,
+        created_at: ts,
+        updated_at: ts,
+      }
+    : undefined;
+
   await db.transaction(
     'rw',
-    [db.sales, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
+    [db.sales, db.serialized_units, db.products, db.stock_ledger, db.credit_accounts, db.sync_queue],
     async () => {
       for (const unit of tradeInUnits) {
         await db.serialized_units.put(unit);
@@ -588,10 +650,14 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
         await db.stock_ledger.put(entry);
       }
       await db.sales.put(sale);
+      if (creditAccount) {
+        await db.credit_accounts.put(creditAccount);
+      }
       await enqueue('sale', 'create', {
         sale: { ...sale },
         ledger_entries: ledgerEntries,
         trade_in_units: tradeInUnits,
+        ...(creditAccount ? { credit_account: { ...creditAccount } } : {}),
       });
     },
   );
@@ -613,7 +679,7 @@ export async function returnSale(
   const ts = nowIso();
   await db.transaction(
     'rw',
-    [db.sales, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
+    [db.sales, db.serialized_units, db.products, db.stock_ledger, db.credit_accounts, db.sync_queue],
     async () => {
       const sale = await db.sales.get(saleId);
       if (!sale) throw new CapaPosError('Sale not found');
@@ -665,6 +731,17 @@ export async function returnSale(
         updated_at: ts,
       };
       await db.sales.put(updatedSale);
+      if (sale.credit_account_id) {
+        const account = await db.credit_accounts.get(sale.credit_account_id);
+        if (account && account.payment_status !== 'returned') {
+          await db.credit_accounts.put({
+            ...account,
+            remaining_balance: 0,
+            payment_status: 'returned',
+            updated_at: ts,
+          });
+        }
+      }
       await enqueue('sale', 'update', {
         sale: { ...updatedSale },
         restock_units: restockUnits,
@@ -672,6 +749,120 @@ export async function returnSale(
       });
     },
   );
+}
+
+/* ---------------------------------- credit / installments ---------------------------------- */
+
+export interface RecordPaymentInput {
+  accountId: string;
+  amount: number;
+  method: string;
+  receivedBy: string;
+  receivedByName?: string;
+  branchId: string;
+}
+
+export async function recordCreditPayment(input: RecordPaymentInput): Promise<CreditPayment> {
+  const ts = nowIso();
+  const payment: CreditPayment = {
+    id: uuid(),
+    account_id: input.accountId,
+    amount: round2(input.amount),
+    method: input.method,
+    received_by: input.receivedBy,
+    received_by_name: input.receivedByName,
+    branch_id: input.branchId,
+    created_at: ts,
+  };
+  await db.transaction('rw', [db.credit_accounts, db.credit_payments, db.sync_queue], async () => {
+    const account = await db.credit_accounts.get(input.accountId);
+    if (!account) throw new CapaPosError('Credit account not found');
+    if (account.payment_status === 'paid_off') throw new CapaPosError('This credit is already paid off');
+    if (account.payment_status === 'returned') throw new CapaPosError('This credit was closed by a return');
+    if (payment.amount <= 0) throw new CapaPosError('Payment amount must be greater than zero');
+    // Mirror the server-side recompute: remaining = total - down - waived - sum(payments).
+    const existing = await db.credit_payments.where('account_id').equals(input.accountId).toArray();
+    const paid = round2(existing.reduce((sum, p) => sum + p.amount, 0) + payment.amount);
+    const remaining = Math.max(0, round2(account.total_amount - account.down_payment_amount - (account.waived_amount ?? 0) - paid));
+    await db.credit_payments.put(payment);
+    await db.credit_accounts.put({
+      ...account,
+      remaining_balance: remaining,
+      payment_status: remaining <= 0 ? 'paid_off' : 'partial',
+      updated_at: ts,
+    });
+    await enqueue('credit_payment', 'create', { ...payment });
+  });
+  return payment;
+}
+
+export interface UpdateCreditTermsInput {
+  installment_plan?: InstallmentPlan;
+  due_date?: string;
+  waived_amount?: number;
+  waive_reason?: string;
+}
+
+export async function updateCreditAccount(id: string, patch: UpdateCreditTermsInput): Promise<void> {
+  await db.transaction('rw', [db.credit_accounts, db.sync_queue], async () => {
+    const account = await db.credit_accounts.get(id);
+    if (!account) throw new CapaPosError('Credit account not found');
+    const waived = patch.waived_amount !== undefined ? round2(patch.waived_amount) : (account.waived_amount ?? 0);
+    const existing = await db.credit_payments.where('account_id').equals(id).toArray();
+    const paid = round2(existing.reduce((sum, p) => sum + p.amount, 0));
+    const remaining = Math.max(0, round2(account.total_amount - account.down_payment_amount - waived - paid));
+    const updated: CreditAccount = {
+      ...account,
+      ...(patch.installment_plan ? { installment_plan: patch.installment_plan } : {}),
+      ...(patch.due_date ? { due_date: patch.due_date } : {}),
+      waived_amount: waived,
+      remaining_balance: remaining,
+      payment_status: remaining <= 0 ? 'paid_off' : 'partial',
+      updated_at: nowIso(),
+    };
+    await db.credit_accounts.put(updated);
+    await enqueue('credit_account', 'update', { ...updated, waive_reason: patch.waive_reason ?? '' });
+  });
+}
+
+export function creditAccountDisplayStatus(account: CreditAccount, now: Date = new Date()): 'paid_off' | 'overdue' | 'partial' {
+  if (account.payment_status === 'paid_off') return 'paid_off';
+  if (account.remaining_balance <= 0) return 'paid_off';
+  const due = account.due_date ? new Date(`${account.due_date.slice(0, 10)}T23:59:59`) : null;
+  if (due && !Number.isNaN(due.getTime()) && now.getTime() > due.getTime()) return 'overdue';
+  return 'partial';
+}
+
+/* ---------------------------------- audit trail (append-only) ---------------------------------- */
+
+export interface AuditInput {
+  action: string;
+  entity_type: string;
+  entity_id?: string;
+  before?: unknown;
+  after?: unknown;
+  reason?: string;
+  actorId: string;
+  actorName: string;
+}
+
+export async function logAudit(entry: AuditInput): Promise<void> {
+  const doc: AuditLogEntry = {
+    id: uuid(),
+    actor_id: entry.actorId,
+    actor_name: entry.actorName,
+    action: entry.action,
+    entity_type: entry.entity_type,
+    entity_id: entry.entity_id ?? '',
+    before: entry.before,
+    after: entry.after,
+    reason: entry.reason ?? '',
+    created_at: nowIso(),
+  };
+  await db.transaction('rw', [db.audit_logs, db.sync_queue], async () => {
+    await db.audit_logs.put(doc);
+    await enqueue('audit_log', 'create', { ...doc });
+  });
 }
 
 /* ---------------------------------- settings ---------------------------------- */
@@ -806,6 +997,9 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.transfers,
       db.users_offline,
       db.settings,
+      db.credit_accounts,
+      db.credit_payments,
+      db.audit_logs,
       db.sync_queue,
       db.meta,
     ],
@@ -833,11 +1027,24 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const doc of pull.sales) await upsertIfNewer(db.sales, doc);
       for (const doc of pull.customers) await upsertIfNewer(db.customers, doc);
       for (const doc of pull.transfers) await upsertIfNewer(db.transfers, doc);
+      for (const doc of pull.credit_accounts) await upsertIfNewer(db.credit_accounts, doc);
 
       for (const entry of pull.stock_ledger) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.stock_ledger.get(entry.id);
         if (!existing) await db.stock_ledger.put(entry);
+      }
+
+      // Payments and audit entries are append-only: never overwrite an existing row.
+      for (const payment of pull.credit_payments) {
+        if (protectedIds.has(payment.id)) continue;
+        const existing = await db.credit_payments.get(payment.id);
+        if (!existing) await db.credit_payments.put(payment);
+      }
+      for (const entry of pull.audit_logs) {
+        if (protectedIds.has(entry.id)) continue;
+        const existing = await db.audit_logs.get(entry.id);
+        if (!existing) await db.audit_logs.put(entry);
       }
 
       for (const user of pull.users) {

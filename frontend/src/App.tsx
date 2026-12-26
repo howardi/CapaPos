@@ -13,6 +13,8 @@ import { ZReportPage } from './pages/ZReportPage';
 import { ImportExportPage } from './pages/ImportExportPage';
 import { SyncPage } from './pages/SyncPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { CreditPage } from './pages/CreditPage';
+import { AuditPage } from './pages/AuditPage';
 
 export default function App() {
   const { user } = useAuth();
@@ -34,6 +36,11 @@ export default function App() {
         <Route path="/zreport" element={<ZReportPage />} />
         <Route path="/import-export" element={<ImportExportPage />} />
         <Route path="/sync" element={<SyncPage />} />
+        <Route path="/credit" element={<CreditPage />} />
+        <Route
+          path="/audit"
+          element={user.role === 'owner_admin' ? <AuditPage /> : <Navigate to="/" replace />}
+        />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
