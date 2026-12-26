@@ -1,4 +1,16 @@
-import type { LoginResponse, PullPayload, PushResponse, SyncEvent } from '../lib/types';
+import type {
+  BillingTransaction,
+  CheckoutInit,
+  LoginResponse,
+  PlanId,
+  PullPayload,
+  PushResponse,
+  SubscriptionSnapshot,
+  SuperAdminKpis,
+  SuperAdminTenant,
+  SuperAdminTenantDetail,
+  SyncEvent,
+} from '../lib/types';
 
 const BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:8000';
 
@@ -150,5 +162,77 @@ export const api = {
       { method: 'POST', body: JSON.stringify(sheetId ? { sheet_id: sheetId } : {}) },
       60000,
     );
+  },
+
+  billingPlans(): Promise<SubscriptionSnapshot> {
+    return request<SubscriptionSnapshot>('/api/billing/plans', {}, 15000);
+  },
+
+  billingSubscription(): Promise<SubscriptionSnapshot> {
+    return request<SubscriptionSnapshot>('/api/billing/subscription', {}, 15000);
+  },
+
+  billingTransactions(): Promise<{ transactions: BillingTransaction[] }> {
+    return request('/api/billing/transactions', {}, 15000);
+  },
+
+  billingCheckout(planId: PlanId, billingCycle: 'monthly' | 'annual'): Promise<CheckoutInit> {
+    return request<CheckoutInit>('/api/billing/checkout', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, billing_cycle: billingCycle }),
+    });
+  },
+
+  billingVerify(reference: string): Promise<{ paid: boolean; applied: boolean }> {
+    return request(`/api/billing/verify/${encodeURIComponent(reference)}`, {}, 30000);
+  },
+
+  billingChangePlan(planId: PlanId, billingCycle: 'monthly' | 'annual'): Promise<{ subscription: unknown }> {
+    return request('/api/billing/change-plan', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, billing_cycle: billingCycle }),
+    });
+  },
+
+  billingCancel(): Promise<{ subscription: unknown }> {
+    return request('/api/billing/cancel', { method: 'POST' });
+  },
+
+  superAdminKpis(): Promise<SuperAdminKpis> {
+    return request<SuperAdminKpis>('/api/super-admin/kpis', {}, 15000);
+  },
+
+  superAdminTenants(params: { search?: string; plan?: string; status?: string }): Promise<{ tenants: SuperAdminTenant[] }> {
+    const query = new URLSearchParams();
+    if (params.search) query.set('search', params.search);
+    if (params.plan) query.set('plan', params.plan);
+    if (params.status) query.set('status', params.status);
+    const qs = query.toString();
+    return request(`/api/super-admin/tenants${qs ? `?${qs}` : ''}`, {}, 15000);
+  },
+
+  superAdminTenantDetail(tenantId: string): Promise<SuperAdminTenantDetail> {
+    return request(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}`, {}, 15000);
+  },
+
+  superAdminExtendTrial(tenantId: string, days: number): Promise<{ subscription: unknown }> {
+    return request(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/trial/extend`, {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    });
+  },
+
+  superAdminChangePlan(tenantId: string, planId: PlanId, billingCycle: 'monthly' | 'annual'): Promise<{ subscription: unknown }> {
+    return request(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/plan`, {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, billing_cycle: billingCycle }),
+    });
+  },
+
+  superAdminSetStatus(tenantId: string, status: 'active' | 'suspended'): Promise<{ subscription: unknown }> {
+    return request(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
   },
 };

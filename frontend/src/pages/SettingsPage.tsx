@@ -1,10 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Printer, Save, ShieldAlert, Store, Sun, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { CreditCard, Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Printer, Save, ShieldAlert, Store, Sun, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { uuid } from '../lib/utils';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { useToast } from '../context/ToastContext';
 import { useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
@@ -12,11 +14,12 @@ import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 import { ResponsiveTable } from '../components/ResponsiveTable';
+import { SubscriptionPage } from './SubscriptionPage';
 import { DEFAULT_PRINT_SETTINGS, CURRENCIES } from '../lib/types';
 import type { BankAccount, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail'>('store');
+  const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail' | 'billing'>('store');
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[54rem]">
@@ -68,6 +71,14 @@ export function SettingsPage() {
         >
           <Users className="h-4 w-4" /> Users &amp; PINs
         </button>
+        <button
+          onClick={() => setTab('billing')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'billing' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <CreditCard className="h-4 w-4" /> Subscription
+        </button>
       </div>
       {tab === 'store' ? (
         <div className="space-y-4">
@@ -82,6 +93,8 @@ export function SettingsPage() {
         <AppearanceForm />
       ) : tab === 'retail' ? (
         <RetailSafetyForm />
+      ) : tab === 'billing' ? (
+        <SubscriptionPage />
       ) : (
         <UsersManagement />
       )}
@@ -1548,6 +1561,7 @@ function UsersManagement() {
   const { user } = useAuth();
   const { toast } = useToast();
   const syncState = useSyncState();
+  const { hardBlocked, limits, usage } = useSubscription();
   const [busy, setBusy] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [addForm, setAddForm] = useState({ username: '', display_name: '', role: 'cashier' as Role, password: '', pin: '' });
@@ -1555,6 +1569,9 @@ function UsersManagement() {
   const [editForm, setEditForm] = useState({ display_name: '', role: 'cashier' as Role, pin: '', password: '', active: true });
 
   const localUsers = useLiveQuery(() => db.users_offline.orderBy('display_name').toArray(), [], []);
+
+  const userLimitReached = usage.users >= limits.max_users;
+  const usersBlocked = hardBlocked || userLimitReached;
 
   const merged = useMemo<ServerUser[]>(() => {
     return (localUsers ?? []).map((u) => ({ id: u.id, username: u.username, display_name: u.display_name, role: u.role, active: true }));
@@ -1605,10 +1622,26 @@ function UsersManagement() {
         </p>
       )}
 
+      {usersBlocked && (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-950/50 px-4 py-3 text-xs text-amber-300">
+          {hardBlocked
+            ? 'Your subscription is past its grace period, so adding staff accounts is paused. Renew to continue — your existing users can keep working.'
+            : `Your plan allows ${limits.max_users} staff account${limits.max_users === 1 ? '' : 's'} and you have ${usage.users}. Upgrade your plan to add more.`}{' '}
+          <Link to="/subscription" className="font-semibold underline">
+            Manage subscription
+          </Link>
+        </p>
+      )}
+
       <div className="card p-5">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-200">Staff Accounts</h2>
-          <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)} disabled={!syncState.online}>
+          <button
+            className="btn-primary !py-1.5 text-xs"
+            onClick={() => setShowAdd(true)}
+            disabled={!syncState.online || usersBlocked}
+            title={usersBlocked ? 'Subscription limit reached' : undefined}
+          >
             <UserPlus className="h-4 w-4" /> Add User
           </button>
         </div>

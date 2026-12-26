@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/integrations/google-sheets/oauth-callback"
 
+    paystack_secret_key: str = ""
+    paystack_public_key: str = ""
+    flutterwave_secret_key: str = ""
+    # Comma-separated usernames granted platform-level super-admin access.
+    super_admin_usernames: str = ""
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

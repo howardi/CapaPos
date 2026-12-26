@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertTriangle,
   Banknote,
   CheckCircle2,
   ChevronRight,
@@ -27,6 +29,7 @@ import { DEFAULT_PRINT_SETTINGS, REPAIR_STATUS_FLOW } from '../lib/types';
 import { formatDate, formatDateTime } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { useToast } from '../context/ToastContext';
 import {
   assignRepairParts,
@@ -221,7 +224,9 @@ function PaymentRows({
 export function RepairsPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
+  const { hardBlocked, limits } = useSubscription();
   const isManager = user!.role !== 'cashier';
+  const repairsBlocked = hardBlocked || !limits.enable_repairs;
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | RepairStatus>('all');
@@ -768,11 +773,39 @@ export function RepairsPage() {
           </button>
         </div>
         {isManager && (
-          <button className="btn-primary" onClick={() => setCreating(true)}>
+          <button
+            className="btn-primary"
+            onClick={() => {
+              if (repairsBlocked) {
+                toast(
+                  'warning',
+                  hardBlocked
+                    ? 'Renew your subscription to create new repair tickets.'
+                    : 'Repairs are not included in your current plan. Upgrade to enable them.',
+                );
+                return;
+              }
+              setCreating(true);
+            }}
+          >
             <Plus className="h-4 w-4" /> New Repair Ticket
           </button>
         )}
       </div>
+
+      {repairsBlocked && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-950/50 px-4 py-3 text-xs text-amber-300">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="flex-1">
+            {hardBlocked
+              ? 'Creating new repair tickets is paused while your subscription is past its grace period. Existing tickets, history and printing remain available.'
+              : 'Repairs are not included in your current plan. Existing tickets stay available — upgrade to keep creating new ones.'}
+          </span>
+          <Link to="/subscription" className="font-semibold underline">
+            Manage subscription
+          </Link>
+        </div>
+      )}
 
       {/* Board view */}
       {view === 'board' ? (

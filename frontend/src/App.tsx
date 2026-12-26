@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
 import { LoginPage } from './pages/LoginPage';
@@ -17,16 +17,40 @@ import { CreditPage } from './pages/CreditPage';
 import { AuditPage } from './pages/AuditPage';
 import { RepairsPage } from './pages/RepairsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
+import { OnboardingPage } from './pages/OnboardingPage';
+import { SuperAdminPage } from './pages/SuperAdminPage';
+import { SubscriptionPage } from './pages/SubscriptionPage';
+
+function Forbidden({ message }: { message: string }) {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center">
+      <div className="card max-w-md p-8 text-center">
+        <h2 className="text-lg font-semibold text-slate-200">403 — Forbidden</h2>
+        <p className="mt-2 text-sm text-slate-400">{message}</p>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
-  const { user } = useAuth();
+  const { user, settings } = useAuth();
+  const location = useLocation();
 
   if (!user) {
     return <LoginPage />;
   }
 
+  if (
+    user.role === 'owner_admin' &&
+    !settings.onboarding_completed &&
+    location.pathname !== '/onboarding'
+  ) {
+    return <Navigate to="/onboarding" replace />;
+  }
+
   return (
     <Routes>
+      <Route path="/onboarding" element={<OnboardingPage />} />
       <Route element={<Layout />}>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/pos" element={<PosPage />} />
@@ -44,6 +68,20 @@ export default function App() {
         <Route
           path="/audit"
           element={user.role === 'owner_admin' ? <AuditPage /> : <Navigate to="/" replace />}
+        />
+        <Route
+          path="/subscription"
+          element={user.role === 'owner_admin' ? <SubscriptionPage /> : <Navigate to="/" replace />}
+        />
+        <Route
+          path="/super-admin"
+          element={
+            user.is_super_admin ? (
+              <SuperAdminPage />
+            ) : (
+              <Forbidden message="Super admin access required. This area is restricted to platform administrators." />
+            )
+          }
         />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

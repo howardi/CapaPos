@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type {
   AuditLogEntry,
+  BillingTransaction,
   CreditAccount,
   CreditPayment,
   Customer,
@@ -22,6 +23,7 @@ import type {
   SerializedUnit,
   StockLedgerEntry,
   StoreSettings,
+  Subscription,
   Supplier,
   SyncAction,
   SyncEntityType,
@@ -88,6 +90,8 @@ export class CapaPosDB extends Dexie {
   repair_tickets!: Table<RepairTicket, string>;
   suppliers!: Table<Supplier, string>;
   purchase_orders!: Table<PurchaseOrder, string>;
+  subscriptions!: Table<Subscription, string>;
+  billing_transactions!: Table<BillingTransaction, string>;
 
   constructor() {
     super('capapos');
@@ -166,6 +170,12 @@ export class CapaPosDB extends Dexie {
       suppliers: 'id, name, phone, updated_at',
       purchase_orders: 'id, po_number, status, supplier_id, created_at, updated_at',
     });
+
+    // v9: SaaS subscriptions (server-authoritative, read-only cache) & billing transactions.
+    this.version(9).stores({
+      subscriptions: 'tenant_id, status, plan_id, updated_at',
+      billing_transactions: 'id, reference, tenant_id, created_at',
+    });
   }
 }
 
@@ -222,6 +232,9 @@ export async function ensureSettings(): Promise<StoreSettings> {
       max_cashier_discount_pct: null,
       min_model_stock: 2,
       model_stock_thresholds: {},
+      // Fresh stores start onboarding; existing stores are treated as complete.
+      tenant_id: uuid(),
+      onboarding_completed: false,
       created_at: ts,
       updated_at: ts,
     };
@@ -235,6 +248,8 @@ export async function ensureSettings(): Promise<StoreSettings> {
     if (settings.vendor_credit_cashier_visible == null) missing.vendor_credit_cashier_visible = true;
     if (settings.vendor_credit_hide_financials == null) missing.vendor_credit_hide_financials = true;
     if (settings.repair_default_warranty_days == null) missing.repair_default_warranty_days = 30;
+    if (!settings.tenant_id) missing.tenant_id = uuid();
+    if (settings.onboarding_completed == null) missing.onboarding_completed = true;
     if (Object.keys(missing).length > 0) {
       settings = { ...settings, ...missing, updated_at: nowIso() };
       await db.settings.put(settings);

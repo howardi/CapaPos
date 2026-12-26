@@ -34,6 +34,9 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | Offline login | 4–6 digit PIN unlock cached locally (salted SHA-256, same algorithm server & client) |
 | Hardening | Exponential backoff sync retries (30s → 10min cap), claim-first idempotency so re-pushed events can never double-deduct stock, full local **backup & restore** — one-click JSON download of every table (incl. credit, payments, audit trail, offline PIN profiles, sync queue) and restore with confirmation that replaces local data and syncs pending events |
 | RBAC | `owner_admin`, `store_manager`, `cashier` — cost prices and profit hidden from cashiers, stock/return/settings gated by role (enforced in UI and on the server) |
+| SaaS billing | Tenant-level subscriptions (`trial` / `starter` / `pro` / `enterprise`, monthly or annual) with Paystack inline checkout and server-side signed-webhook verification (HMAC-SHA512, idempotent references), usage bars and plan limits, and graceful degradation: an expired subscription never blocks sales, history, offline checkout or exports — it only pauses creating new branches, users, repairs and suppliers/POs while allowing renew or data export |
+| Onboarding | 3-minute first-run wizard for new stores (auto-triggered for owners who haven't completed it): store profile + currency, first branch + receipt paper size, manager override PIN + optional first staff, starter inventory (Excel/CSV import, first device, or skip to dashboard) |
+| Super-admin portal | Platform-level `/super-admin` restricted to `is_super_admin` users: tenant KPIs (total stores, active paying, trialing, MRR, sync errors), searchable/filterable tenants table (store, owner contact, plan, branches, last sync, status), actions — extend trial, change plan, suspend/reactivate, and a read-only diagnostics view that never exposes customer data or credentials |
 
 ## Project layout
 
@@ -52,16 +55,19 @@ backend/            FastAPI app
       inventory.py  GET /api/inventory/lookup?q=
       reports.py    GET /api/reports/summary?from=&to=
       integrations.py  Google Sheets OAuth + export/import (server-side token storage)
+      billing.py    plans/usage, Paystack checkout init, verify, signed webhook
+      super_admin.py  tenant KPIs, list/detail, plan & status actions (platform super admin)
 frontend/           React PWA
   src/
     db/dexie.ts         IndexedDB schema + local-first mutation helpers (outbox writes)
     services/syncEngine.ts  push/pull worker ('online' event + 30s interval, exponential backoff)
     services/api.ts     REST client with JWT + 401 handling
-    context/            Auth (incl. offline PIN), Sync status, Toasts
-    components/         ReceiptView (3 templates), StockAlertBell, Layout…
+    context/            Auth (incl. offline PIN), Sync status, Subscription (billing), Toasts
+    components/         ReceiptView (3 templates), StockAlertBell, RenewalBanner, Layout…
     pages/              Login, Dashboard, POS, Inventory, Warranty, Sales, Z-Report,
                         Repairs, Suppliers & POs, Sync, Settings (store/printing/users),
-                        Import/Export Center
+                        Import/Export Center, Onboarding wizard, Subscription & Billing,
+                        Super Admin console
     lib/categories.ts   accessory category catalogue
 ```
 
@@ -129,6 +135,10 @@ Environment variables (set in the host dashboard, from `backend/.env.example`):
 | `CORS_ORIGINS` | yes | your frontend URL, e.g. `https://your-app.vercel.app` |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_PIN` | first boot | used by the release seed to create the owner account |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | optional | Google Sheets integration; redirect URI must match the OAuth client exactly |
+| `PAYSTACK_SECRET_KEY` / `PAYSTACK_PUBLIC_KEY` | optional | enables Paystack inline checkout + webhook verification; when unset, billing endpoints return 503 and the super-admin manages plans manually |
+| `SUPER_ADMIN_USERNAMES` | optional | comma-separated usernames granted platform super-admin access to `/super-admin` (in addition to any user flagged `is_super_admin` in the DB) |
+
+**Paystack webhook (production):** point Paystack's webhook at `https://<api-host>/api/billing/webhook/paystack` (event `charge.success`). The handler verifies the `x-paystack-signature` HMAC-SHA512 over the raw body and applies each reference idempotently — subscriptions activate/auto-renew only via this signed path.
 
 MongoDB Atlas: allow the host's IP range, and note the sync engine uses pre-check + apply writes (no multi-document transactions), so any cluster tier works.
 
@@ -173,6 +183,12 @@ Before opening, print each template from a real device and check:
 | `GET /api/integrations/google-sheets/authorize` | manager+ | returns Google OAuth consent URL |
 | `POST /api/integrations/google-sheets/export` | manager+ | export Summary / Serialized Units / Accessories / Payments tabs to a Google Sheet |
 | `POST /api/integrations/google-sheets/import` | manager+ | read Serialized Units + Accessories tabs back from a Google Sheet |
+| `GET /api/billing/plans` | any | plan catalogue + current subscription, limits & usage (14-day trial auto-created per tenant on first call) |
+| `POST /api/billing/checkout` | owner | Paystack initialize (503 when keys unconfigured) |
+| `POST /api/billing/verify/{reference}` | owner | verify checkout payment → activates the plan |
+| `POST /api/billing/webhook/paystack` | Paystack HMAC | signed `charge.success` events activate/extend subscriptions idempotently |
+| `GET /api/super-admin/kpis` / `tenants` / `tenants/{id}` | super admin | platform KPIs, tenant search/filter, tenant detail + diagnostics |
+| `POST /api/super-admin/tenants/{id}/trial/extend` / `plan` / `status` | super admin | trial extension, plan changes and suspend/reactivate, all audited |
 | `GET /api/health` | — | service + database status |
 
 ## Security notes

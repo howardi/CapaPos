@@ -117,6 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           username: cached.username,
           display_name: cached.display_name,
           role: cached.role,
+          is_super_admin: cached.is_super_admin,
         },
         offline: true,
       });

@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   Boxes,
   CreditCard,
+  Crown,
   FileBarChart2,
   FileSpreadsheet,
   History,
@@ -34,12 +35,14 @@ import { BrandLogo } from './BrandLogo';
 import { SyncBadge } from './SyncBadge';
 import { NotificationBell } from './NotificationBell';
 import { BackButton } from './BackButton';
+import { RenewalBanner } from './RenewalBanner';
 
 interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
   roles?: string[];
+  superAdmin?: boolean;
   badge?: 'pending' | 'conflicts' | 'lowStock';
 }
 
@@ -59,6 +62,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/sync', label: 'Sync Center', icon: RefreshCw, badge: 'conflicts' },
   { to: '/audit', label: 'Audit Trail', icon: ScrollText, roles: ['owner_admin'] },
   { to: '/settings', label: 'Settings', icon: Settings, roles: ['owner_admin'] },
+  { to: '/super-admin', label: 'Super Admin', icon: Crown, superAdmin: true },
 ];
 
 const PAGE_TITLES: Record<string, string> = {
@@ -77,6 +81,8 @@ const PAGE_TITLES: Record<string, string> = {
   '/sync': 'Sync & Conflicts Center',
   '/audit': 'Audit Trail',
   '/settings': 'Settings',
+  '/subscription': 'Subscription & Billing',
+  '/super-admin': 'Super Admin Console',
 };
 
 export function Layout() {
@@ -93,7 +99,12 @@ export function Layout() {
   const isOnline = syncState.online && !offline;
 
   const navItems = useMemo(
-    () => NAV_ITEMS.filter((item) => !item.roles || (user && item.roles.includes(user.role))),
+    () =>
+      NAV_ITEMS.filter(
+        (item) =>
+          (!item.roles || (user && item.roles.includes(user.role))) &&
+          (!item.superAdmin || Boolean(user?.is_super_admin)),
+      ),
     [user],
   );
 
@@ -272,6 +283,7 @@ export function Layout() {
           </div>
         </header>
         <main className="min-w-0 flex-1 p-3 sm:p-4 lg:p-6">
+          <RenewalBanner />
           <Outlet />
         </main>
       </div>

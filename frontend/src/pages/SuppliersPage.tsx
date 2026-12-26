@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   FileSpreadsheet,
@@ -23,6 +24,7 @@ import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { formatDateTime } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { useToast } from '../context/ToastContext';
 import {
   CapaPosError,
@@ -237,8 +239,10 @@ interface POItemDraft {
 export function SuppliersPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
+  const { hardBlocked, limits } = useSubscription();
   const [searchParams, setSearchParams] = useSearchParams();
   const isManager = user!.role !== 'cashier';
+  const suppliersBlocked = hardBlocked || !limits.enable_suppliers_po;
 
   const [tab, setTab] = useState<'suppliers' | 'orders'>('suppliers');
   const [search, setSearch] = useState('');
@@ -824,7 +828,21 @@ export function SuppliersPage() {
         </div>
         <div className="flex-1" />
         {tab === 'suppliers' ? (
-          <button className="btn-primary" onClick={openNewSupplier}>
+          <button
+            className="btn-primary"
+            onClick={() => {
+              if (suppliersBlocked) {
+                toast(
+                  'warning',
+                  hardBlocked
+                    ? 'Renew your subscription to add suppliers.'
+                    : 'Suppliers & purchase orders are not included in your current plan. Upgrade to enable them.',
+                );
+                return;
+              }
+              openNewSupplier();
+            }}
+          >
             <Plus className="h-4 w-4" /> New Supplier
           </button>
         ) : (
@@ -832,12 +850,40 @@ export function SuppliersPage() {
             <button className="btn-secondary" onClick={exportOrdersXlsx}>
               <FileSpreadsheet className="h-4 w-4" /> Export Excel
             </button>
-            <button className="btn-primary" onClick={openNewPo}>
+            <button
+              className="btn-primary"
+              onClick={() => {
+                if (suppliersBlocked) {
+                  toast(
+                    'warning',
+                    hardBlocked
+                      ? 'Renew your subscription to create purchase orders.'
+                      : 'Suppliers & purchase orders are not included in your current plan. Upgrade to enable them.',
+                  );
+                  return;
+                }
+                openNewPo();
+              }}
+            >
               <Plus className="h-4 w-4" /> Create Purchase Order
             </button>
           </>
         )}
       </div>
+
+      {suppliersBlocked && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-950/50 px-4 py-3 text-xs text-amber-300">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="flex-1">
+            {hardBlocked
+              ? 'Creating new suppliers and purchase orders is paused while your subscription is past its grace period. Existing POs, receiving and exports remain available.'
+              : 'Suppliers & purchase orders are not included in your current plan. Existing POs stay available — upgrade to create new ones.'}
+          </span>
+          <Link to="/subscription" className="font-semibold underline">
+            Manage subscription
+          </Link>
+        </div>
+      )}
 
       {tab === 'suppliers' ? (
         <div className="card">

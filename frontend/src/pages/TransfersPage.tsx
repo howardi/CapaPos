@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { cancelTransfer, createTransfer, db, markTransferInTransit, receiveTransfer } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
@@ -258,6 +259,7 @@ interface PickedItem extends TransferItem {
 function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { user, settings } = useAuth();
   const { toast } = useToast();
+  const { hardBlocked, limits } = useSubscription();
   const [toBranchId, setToBranchId] = useState('');
   const [toBranchName, setToBranchName] = useState('');
   const [notes, setNotes] = useState('');
@@ -267,6 +269,7 @@ function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => 
   const [error, setError] = useState('');
 
   const transfers = useLiveQuery(() => db.transfers.toArray(), [], []);
+  const settingsCount = useLiveQuery(() => db.settings.count(), [], 1);
   const knownBranches = useMemo(() => {
     const set = new Set<string>();
     for (const t of transfers ?? []) {
@@ -347,12 +350,21 @@ function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => 
     setError('');
     if (!toBranchId.trim() || !toBranchName.trim()) return setError('Destination branch ID and name are required');
     if (items.length === 0) return setError('Add at least one item to transfer');
+    const newBranchId = toBranchId.trim().toUpperCase();
+    const isNewBranch = !knownBranches.some((b) => b.id === newBranchId);
+    if (isNewBranch && (hardBlocked || (settingsCount ?? 1) >= limits.max_branches)) {
+      return setError(
+        hardBlocked
+          ? 'Renew your subscription to open new branches.'
+          : `Your plan allows ${limits.max_branches} branch${limits.max_branches === 1 ? '' : 'es'}. Upgrade to add another branch.`,
+      );
+    }
     setBusy(true);
     try {
       await createTransfer({
         from_branch_id: settings.branch_id,
         from_branch_name: settings.branch_name,
-        to_branch_id: toBranchId.trim().toUpperCase(),
+        to_branch_id: newBranchId,
         to_branch_name: toBranchName.trim(),
         items: items.map(({ pick_key: _pickKey, ...item }) => item),
         notes: notes.trim() || undefined,

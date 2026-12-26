@@ -157,3 +157,21 @@ class StoreSettings(BaseModel):
     branch_id: str = Field(default="MAIN", max_length=32)
     google_sheet_id: str = Field(default="", max_length=256)
     print: PrintSettings = Field(default_factory=PrintSettings)
+
+
+PlanId = Literal["trial", "starter", "pro", "enterprise"]
+BillingCycle = Literal["monthly", "annual"]
+SubscriptionStatus = Literal["trialing", "active", "past_due", "suspended", "cancelled"]
+
+
+class PlanChangeIn(BaseModel):
+    plan_id: PlanId
+    billing_cycle: BillingCycle = "monthly"
+
+
+class TrialExtendIn(BaseModel):
+    days: int = Field(default=14, ge=1, le=90)
+
+
+class TenantStatusIn(BaseModel):
+    status: Literal["active", "suspended"]

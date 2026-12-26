@@ -4,26 +4,28 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..db import get_db
 from ..models import LoginRequest
-from ..security import create_token, current_user, now_iso, verify_password
+from ..security import create_token, current_user, now_iso, user_is_super_admin, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 def _public_user(user: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": user["id"],
+        "id": user["_id"],
         "username": user["username"],
         "display_name": user.get("display_name", user["username"]),
         "role": user["role"],
+        "is_super_admin": user_is_super_admin(user),
     }
 
 
 def _offline_user(user: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": user["id"],
+        "id": user["_id"],
         "username": user["username"],
         "display_name": user.get("display_name", user["username"]),
         "role": user["role"],
+        "is_super_admin": user_is_super_admin(user),
         "pin_salt": user.get("pin_salt", ""),
         "pin_hash": user.get("pin_hash", ""),
         "updated_at": user.get("updated_at", ""),

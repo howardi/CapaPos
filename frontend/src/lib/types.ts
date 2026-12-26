@@ -485,6 +485,7 @@ export interface OfflineUser {
   username: string;
   display_name: string;
   role: Role;
+  is_super_admin?: boolean;
   pin_salt: string;
   pin_hash: string;
   updated_at: string;
@@ -521,6 +522,8 @@ export interface StoreSettings {
   repair_default_warranty_days?: number;
   bank_accounts: BankAccount[];
   receipt_templates: ReceiptTemplate[];
+  tenant_id?: string;
+  onboarding_completed?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -625,6 +628,7 @@ export interface AuthUser {
   username: string;
   display_name: string;
   role: Role;
+  is_super_admin?: boolean;
 }
 
 export interface LoginResponse {
@@ -665,4 +669,140 @@ export interface PushResultItem {
 export interface PushResponse {
   results: PushResultItem[];
   server_time: string;
+}
+
+/* ---------------------------------- billing ---------------------------------- */
+
+export type PlanId = 'trial' | 'starter' | 'pro' | 'enterprise';
+export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'suspended' | 'cancelled';
+export type BillingCycle = 'monthly' | 'annual';
+export type BillingProvider = 'paystack' | 'flutterwave' | 'manual';
+
+export interface SubscriptionLimits {
+  max_branches: number;
+  max_users: number;
+  enable_repairs: boolean;
+  enable_suppliers_po: boolean;
+  enable_whatsapp_alerts: boolean;
+}
+
+export interface PlanInfo {
+  plan_id: PlanId;
+  name: string;
+  description: string;
+  price_monthly: number;
+  price_annual: number;
+  trial_days?: number;
+  limits: SubscriptionLimits;
+  features: string[];
+}
+
+export interface Subscription {
+  tenant_id: string;
+  plan_id: PlanId;
+  status: SubscriptionStatus;
+  billing_cycle: BillingCycle;
+  trial_ends_at?: string | null;
+  current_period_start?: string | null;
+  current_period_end?: string | null;
+  grace_period_ends_at?: string | null;
+  limits: SubscriptionLimits;
+  provider: BillingProvider;
+  last_payment_reference?: string | null;
+  amount_paid: number;
+  currency: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BillingTransaction {
+  id: string;
+  reference: string;
+  tenant_id: string;
+  provider: BillingProvider;
+  status: 'pending' | 'success' | 'failed';
+  amount: number;
+  currency: string;
+  plan_id: PlanId;
+  billing_cycle: BillingCycle;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubscriptionUsage {
+  branches: number;
+  users: number;
+}
+
+export interface SubscriptionSnapshot {
+  subscription: Subscription;
+  plans: PlanInfo[];
+  usage: SubscriptionUsage;
+  server_time: string;
+}
+
+export interface CheckoutInit {
+  authorization_url: string;
+  reference: string;
+  public_key: string;
+}
+
+export interface SuperAdminTenant {
+  tenant_id: string;
+  store_name: string;
+  store_phone: string;
+  store_email: string;
+  owner_name: string;
+  owner_username: string;
+  branches_count: number;
+  users_count: number;
+  plan_id: PlanId;
+  status: SubscriptionStatus;
+  billing_cycle: BillingCycle;
+  trial_ends_at?: string | null;
+  current_period_end?: string | null;
+  provider: BillingProvider;
+  amount_paid: number;
+  last_synced_at: string;
+  updated_at: string;
+}
+
+export interface SuperAdminKpis {
+  total_tenants: number;
+  active_paying: number;
+  trialing: number;
+  suspended: number;
+  past_due: number;
+  mrr: number;
+  sync_error_stores: number;
+  sync_errors: number;
+  pending_sync_events: number;
+  server_time: string;
+}
+
+export interface SuperAdminUserRow {
+  id: string;
+  username: string;
+  display_name: string;
+  role: Role;
+  active: boolean;
+  created_at: string;
+}
+
+export interface SuperAdminTenantDetail {
+  tenant_id: string;
+  subscription: Subscription;
+  profile: {
+    store_name: string;
+    store_phone: string;
+    store_email: string;
+    owner_name: string;
+    owner_username: string;
+    branches_count: number;
+    users_count: number;
+    last_synced_at: string;
+  };
+  users: SuperAdminUserRow[];
+  sync_health: { conflicts: number; processing: number };
+  transactions: BillingTransaction[];
 }

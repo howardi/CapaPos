@@ -92,3 +92,21 @@ def require_roles(*roles: str):
         return user
 
     return dependency
+
+
+def user_is_super_admin(user: dict[str, Any]) -> bool:
+    """Platform-level flag, separate from the tenant owner_admin role."""
+    if user.get("is_super_admin"):
+        return True
+    settings = get_settings()
+    names = {name.strip().lower() for name in settings.super_admin_usernames.split(",") if name.strip()}
+    return (user.get("username") or "").lower() in names
+
+
+async def require_super_admin(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    if not user_is_super_admin(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Super admin access required",
+        )
+    return user
