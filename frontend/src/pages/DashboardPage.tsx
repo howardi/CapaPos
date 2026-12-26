@@ -11,18 +11,21 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { db } from '../db/dexie';
+import { useLowStockAlerts } from '../lib/lowStock';
 import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
-import { formatDateTime, formatMoney, startOfDayIso } from '../lib/utils';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import { formatDateTime, startOfDayIso } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
+import type { Sale } from '../lib/types';
 
 export function DashboardPage() {
   const { user, settings } = useAuth();
   const syncState = useSyncState();
   const counts = useSyncCounts();
   const canViewCosts = user!.role !== 'cashier';
-  const symbol = settings.currency_symbol;
-
+  
   const todaySales = useLiveQuery(async () => {
     const start = startOfDayIso();
     return db.sales.where('created_at').aboveOrEqual(start).filter((s) => s.status === 'completed').toArray();
@@ -34,14 +37,7 @@ export function DashboardPage() {
     0,
   );
 
-  const lowStock = useLiveQuery(
-    async () => {
-      const products = await db.products.toArray();
-      return products.filter((p) => p.quantity_on_hand <= p.reorder_level).sort((a, b) => a.quantity_on_hand - b.quantity_on_hand);
-    },
-    [],
-    [],
-  );
+  const alerts = useLowStockAlerts();
 
   const recentSales = useLiveQuery(
     () => db.sales.orderBy('created_at').reverse().limit(6).toArray(),
@@ -59,13 +55,33 @@ export function DashboardPage() {
       0,
     ) ?? 0;
 
-  const stats = [
-    { label: "Today's Sales", value: formatMoney(totalToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
+  const recentColumns: Column<Sale>[] = [
+    { key: 'receipt', header: 'Receipt', nowrap: true, render: (sale) => <span className="font-mono text-xs">{sale.receipt_no}</span> },
+    { key: 'time', header: 'Time', nowrap: true, render: (sale) => <span className="text-xs text-slate-400">{formatDateTime(sale.created_at)}</span> },
+    { key: 'customer', header: 'Customer', render: (sale) => sale.customer_name ?? 'Walk-in' },
+    { key: 'items', header: 'Items', align: 'right' as const, render: (sale) => sale.items.reduce((n, i) => n + i.qty, 0) },
+    {
+      key: 'total',
+      header: 'Total',
+      align: 'right' as const,
+      nowrap: true,
+      render: (sale) => <span className="font-semibold text-emerald-300">{formatCurrency(sale.total, settings)}</span>,
+    },
+  ];
+
+  const stats: { label: string; value: string; icon: typeof TrendingUp; tone: string; to?: string }[] = [
+    { label: "Today's Sales", value: formatCurrency(totalToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
     ...(canViewCosts
-      ? [{ label: 'Gross Profit Today', value: formatMoney(profitToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' }]
+      ? [{ label: 'Gross Profit Today', value: formatCurrency(profitToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' }]
       : []),
     { label: 'Devices In Stock', value: String(devicesInStock), icon: Smartphone, tone: 'text-sky-300 bg-sky-500/10' },
-    { label: 'Low-Stock Items', value: String(lowStock.length), icon: AlertTriangle, tone: lowStock.length > 0 ? 'text-amber-300 bg-amber-500/10' : 'text-slate-400 bg-navy-700' },
+    {
+      label: 'Low-Stock Items',
+      value: String(alerts.length),
+      icon: AlertTriangle,
+      tone: alerts.length > 0 ? 'text-amber-300 bg-amber-500/10' : 'text-slate-400 bg-navy-700',
+      to: '/inventory?tab=lowstock',
+    },
   ];
 
   return (
@@ -73,8 +89,8 @@ export function DashboardPage() {
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         {stats.map((stat) => {
           const Icon = stat.icon;
-          return (
-            <div key={stat.label} className="card flex items-center gap-4 p-4">
+          const content = (
+            <>
               <div className={`rounded-lg p-2.5 ${stat.tone}`}>
                 <Icon className="h-5 w-5" />
               </div>
@@ -82,6 +98,19 @@ export function DashboardPage() {
                 <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{stat.label}</div>
                 <div className="text-lg font-bold text-slate-100">{stat.value}</div>
               </div>
+            </>
+          );
+          return stat.to ? (
+            <Link
+              key={stat.label}
+              to={stat.to}
+              className="card flex items-center gap-4 p-4 transition-colors hover:border-navy-500"
+            >
+              {content}
+            </Link>
+          ) : (
+            <div key={stat.label} className="card flex items-center gap-4 p-4">
+              {content}
             </div>
           );
         })}
@@ -115,30 +144,25 @@ export function DashboardPage() {
               No sales yet. Open the POS terminal to record your first sale.
             </p>
           ) : (
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th className="th">Receipt</th>
-                  <th className="th">Time</th>
-                  <th className="th">Customer</th>
-                  <th className="th">Items</th>
-                  <th className="th text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentSales.map((sale) => (
-                  <tr key={sale.id} className="hover:bg-navy-800/50">
-                    <td className="td font-mono text-xs">{sale.receipt_no}</td>
-                    <td className="td">{formatDateTime(sale.created_at)}</td>
-                    <td className="td">{sale.customer_name ?? 'Walk-in'}</td>
-                    <td className="td">{sale.items.reduce((n, i) => n + i.qty, 0)}</td>
-                    <td className="td text-right font-semibold text-emerald-300">
-                      {formatMoney(sale.total, symbol)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ResponsiveTable
+              data={recentSales}
+              columns={recentColumns}
+              rowKey={(sale) => sale.id}
+              minWidth="620px"
+              mobileCard={(sale) => (
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-mono text-xs text-slate-300">{sale.receipt_no}</span>
+                    <span className="text-sm font-semibold text-emerald-300">{formatCurrency(sale.total, settings)}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                    <span>{formatDateTime(sale.created_at)}</span>
+                    <span>{sale.customer_name ?? 'Walk-in'}</span>
+                    <span>{sale.items.reduce((n, i) => n + i.qty, 0)} item{sale.items.reduce((n, i) => n + i.qty, 0) === 1 ? '' : 's'}</span>
+                  </div>
+                </div>
+              )}
+            />
           )}
         </div>
 
@@ -183,23 +207,30 @@ export function DashboardPage() {
           </div>
 
           <div className="card p-5">
-            <h2 className="mb-3 text-sm font-semibold text-slate-200">Low-Stock Accessories</h2>
-            {lowStock.length === 0 ? (
-              <p className="text-xs text-slate-500">All accessories are sufficiently stocked.</p>
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-200">Low Stock Alerts</h2>
+              <Link to="/inventory?tab=lowstock" className="text-xs text-emerald-400 hover:text-emerald-300">
+                View all
+              </Link>
+            </div>
+            {alerts.length === 0 ? (
+              <p className="text-xs text-slate-500">All accessories and device models are sufficiently stocked.</p>
             ) : (
               <ul className="space-y-2">
-                {lowStock.slice(0, 6).map((product) => (
-                  <li key={product.id} className="flex items-center justify-between rounded-lg bg-navy-800/60 px-3 py-2">
+                {alerts.slice(0, 6).map((alert) => (
+                  <li key={alert.key} className="flex items-center justify-between rounded-lg bg-navy-800/60 px-3 py-2">
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-slate-200">{product.name}</div>
-                      <div className="text-[10px] text-slate-500">SKU {product.sku}</div>
+                      <div className="truncate text-xs font-medium text-slate-200">{alert.name}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {alert.kind === 'accessory' ? `SKU ${alert.detail}` : 'Serialized model'}
+                      </div>
                     </div>
                     <span
                       className={`badge ${
-                        product.quantity_on_hand === 0 ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'
+                        alert.status === 'out' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'
                       }`}
                     >
-                      {product.quantity_on_hand} left
+                      {alert.status === 'out' ? 'Out of stock' : `${alert.qty_on_hand} left`}
                     </span>
                   </li>
                 ))}

@@ -27,13 +27,23 @@ export function SyncBadge() {
           ? RefreshCw
           : CheckCircle2;
 
-  const tone = !state.online
-    ? 'bg-slate-800 text-slate-300 border-slate-600'
+  const compact = !state.online
+    ? 'Offline'
     : counts.conflicts > 0
-      ? 'bg-red-950 text-red-300 border-red-500/40'
+      ? `Conflicts ${counts.conflicts}`
+      : state.phase !== 'idle'
+        ? 'Syncing'
+        : counts.pending > 0
+          ? `${counts.pending} pending`
+          : 'Synced';
+
+  const tone = !state.online
+    ? 'bg-slate-500/15 text-slate-400 border-slate-500/40'
+    : counts.conflicts > 0
+      ? 'bg-red-500/15 text-red-300 border-red-500/40'
       : counts.pending > 0 || state.phase !== 'idle'
-        ? 'bg-amber-950 text-amber-300 border-amber-500/40'
-        : 'bg-emerald-950 text-emerald-300 border-emerald-500/40';
+        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
 
   return (
     <button
@@ -41,8 +51,9 @@ export function SyncBadge() {
       title={state.lastSyncAt ? `Last synced: ${formatDateTime(state.lastSyncAt)}` : 'Not synced yet'}
       className={`badge cursor-pointer border px-2.5 py-1 text-xs ${tone}`}
     >
-      <Icon className={`h-3.5 w-3.5 ${state.phase !== 'idle' ? 'animate-spin' : ''}`} />
-      {label}
+      <Icon className={`h-3.5 w-3.5 shrink-0 ${state.phase !== 'idle' ? 'animate-spin' : ''}`} />
+      <span className="hidden sm:inline">{label}</span>
+      <span className="sm:hidden">{compact}</span>
     </button>
   );
 }

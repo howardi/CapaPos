@@ -1,21 +1,25 @@
 import { useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Download, KeyRound, Printer, Save, Store, Upload, UserPlus, Users } from 'lucide-react';
+import { Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Printer, Save, ShieldAlert, Store, Sun, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
+import { uuid } from '../lib/utils';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useSyncState } from '../context/SyncContext';
+import { useTheme } from '../context/ThemeContext';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
-import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { PrintSettings, Role, Sale, StoreSettings } from '../lib/types';
+import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
+import { ResponsiveTable } from '../components/ResponsiveTable';
+import { DEFAULT_PRINT_SETTINGS, CURRENCIES } from '../lib/types';
+import type { BankAccount, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'printing' | 'users'>('store');
+  const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail'>('store');
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-lg bg-navy-800 p-1 sm:w-[30rem]">
+      <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[54rem]">
         <button
           onClick={() => setTab('store')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -33,6 +37,30 @@ export function SettingsPage() {
           <Printer className="h-4 w-4" /> Printing &amp; Receipts
         </button>
         <button
+          onClick={() => setTab('templates')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'templates' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <LayoutTemplate className="h-4 w-4" /> Templates
+        </button>
+        <button
+          onClick={() => setTab('appearance')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'appearance' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Palette className="h-4 w-4" /> Appearance
+        </button>
+        <button
+          onClick={() => setTab('retail')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'retail' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <ShieldAlert className="h-4 w-4" /> Retail &amp; Safety
+        </button>
+        <button
           onClick={() => setTab('users')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
             tab === 'users' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
@@ -48,6 +76,12 @@ export function SettingsPage() {
         </div>
       ) : tab === 'printing' ? (
         <PrintingSettingsForm />
+      ) : tab === 'templates' ? (
+        <ReceiptTemplatesForm />
+      ) : tab === 'appearance' ? (
+        <AppearanceForm />
+      ) : tab === 'retail' ? (
+        <RetailSafetyForm />
       ) : (
         <UsersManagement />
       )}
@@ -55,35 +89,128 @@ export function SettingsPage() {
   );
 }
 
+async function resizeToDataUrl(file: File, maxSide: number): Promise<string> {
+  const dataUrl: string = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('read failed'));
+    reader.readAsDataURL(file);
+  });
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('decode failed'));
+    image.src = dataUrl;
+  });
+  if (Math.max(image.width, image.height) <= maxSide) return dataUrl;
+  const scale = maxSide / Math.max(image.width, image.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) return dataUrl;
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png');
+}
+
 function StoreSettingsForm() {
-  const { settings, refreshSettings } = useAuth();
+  const { settings, refreshSettings, user } = useAuth();
   const { toast } = useToast();
+  const editable = user!.role !== 'cashier';
   const [form, setForm] = useState({
     store_name: settings.store_name,
     branch_name: settings.branch_name,
+    store_logo_url: settings.store_logo_url ?? '',
+    tagline: settings.tagline ?? '',
     address: settings.address,
     phone: settings.phone,
+    phone_secondary: settings.phone_secondary ?? '',
+    email: settings.email ?? '',
+    website: settings.website ?? '',
+    tax_reg_no: settings.tax_reg_no ?? '',
+    currency_code: settings.currency_code ?? 'NGN',
     currency_symbol: settings.currency_symbol,
+    currency_decimal_places: settings.currency_decimal_places ?? 2,
+    bank_accounts: settings.bank_accounts ?? [],
     receipt_footer: settings.receipt_footer,
     warranty_terms: settings.warranty_terms,
     google_sheet_id: settings.google_sheet_id,
-    logo: settings.logo,
   });
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
 
-  function set<K extends keyof typeof form>(key: K, value: string) {
+  function set<K extends keyof typeof form>(key: K, value: string | number) {
     setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function onCurrencySelect(code: string) {
+    if (code === 'custom') {
+      set('currency_code', 'custom');
+      return;
+    }
+    const def = CURRENCIES.find((c) => c.code === code);
+    if (!def) return;
+    setForm((current) => ({
+      ...current,
+      currency_code: def.code,
+      currency_symbol: def.symbol,
+      currency_decimal_places: def.decimal_places,
+    }));
+  }
+
+  function updateAccount(id: string, patch: Partial<BankAccount>) {
+    setForm((current) => ({
+      ...current,
+      bank_accounts: current.bank_accounts.map((account) => (account.id === id ? { ...account, ...patch } : account)),
+    }));
+  }
+
+  function addAccount() {
+    setForm((current) => ({
+      ...current,
+      bank_accounts: [
+        ...current.bank_accounts,
+        {
+          id: uuid(),
+          bank_name: '',
+          account_name: '',
+          account_number: '',
+          is_default: current.bank_accounts.length === 0,
+          show_on_receipt: true,
+        },
+      ],
+    }));
+  }
+
+  function removeAccount(id: string) {
+    setForm((current) => ({ ...current, bank_accounts: current.bank_accounts.filter((account) => account.id !== id) }));
   }
 
   async function onLogoFile(file: File | undefined) {
     if (!file) return;
-    if (file.size > 300 * 1024) {
-      toast('error', 'Logo must be under 300 KB');
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type)) {
+      toast('error', 'Logo must be a PNG, JPG, WebP or SVG image');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => set('logo', String(reader.result ?? ''));
-    reader.readAsDataURL(file);
+    try {
+      if (file.type === 'image/svg+xml') {
+        if (file.size > 500 * 1024) {
+          toast('error', 'SVG logo must be under 500 KB');
+          return;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(new Error('Could not read the file'));
+          reader.readAsDataURL(file);
+        });
+        set('store_logo_url', dataUrl);
+        return;
+      }
+      set('store_logo_url', await resizeToDataUrl(file, 400));
+    } catch {
+      toast('error', 'Could not process that image');
+    }
   }
 
   async function submit(event: React.FormEvent) {
@@ -100,53 +227,243 @@ function StoreSettingsForm() {
     }
   }
 
+  if (!editable) {
+    return (
+      <div className="card border-amber-500/30 bg-amber-950/40 p-5 text-sm text-amber-200">
+        Store profile and branding can only be edited by the store manager or owner. Ask them to sign in to update
+        these details.
+      </div>
+    );
+  }
+
   return (
     <form onSubmit={submit} className="card grid gap-4 p-5 sm:grid-cols-2">
       <div>
-        <label className="label">Store name</label>
+        <label className="label">Store name *</label>
         <input className="input" value={form.store_name} onChange={(e) => set('store_name', e.target.value)} />
       </div>
       <div>
         <label className="label">Branch name</label>
         <input className="input" value={form.branch_name} onChange={(e) => set('branch_name', e.target.value)} />
       </div>
-      <div>
-        <label className="label">Address</label>
-        <input className="input" value={form.address} onChange={(e) => set('address', e.target.value)} />
+      <div className="sm:col-span-2">
+        <label className="label">Tagline / subtitle</label>
+        <input
+          className="input"
+          value={form.tagline}
+          onChange={(e) => set('tagline', e.target.value)}
+          placeholder="Phones, Apple Devices & Computers"
+        />
+      </div>
+      <div className="sm:col-span-2">
+        <label className="label">Store address</label>
+        <textarea
+          className="input min-h-16"
+          value={form.address}
+          onChange={(e) => set('address', e.target.value)}
+          placeholder={'Shop 12, Garrison Market,\nPort Harcourt'}
+        />
       </div>
       <div>
-        <label className="label">Phone</label>
+        <label className="label">Phone number</label>
         <input className="input" value={form.phone} onChange={(e) => set('phone', e.target.value)} />
       </div>
       <div>
-        <label className="label">Currency symbol</label>
-        <select className="input" value={form.currency_symbol} onChange={(e) => set('currency_symbol', e.target.value)}>
-          <option value="₦">₦ — Nigerian Naira</option>
-          <option value="$">$ — US Dollar</option>
-          <option value="€">€ — Euro</option>
-          <option value="£">£ — British Pound</option>
-          <option value="GH₵">GH₵ — Ghana Cedi</option>
-        </select>
+        <label className="label">Secondary / WhatsApp number</label>
+        <input className="input" value={form.phone_secondary} onChange={(e) => set('phone_secondary', e.target.value)} />
       </div>
       <div>
-        <label className="label">Store logo (PNG/JPG, max 300 KB)</label>
-        <div className="flex items-center gap-3">
-          {form.logo && <img src={form.logo} alt="logo" className="h-10 w-10 rounded-lg border border-navy-600 object-contain p-1" />}
-          <label className="btn-secondary cursor-pointer">
-            <Upload className="h-4 w-4" /> Choose file
+        <label className="label">Email address</label>
+        <input type="email" className="input" value={form.email} onChange={(e) => set('email', e.target.value)} />
+      </div>
+      <div>
+        <label className="label">Website / social handle</label>
+        <input
+          className="input"
+          value={form.website}
+          onChange={(e) => set('website', e.target.value)}
+          placeholder="@my_store or https://…"
+        />
+      </div>
+      <div>
+        <label className="label">Tax / business reg. no. (CAC, TIN)</label>
+        <input className="input" value={form.tax_reg_no} onChange={(e) => set('tax_reg_no', e.target.value)} />
+      </div>
+      <div>
+        <label className="label">Currency</label>
+        <select className="input" value={form.currency_code} onChange={(e) => onCurrencySelect(e.target.value)}>
+          {CURRENCIES.map((currency) => (
+            <option key={currency.code} value={currency.code}>
+              {currency.symbol} {currency.code} — {currency.name}
+            </option>
+          ))}
+          <option value="custom">Custom currency…</option>
+        </select>
+      </div>
+      {form.currency_code === 'custom' && (
+        <div className="grid grid-cols-2 gap-3 sm:col-span-2">
+          <div>
+            <label className="label">Custom symbol</label>
             <input
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={(e) => void onLogoFile(e.target.files?.[0])}
+              className="input"
+              value={form.currency_symbol}
+              onChange={(e) => set('currency_symbol', e.target.value)}
+              placeholder="e.g. C$"
             />
-          </label>
-          {form.logo && (
-            <button type="button" className="btn-ghost text-xs text-red-400" onClick={() => set('logo', '')}>
-              Remove
-            </button>
+          </div>
+          <div>
+            <label className="label">Decimal places</label>
+            <select
+              className="input"
+              value={form.currency_decimal_places}
+              onChange={(e) => set('currency_decimal_places', Number(e.target.value))}
+            >
+              <option value={0}>0 — whole units</option>
+              <option value={2}>2 — cents / kobo</option>
+            </select>
+          </div>
+        </div>
+      )}
+      <div className="sm:col-span-2">
+        <div className="label">Bank account details (shown on receipts)</div>
+        <div className="space-y-3">
+          {form.bank_accounts.map((account) => (
+            <div key={account.id} className="rounded-lg border border-navy-600 p-3">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="label">Bank name</label>
+                  <input
+                    className="input"
+                    value={account.bank_name}
+                    onChange={(e) => updateAccount(account.id, { bank_name: e.target.value })}
+                    placeholder="e.g. GTBank"
+                  />
+                </div>
+                <div>
+                  <label className="label">Account name</label>
+                  <input
+                    className="input"
+                    value={account.account_name}
+                    onChange={(e) => updateAccount(account.id, { account_name: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="label">Account number</label>
+                  <input
+                    className="input"
+                    value={account.account_number}
+                    onChange={(e) => updateAccount(account.id, { account_number: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-4">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-emerald-500"
+                    checked={account.is_default}
+                    onChange={(e) => updateAccount(account.id, { is_default: e.target.checked })}
+                  />
+                  Default account
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-emerald-500"
+                    checked={account.show_on_receipt}
+                    onChange={(e) => updateAccount(account.id, { show_on_receipt: e.target.checked })}
+                  />
+                  Show on receipts
+                </label>
+                <button
+                  type="button"
+                  className="btn-ghost ml-auto flex items-center gap-1 !px-2 !py-1 text-xs text-red-300 hover:text-red-200"
+                  onClick={() => removeAccount(account.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Remove
+                </button>
+              </div>
+            </div>
+          ))}
+          <button type="button" className="btn-secondary !py-1.5 text-xs" onClick={addAccount}>
+            + Add bank account
+          </button>
+        </div>
+      </div>
+      <div className="sm:col-span-2">
+        <div className="label">Store logo (PNG, JPG, WebP or SVG — resized to 400px)</div>
+        <div
+          className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-4 sm:flex-row ${
+            dragging ? 'border-emerald-400 bg-emerald-500/10' : 'border-navy-600 bg-navy-900/30'
+          }`}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            void onLogoFile(event.dataTransfer.files?.[0]);
+          }}
+        >
+          {form.store_logo_url ? (
+            <>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <span className="text-[10px] uppercase tracking-wide text-slate-500">Dark UI</span>
+                <span className="rounded-md border border-navy-600 bg-navy-900 p-1">
+                  <img src={form.store_logo_url} alt="" className="h-10 object-contain" />
+                </span>
+                <span className="text-[10px] uppercase tracking-wide text-slate-500">Light UI</span>
+                <span className="rounded-md border border-navy-600 bg-white p-1">
+                  <img src={form.store_logo_url} alt="" className="h-10 object-contain" />
+                </span>
+                <span className="text-[10px] uppercase tracking-wide text-slate-500">Receipt</span>
+                <span className="rounded-md border border-navy-600 bg-white p-1">
+                  <img
+                    src={form.store_logo_url}
+                    alt=""
+                    className="h-10 object-contain"
+                    style={{ filter: 'grayscale(100%) contrast(1.4)' }}
+                  />
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <label className="btn-secondary cursor-pointer !py-1.5 text-xs">
+                  <Upload className="h-3.5 w-3.5" /> Replace
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    className="hidden"
+                    onChange={(e) => void onLogoFile(e.target.files?.[0])}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn-ghost !py-1.5 text-xs text-red-400"
+                  onClick={() => set('store_logo_url', '')}
+                >
+                  Remove
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <Upload className="h-6 w-6 text-slate-500" />
+              <p className="text-center text-xs text-slate-500">Drag &amp; drop a logo here, or</p>
+              <label className="btn-secondary cursor-pointer !py-1.5 text-xs">
+                Choose file
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  className="hidden"
+                  onChange={(e) => void onLogoFile(e.target.files?.[0])}
+                />
+              </label>
+            </>
           )}
         </div>
+        <p className="mt-1 text-xs text-slate-500">Without a logo, receipts show the store name only.</p>
       </div>
       <div className="sm:col-span-2">
         <label className="label">Receipt footer</label>
@@ -184,6 +501,233 @@ function StoreSettingsForm() {
   );
 }
 
+function AppearanceForm() {
+  const { preference, setPreference } = useTheme();
+  const { refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [busy, setBusy] = useState<ThemePreference | null>(null);
+
+  const OPTIONS: Array<{ value: ThemePreference; label: string; hint: string; icon: typeof Moon }> = [
+    { value: 'dark', label: 'Dark', hint: 'Deep navy with emerald accents', icon: Moon },
+    { value: 'light', label: 'Light', hint: 'Slate-white surfaces, darker emerald', icon: Sun },
+    { value: 'system', label: 'System', hint: 'Follows the device theme', icon: Monitor },
+  ];
+
+  async function choose(value: ThemePreference) {
+    setPreference(value);
+    setBusy(value);
+    try {
+      await updateSettings({ theme: value });
+      await refreshSettings();
+      toast('success', 'Theme saved — applies on every device after sync');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save theme');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="card space-y-5 p-5">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-200">Appearance</h3>
+        <p className="mt-1 text-xs text-slate-400">
+          Applied instantly on this device and stored in tenant settings so every terminal follows. Printed
+          receipts and barcode labels always stay black-on-white.
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {OPTIONS.map((option) => {
+          const Icon = option.icon;
+          const active = preference === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              onClick={() => void choose(option.value)}
+              disabled={busy === option.value}
+              className={`flex flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors ${
+                active
+                  ? 'border-emerald-500 bg-emerald-500/10'
+                  : 'border-navy-600 bg-navy-800 hover:border-navy-500'
+              }`}
+            >
+              <div className="flex w-full items-center justify-between">
+                <Icon className={`h-5 w-5 ${active ? 'text-emerald-300' : 'text-slate-400'}`} />
+                {active && <span className="badge bg-emerald-500/15 text-emerald-300">active</span>}
+              </div>
+              <span className={`text-sm font-semibold ${active ? 'text-slate-100' : 'text-slate-200'}`}>
+                {option.label}
+              </span>
+              <span className="text-xs text-slate-400">{option.hint}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RetailSafetyForm() {
+  const { settings, refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [form, setForm] = useState({
+    auto_lock_minutes: settings.auto_lock_minutes ?? 15,
+    allow_negative_stock: settings.allow_negative_stock ?? false,
+    max_cashier_discount_pct: settings.max_cashier_discount_pct ?? '',
+    min_model_stock: settings.min_model_stock ?? 2,
+    vendor_credit_cashier_visible: settings.vendor_credit_cashier_visible ?? true,
+    vendor_credit_hide_financials: settings.vendor_credit_hide_financials ?? true,
+  });
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await updateSettings({
+        auto_lock_minutes: form.auto_lock_minutes,
+        allow_negative_stock: form.allow_negative_stock,
+        max_cashier_discount_pct:
+          form.max_cashier_discount_pct === '' ? null : Number(form.max_cashier_discount_pct),
+        min_model_stock: form.min_model_stock,
+        vendor_credit_cashier_visible: form.vendor_credit_cashier_visible,
+        vendor_credit_hide_financials: form.vendor_credit_hide_financials,
+      });
+      await refreshSettings();
+      toast('success', 'Retail & safety settings saved — will sync to the server');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save settings');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="card space-y-5 p-5">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-200">Retail &amp; Safety</h3>
+        <p className="mt-1 text-xs text-slate-400">
+          Safeguards that protect stock accuracy and cashier accountability on every terminal in this tenant.
+        </p>
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <label className="label">Idle auto-lock (minutes)</label>
+          <input
+            type="number"
+            min={1}
+            max={120}
+            className="input"
+            value={form.auto_lock_minutes}
+            onChange={(e) =>
+              setForm({ ...form, auto_lock_minutes: Math.min(120, Math.max(1, Number(e.target.value) || 1)) })
+            }
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Locks the POS screen after inactivity. The current cart is kept and restored after the PIN unlock.
+          </p>
+        </div>
+        <div>
+          <label className="label">Minimum serialized stock per model</label>
+          <input
+            type="number"
+            min={0}
+            max={50}
+            className="input"
+            value={form.min_model_stock}
+            onChange={(e) =>
+              setForm({ ...form, min_model_stock: Math.min(50, Math.max(0, Number(e.target.value) || 0)) })
+            }
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Default low-stock threshold for serialized devices (grouped by model + storage + branch). Can be
+            overridden per model from the Low Stock &amp; Restock tab.
+          </p>
+        </div>
+        <div>
+          <label className="label">Max cashier discount (%) — blank = no limit</label>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step="0.5"
+            className="input"
+            placeholder="e.g. 5"
+            value={form.max_cashier_discount_pct}
+            onChange={(e) => setForm({ ...form, max_cashier_discount_pct: e.target.value })}
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Discounts above this (or below the item cost price) require a manager/admin PIN override and are
+            recorded in the audit trail.
+          </p>
+        </div>
+        <div className="flex items-start gap-3 sm:pt-6">
+          <input
+            id="allow-negative"
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-emerald-500"
+            checked={form.allow_negative_stock}
+            onChange={(e) => setForm({ ...form, allow_negative_stock: e.target.checked })}
+          />
+          <div>
+            <label htmlFor="allow-negative" className="text-sm font-medium text-slate-300">
+              Allow negative stock
+            </label>
+            <p className="mt-1 text-xs text-slate-500">
+              Off by default: checkout is blocked when accessories would drop below zero. Serialized units that
+              are not in stock can never be sold, regardless of this setting.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-start gap-3">
+          <input
+            id="vc-cashier-visible"
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-emerald-500"
+            checked={form.vendor_credit_cashier_visible}
+            onChange={(e) => setForm({ ...form, vendor_credit_cashier_visible: e.target.checked })}
+          />
+          <div>
+            <label htmlFor="vc-cashier-visible" className="text-sm font-medium text-slate-300">
+              Cashiers can view the Vendor Credit tab
+            </label>
+            <p className="mt-1 text-xs text-slate-500">
+              Cashiers can look up vendor records, but only managers/admins can record items collected, mark
+              returns or export — those actions change stock.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-start gap-3">
+          <input
+            id="vc-hide-financials"
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-emerald-500"
+            checked={form.vendor_credit_hide_financials}
+            onChange={(e) => setForm({ ...form, vendor_credit_hide_financials: e.target.checked })}
+          />
+          <div>
+            <label htmlFor="vc-hide-financials" className="text-sm font-medium text-slate-300">
+              Hide vendor balances from cashiers
+            </label>
+            <p className="mt-1 text-xs text-slate-500">
+              When on, cashiers cannot see amounts paid, net balances or item values on vendor credit records.
+              Managers and admins always see full details.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex justify-end border-t border-navy-700 pt-4">
+        <button type="submit" className="btn-primary" disabled={busy}>
+          <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Safety Settings'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function BackupCard() {
   const { user, refreshSettings } = useAuth();
   const { toast } = useToast();
@@ -200,7 +744,7 @@ function BackupCard() {
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `capapos-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.download = `uchpos-backup-${new Date().toISOString().slice(0, 10)}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
       toast('success', 'Local backup downloaded — keep it somewhere safe');
@@ -227,7 +771,7 @@ function BackupCard() {
         action: 'backup_restored',
         entity_type: 'settings',
         after: { exported_at: (parsed as { exported_at?: string }).exported_at ?? '' },
-        reason: 'Local data replaced from a CapaPOS backup file',
+        reason: 'Local data replaced from a UchPOS backup file',
         actorId: user?.id ?? 'unknown',
         actorName: user?.display_name ?? 'Unknown',
       });
@@ -276,7 +820,21 @@ function BackupCard() {
         </div>
       </div>
 
-      <Modal open={pendingRestore !== null} onClose={() => setPendingRestore(null)} title="Restore backup?">
+      <Modal
+        open={pendingRestore !== null}
+        onClose={() => setPendingRestore(null)}
+        title="Restore backup?"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button className="btn-ghost" onClick={() => setPendingRestore(null)} disabled={restoring}>
+              Cancel
+            </button>
+            <button className="btn-danger" onClick={() => void confirmRestore()} disabled={restoring}>
+              {restoring ? 'Restoring…' : 'Replace local data'}
+            </button>
+          </div>
+        }
+      >
         <p className="text-sm text-slate-300">
           Restoring <span className="font-mono text-slate-100">{pendingRestore?.name}</span> will{' '}
           <strong className="text-amber-300">replace all local data</strong> on this device — products, sales, credit,
@@ -285,14 +843,6 @@ function BackupCard() {
         <p className="mt-2 text-xs text-slate-500">
           Pending (unsynced) events in the backup will sync to the server on the next sync. This cannot be undone.
         </p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button className="btn-ghost" onClick={() => setPendingRestore(null)} disabled={restoring}>
-            Cancel
-          </button>
-          <button className="btn-danger" onClick={() => void confirmRestore()} disabled={restoring}>
-            {restoring ? 'Restoring…' : 'Replace local data'}
-          </button>
-        </div>
       </Modal>
     </>
   );
@@ -349,6 +899,12 @@ const TEST_SALE: Sale = {
 
 const PRINT_TOGGLES: Array<{ key: keyof PrintSettings; label: string }> = [
   { key: 'show_logo', label: 'Store logo' },
+  { key: 'show_tagline', label: 'Tagline' },
+  { key: 'show_address', label: 'Address' },
+  { key: 'show_phone', label: 'Phone numbers' },
+  { key: 'show_email', label: 'Email' },
+  { key: 'show_website_or_social', label: 'Website / social handle' },
+  { key: 'show_tax_reg_no', label: 'Tax / business reg. no (A4 only)' },
   { key: 'show_cashier_name', label: 'Cashier name' },
   { key: 'show_customer_info', label: 'Customer info' },
   { key: 'show_imei_and_serial', label: 'IMEI / serial numbers' },
@@ -356,6 +912,10 @@ const PRINT_TOGGLES: Array<{ key: keyof PrintSettings; label: string }> = [
   { key: 'show_qr_code', label: 'QR code' },
   { key: 'show_trade_in_details', label: 'Trade-in / swap details' },
   { key: 'show_signature_line', label: 'Signature line (A4 only)' },
+  { key: 'show_bank_details_58', label: 'Bank details (58mm)' },
+  { key: 'show_bank_details_80', label: 'Bank details (80mm)' },
+  { key: 'show_bank_details_a4', label: 'Bank details (A4)' },
+  { key: 'show_bank_only_for_transfer_or_credit', label: 'Bank details only for transfer / credit sales' },
 ];
 
 function PrintingSettingsForm() {
@@ -426,15 +986,6 @@ function PrintingSettingsForm() {
             onChange={(e) => set('margin_mm', Math.min(20, Math.max(0, Number(e.target.value) || 0)))}
           />
         </div>
-        <div className="sm:col-span-2">
-          <label className="label">Header subtitle</label>
-          <input
-            className="input"
-            value={form.header_subtitle}
-            onChange={(e) => set('header_subtitle', e.target.value)}
-            placeholder="e.g. Authorized dealer of Apple, Samsung & accessories"
-          />
-        </div>
       </div>
 
       <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
@@ -492,9 +1043,9 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-navy-600 bg-navy-850 shadow-2xl">
+      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Test Receipt</h2>
           <div className="flex items-center gap-2">
@@ -514,7 +1065,477 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
         <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
           <div id="receipt-print-area" className="mx-auto space-y-4">
             {Array.from({ length: copies }).map((_, index) => (
-              <ReceiptView key={index} sale={TEST_SALE} format={format} settingsOverride={settingsOverride} />
+              <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
+                <ReceiptView sale={TEST_SALE} format={format} settingsOverride={settingsOverride} />
+              </ScaledPreview>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------ receipt templates ------------------------------ */
+
+function formatForPaper(paper: ReceiptPaperSize): PrintSettings['format'] {
+  return paper === '58mm' ? 'thermal_58mm' : paper === '80mm' ? 'thermal_80mm' : 'invoice_a4';
+}
+
+const TEMPLATE_SECTION_TOGGLES: Array<{ key: keyof ReceiptTemplate; label: string }> = [
+  { key: 'show_logo', label: 'Store logo' },
+  { key: 'show_tagline', label: 'Tagline' },
+  { key: 'show_address', label: 'Address' },
+  { key: 'show_phone', label: 'Phone numbers' },
+  { key: 'show_email', label: 'Email' },
+  { key: 'show_website_or_social', label: 'Website / social' },
+  { key: 'show_tax_reg_no', label: 'CAC / TIN (A4)' },
+  { key: 'show_cashier_name', label: 'Cashier name' },
+  { key: 'show_customer_info', label: 'Customer info' },
+  { key: 'show_imei_and_serial', label: 'IMEI / serial & battery' },
+  { key: 'show_trade_in_details', label: 'Trade-in / swap details' },
+  { key: 'show_warranty_terms', label: 'Warranty terms' },
+  { key: 'show_bank_details', label: 'Bank details' },
+  { key: 'show_qr_code', label: 'QR code' },
+  { key: 'show_signature_line', label: 'Signature line (A4)' },
+  { key: 'show_powered_by', label: '"Powered by UchPOS" badge' },
+];
+
+function newTemplateDraft(): ReceiptTemplate {
+  const ts = new Date().toISOString();
+  return {
+    id: uuid(),
+    name: 'Custom Template',
+    paper_size: '80mm',
+    header_alignment: 'left',
+    font_style: 'sans',
+    font_scale: 'Normal',
+    margin_mm: 4,
+    accent_color: '#10b981',
+    show_logo: true,
+    show_tagline: true,
+    show_address: true,
+    show_phone: true,
+    show_email: true,
+    show_website_or_social: true,
+    show_tax_reg_no: true,
+    show_cashier_name: true,
+    show_customer_info: true,
+    show_imei_and_serial: true,
+    show_trade_in_details: true,
+    show_warranty_terms: true,
+    show_bank_details: true,
+    show_qr_code: true,
+    show_signature_line: true,
+    show_powered_by: true,
+    top_notice: '',
+    warranty_box: '',
+    footer_note: '',
+    is_default: false,
+    created_at: ts,
+    updated_at: ts,
+  };
+}
+
+function ReceiptTemplatesForm() {
+  const { settings, refreshSettings, user } = useAuth();
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<ReceiptTemplate | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [printTest, setPrintTest] = useState<ReceiptTemplate | null>(null);
+  const editable = user!.role !== 'cashier';
+
+  const templates = settings.receipt_templates ?? [];
+
+  async function persist(next: ReceiptTemplate[]) {
+    setBusy(true);
+    try {
+      await updateSettings({ receipt_templates: next });
+      await refreshSettings();
+      toast('success', 'Receipt templates saved — will sync to the server');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save templates');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function setDefault(id: string) {
+    const ts = new Date().toISOString();
+    await persist(templates.map((template) => ({ ...template, is_default: template.id === id, updated_at: ts })));
+  }
+
+  async function duplicate(template: ReceiptTemplate) {
+    const ts = new Date().toISOString();
+    await persist([
+      ...templates,
+      {
+        ...template,
+        id: uuid(),
+        name: `${template.name} Copy`,
+        is_default: false,
+        built_in: undefined,
+        created_at: ts,
+        updated_at: ts,
+      },
+    ]);
+  }
+
+  async function remove(id: string) {
+    await persist(templates.filter((template) => template.id !== id));
+  }
+
+  if (!editable) {
+    return (
+      <div className="card border-amber-500/30 bg-amber-950/40 p-5 text-sm text-amber-200">
+        Receipt templates can only be managed by the store manager or owner. Ask them to sign in to update these
+        settings.
+      </div>
+    );
+  }
+
+  return (
+    <div className="card space-y-4 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-200">Receipt Templates</h3>
+          <p className="mt-1 text-xs text-slate-400">
+            Preset and custom receipt designs. The default template is used for sale receipts and reprints.
+          </p>
+        </div>
+        <button className="btn-primary !py-1.5 text-xs" onClick={() => setCreating(true)} disabled={busy}>
+          + New Template
+        </button>
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        {templates.map((template) => (
+          <div
+            key={template.id}
+            className={`rounded-lg border p-4 ${
+              template.is_default ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-navy-600'
+            }`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-200">
+                  <span className="truncate">{template.name}</span>
+                  {template.built_in && (
+                    <span className="rounded-full bg-navy-700 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-400">
+                      Built-in
+                    </span>
+                  )}
+                  {template.is_default && (
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
+                      Default
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 text-xs capitalize text-slate-500">
+                  {template.paper_size} • {template.header_alignment} header • {template.font_style}
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                {!template.is_default && (
+                  <button
+                    className="btn-secondary !px-2 !py-1 text-[11px]"
+                    onClick={() => setDefault(template.id)}
+                    disabled={busy}
+                  >
+                    Set as Default
+                  </button>
+                )}
+                <button
+                  className="btn-secondary !px-2 !py-1 text-[11px]"
+                  onClick={() => duplicate(template)}
+                  disabled={busy}
+                >
+                  Duplicate
+                </button>
+                <button className="btn-secondary !px-2 !py-1 text-[11px]" onClick={() => setEditing(template)}>
+                  Edit
+                </button>
+                <button className="btn-secondary !px-2 !py-1 text-[11px]" onClick={() => setPrintTest(template)}>
+                  Print Test
+                </button>
+                <button
+                  className="btn-ghost !px-2 !py-1 text-[11px] text-red-300 hover:text-red-200"
+                  onClick={() => remove(template.id)}
+                  disabled={busy}
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+      {templates.length === 0 && (
+        <p className="rounded-lg border border-navy-600 bg-navy-900/40 p-4 text-xs text-slate-500">
+          No templates yet. Create one, or reload the app to restore the built-in presets.
+        </p>
+      )}
+
+      {(creating || editing) && (
+        <TemplateEditorModal
+          initial={editing}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+        />
+      )}
+      {printTest && (
+        <TemplateTestModal template={printTest} onClose={() => setPrintTest(null)} />
+      )}
+    </div>
+  );
+}
+
+function TemplateEditorModal({ initial, onClose }: { initial: ReceiptTemplate | null; onClose: () => void }) {
+  const { settings, refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [form, setForm] = useState<ReceiptTemplate>(initial ?? newTemplateDraft());
+  const [busy, setBusy] = useState(false);
+  const isA4 = form.paper_size === 'A4';
+  const previewFormat = formatForPaper(form.paper_size);
+  const previewSettings: StoreSettings = {
+    ...settings,
+    print: { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) },
+  };
+
+  function set<K extends keyof ReceiptTemplate>(key: K, value: ReceiptTemplate[K]) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function save() {
+    if (!form.name.trim()) {
+      toast('error', 'Template name is required');
+      return;
+    }
+    setBusy(true);
+    try {
+      const list = settings.receipt_templates ?? [];
+      const exists = list.some((template) => template.id === form.id);
+      const ts = new Date().toISOString();
+      const next = exists
+        ? list.map((template) =>
+            template.id === form.id ? { ...form, built_in: undefined, updated_at: ts } : template,
+          )
+        : [...list, { ...form, updated_at: ts }];
+      await updateSettings({ receipt_templates: next });
+      await refreshSettings();
+      toast('success', initial ? 'Template updated' : 'Template created');
+      onClose();
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save template');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="animate-sheet-up relative flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
+        <div className="flex items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
+          <h2 className="text-sm font-semibold text-slate-100">{initial ? 'Edit Template' : 'New Template'}</h2>
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
+            ×
+          </button>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 lg:flex-row">
+          <div className="min-w-0 flex-1 space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="label">Template name</label>
+                <input className="input" value={form.name} onChange={(e) => set('name', e.target.value)} />
+              </div>
+              <div>
+                <label className="label">Paper size</label>
+                <select
+                  className="input"
+                  value={form.paper_size}
+                  onChange={(e) => set('paper_size', e.target.value as ReceiptPaperSize)}
+                >
+                  <option value="58mm">Thermal 58mm</option>
+                  <option value="80mm">Thermal 80mm</option>
+                  <option value="A4">Invoice A4</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Header alignment</label>
+                <select
+                  className="input"
+                  value={form.header_alignment}
+                  onChange={(e) => set('header_alignment', e.target.value as ReceiptTemplate['header_alignment'])}
+                >
+                  <option value="left">Left</option>
+                  <option value="center">Center</option>
+                  <option value="split">Split (logo left, info right)</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Font style</label>
+                <select
+                  className="input"
+                  value={form.font_style}
+                  onChange={(e) => set('font_style', e.target.value as ReceiptTemplate['font_style'])}
+                >
+                  <option value="sans">Clean Sans</option>
+                  <option value="mono">Thermal Monospace</option>
+                  <option value="serif">Classic Serif</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Font scale</label>
+                <select
+                  className="input"
+                  value={form.font_scale}
+                  onChange={(e) => set('font_scale', e.target.value as ReceiptTemplate['font_scale'])}
+                >
+                  <option value="Compact">Compact</option>
+                  <option value="Normal">Normal</option>
+                  <option value="Large">Large</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Page margins (mm)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  className="input"
+                  value={form.margin_mm}
+                  onChange={(e) => set('margin_mm', Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label className="label">Accent colour (A4 only)</label>
+                <input
+                  type="color"
+                  className="h-9 w-full cursor-pointer rounded border border-navy-600 bg-navy-800 p-1"
+                  value={form.accent_color}
+                  disabled={!isA4}
+                  onChange={(e) => set('accent_color', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="label">Sections</div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {TEMPLATE_SECTION_TOGGLES.map((toggle) => (
+                  <label key={toggle.key} className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-emerald-500"
+                      checked={form[toggle.key] as boolean}
+                      onChange={(e) => set(toggle.key, e.target.checked as never)}
+                    />
+                    {toggle.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-3">
+              <div>
+                <label className="label">Top notice (above the items)</label>
+                <textarea
+                  className="input min-h-[52px]"
+                  value={form.top_notice}
+                  onChange={(e) => set('top_notice', e.target.value)}
+                  placeholder="e.g. Prices include VAT. Keep your receipt."
+                />
+              </div>
+              <div>
+                <label className="label">Warranty box (replaces standard warranty text)</label>
+                <textarea
+                  className="input min-h-[52px]"
+                  value={form.warranty_box}
+                  onChange={(e) => set('warranty_box', e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label">Footer thank-you note</label>
+                <textarea
+                  className="input min-h-[52px]"
+                  value={form.footer_note}
+                  onChange={(e) => set('footer_note', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 border-t border-navy-700 pt-4">
+              <button className="btn-primary" onClick={save} disabled={busy}>
+                <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Template'}
+              </button>
+              <button className="btn-secondary" onClick={onClose}>
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div className="shrink-0 lg:w-[420px]">
+            <div className="label">Live preview</div>
+            <div id="receipt-print-area" className="mt-2 max-h-[70vh] space-y-4 overflow-y-auto rounded-lg bg-navy-800/40 p-4">
+              <ScaledPreview width={RECEIPT_WIDTH_PX[previewFormat]}>
+                <ReceiptView
+                  sale={TEST_SALE}
+                  format={previewFormat}
+                  settingsOverride={previewSettings}
+                  template={form}
+                />
+              </ScaledPreview>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TemplateTestModal({ template, onClose }: { template: ReceiptTemplate; onClose: () => void }) {
+  const { settings } = useAuth();
+  const [copies, setCopies] = useState(1);
+  const format = formatForPaper(template.paper_size);
+  const previewSettings: StoreSettings = {
+    ...settings,
+    print: { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) },
+  };
+
+  const printNow = () => {
+    setCopies(previewSettings.print.copies);
+    setTimeout(() => {
+      window.print();
+      setCopies(1);
+    }, 200);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
+          <h2 className="text-sm font-semibold text-slate-100">Test Print — {template.name}</h2>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-500">{template.paper_size}</span>
+            <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={printNow}>
+              <Printer className="h-3.5 w-3.5" /> Print{copies > 1 ? ` ×${copies}` : ''}
+            </button>
+            <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
+              ×
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
+          <div id="receipt-print-area" className="mx-auto space-y-4">
+            {Array.from({ length: copies }).map((_, index) => (
+              <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
+                <ReceiptView sale={TEST_SALE} format={format} settingsOverride={previewSettings} template={template} />
+              </ScaledPreview>
             ))}
           </div>
         </div>
@@ -592,48 +1613,83 @@ function UsersManagement() {
           </button>
         </div>
 
-        <table className="w-full">
-          <thead>
-            <tr>
-              <th className="th">Name</th>
-              <th className="th">Username</th>
-              <th className="th">Role</th>
-              <th className="th">Status</th>
-              <th className="th" />
-            </tr>
-          </thead>
-          <tbody>
-            {merged.map((u) => (
-              <tr key={u.id} className="hover:bg-navy-800/50">
-                <td className="td">
-                  <span className="text-slate-200">{u.display_name}</span>
+        <ResponsiveTable
+          data={merged}
+          columns={[
+            {
+              key: 'name',
+              header: 'Name',
+              render: (u) => (
+                <span className="text-slate-200">
+                  {u.display_name}
                   {u.id === user!.id && <span className="badge ml-2 bg-navy-700 text-slate-400">you</span>}
-                </td>
-                <td className="td font-mono text-xs">{u.username}</td>
-                <td className="td">
-                  <span className="badge bg-navy-700 text-slate-300">{u.role.replace('_', ' ')}</span>
-                </td>
-                <td className="td">
-                  <span className={`badge ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
-                    {u.active ? 'active' : 'disabled'}
-                  </span>
-                </td>
-                <td className="td text-right">
-                  <button
-                    className="btn-ghost !py-0.5 text-xs"
-                    onClick={() => {
-                      setEditUser(u);
-                      setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
-                    }}
-                  >
-                    <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {merged.length === 0 && <p className="py-6 text-center text-xs text-slate-500">No staff accounts cached on this terminal yet.</p>}
+                </span>
+              ),
+            },
+            { key: 'username', header: 'Username', nowrap: true, render: (u) => <span className="font-mono text-xs">{u.username}</span> },
+            {
+              key: 'role',
+              header: 'Role',
+              render: (u) => <span className="badge bg-navy-700 text-slate-300">{u.role.replace('_', ' ')}</span>,
+            },
+            {
+              key: 'status',
+              header: 'Status',
+              nowrap: true,
+              render: (u) => (
+                <span className={`badge ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
+                  {u.active ? 'active' : 'disabled'}
+                </span>
+              ),
+            },
+            {
+              key: 'actions',
+              header: '',
+              align: 'right' as const,
+              nowrap: true,
+              render: (u) => (
+                <button
+                  className="btn-ghost !py-0.5 text-xs"
+                  onClick={() => {
+                    setEditUser(u);
+                    setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
+                  }}
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
+                </button>
+              ),
+            },
+          ]}
+          rowKey={(u) => u.id}
+          minWidth="640px"
+          emptyState={<p className="py-6 text-center text-xs text-slate-500">No staff accounts cached on this terminal yet.</p>}
+          mobileCard={(u) => (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-sm font-medium text-slate-200">{u.display_name}</span>
+                  {u.id === user!.id && <span className="badge ml-2 bg-navy-700 text-slate-400">you</span>}
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500">{u.username}</div>
+                </div>
+                <span className={`badge shrink-0 ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
+                  {u.active ? 'active' : 'disabled'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="badge bg-navy-700 text-slate-300">{u.role.replace('_', ' ')}</span>
+                <button
+                  className="btn-secondary !px-3 !py-1.5 text-xs"
+                  onClick={() => {
+                    setEditUser(u);
+                    setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
+                  }}
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
+                </button>
+              </div>
+            </div>
+          )}
+        />
       </div>
 
       {showAdd && (

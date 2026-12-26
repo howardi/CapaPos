@@ -6,8 +6,10 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import type { Customer, TradeInDetail } from '../lib/types';
-import { formatDate, formatDateTime, formatMoney, warrantyStatus } from '../lib/utils';
+import { formatDate, formatDateTime, warrantyStatus } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 
 interface TradeInRow extends TradeInDetail {
   receipt_no: string;
@@ -17,8 +19,7 @@ interface TradeInRow extends TradeInDetail {
 export function CustomersPage() {
   const { settings } = useAuth();
   const { toast } = useToast();
-  const symbol = settings.currency_symbol;
-  const [search, setSearch] = useState('');
+    const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Customer | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
@@ -79,10 +80,68 @@ export function CustomersPage() {
     );
   }
 
+  const columns: Column<Customer>[] = [
+    {
+      key: 'customer',
+      header: 'Customer',
+      render: (customer) => (
+        <div>
+          <div className="font-medium text-slate-200">{customer.name}</div>
+          {customer.email && <div className="text-[10px] text-slate-500">{customer.email}</div>}
+        </div>
+      ),
+    },
+    {
+      key: 'phone',
+      header: 'Phone',
+      nowrap: true,
+      render: (customer) =>
+        customer.phone ? (
+          <span className="flex items-center gap-1.5 text-xs text-slate-300">
+            <Phone className="h-3 w-3 text-slate-500" /> {customer.phone}
+          </span>
+        ) : (
+          <span className="text-xs text-slate-600">—</span>
+        ),
+    },
+    {
+      key: 'devices',
+      header: 'Devices',
+      align: 'right',
+      render: (customer) => <span className="text-sm text-slate-300">{summary.get(customer.id)?.deviceCount ?? 0}</span>,
+    },
+    {
+      key: 'purchases',
+      header: 'Purchases',
+      align: 'right',
+      render: (customer) => <span className="text-sm text-slate-300">{summary.get(customer.id)?.purchaseCount ?? 0}</span>,
+    },
+    {
+      key: 'spend',
+      header: 'Total spend',
+      align: 'right',
+      nowrap: true,
+      render: (customer) => (
+        <span className="font-semibold text-emerald-300">{formatCurrency(summary.get(customer.id)?.totalSpend ?? 0, settings)}</span>
+      ),
+    },
+    {
+      key: 'warranty',
+      header: 'Active warranties',
+      align: 'right',
+      render: (customer) =>
+        summary.get(customer.id)?.activeWarranties ? (
+          <span className="badge bg-emerald-500/15 text-emerald-300">{summary.get(customer.id)?.activeWarranties}</span>
+        ) : (
+          <span className="text-xs text-slate-600">—</span>
+        ),
+    },
+  ];
+
   return (
     <div className="space-y-4">
       <div className="card">
-        <div className="flex items-center gap-2 border-b border-navy-700 p-3">
+        <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:items-center">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
             <input
@@ -97,57 +156,40 @@ export function CustomersPage() {
           </button>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px]">
-            <thead>
-              <tr>
-                <th className="th">Customer</th>
-                <th className="th">Phone</th>
-                <th className="th">Devices</th>
-                <th className="th text-right">Purchases</th>
-                <th className="th text-right">Total spend</th>
-                <th className="th text-right">Active warranties</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((customer) => {
-                const s = summary.get(customer.id);
-                return (
-                  <tr key={customer.id} className="cursor-pointer hover:bg-navy-800/50" onClick={() => setSelected(customer)}>
-                    <td className="td">
-                      <div className="font-medium text-slate-200">{customer.name}</div>
-                      {customer.email && <div className="text-[10px] text-slate-500">{customer.email}</div>}
-                    </td>
-                    <td className="td">
-                      {customer.phone ? (
-                        <span className="flex items-center gap-1.5 text-xs text-slate-300">
-                          <Phone className="h-3 w-3 text-slate-500" /> {customer.phone}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-slate-600">—</span>
-                      )}
-                    </td>
-                    <td className="td text-sm text-slate-300">{s?.deviceCount ?? 0}</td>
-                    <td className="td text-right text-sm text-slate-300">{s?.purchaseCount ?? 0}</td>
-                    <td className="td text-right font-semibold text-emerald-300">
-                      {formatMoney(s?.totalSpend ?? 0, symbol)}
-                    </td>
-                    <td className="td text-right">
-                      {s?.activeWarranties ? (
-                        <span className="badge bg-emerald-500/15 text-emerald-300">{s.activeWarranties}</span>
-                      ) : (
-                        <span className="text-xs text-slate-600">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {filtered.length === 0 && (
-            <p className="px-3 py-8 text-center text-xs text-slate-500">No customers match the current search.</p>
-          )}
-        </div>
+        <ResponsiveTable
+          data={filtered}
+          columns={columns}
+          rowKey={(customer) => customer.id}
+          minWidth="820px"
+          emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">No customers match the current search.</p>}
+          mobileCard={(customer) => {
+            const s = summary.get(customer.id);
+            return (
+              <div className="cursor-pointer" onClick={() => setSelected(customer)}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-slate-100">{customer.name}</div>
+                    <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                      {customer.phone || 'No phone'}
+                      {customer.email ? ` • ${customer.email}` : ''}
+                    </div>
+                  </div>
+                  <span className="badge shrink-0 bg-emerald-500/15 text-emerald-300">
+                    {s?.activeWarranties ?? 0} active
+                  </span>
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-x-2 gap-y-1 text-xs">
+                  <span className="text-slate-500">Devices</span>
+                  <span className="text-slate-500">Purchases</span>
+                  <span className="text-slate-500">Total spend</span>
+                  <span className="text-slate-300">{s?.deviceCount ?? 0}</span>
+                  <span className="text-slate-300">{s?.purchaseCount ?? 0}</span>
+                  <span className="font-semibold text-emerald-300">{formatCurrency(s?.totalSpend ?? 0, settings)}</span>
+                </div>
+              </div>
+            );
+          }}
+        />
       </div>
 
       <CustomerFormModal open={showAdd} onClose={() => setShowAdd(false)} />
@@ -176,8 +218,7 @@ export function CustomersPage() {
 
 function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer; onClose: () => void; onEdit: () => void }) {
   const { settings } = useAuth();
-  const symbol = settings.currency_symbol;
-
+  
   const sales = useLiveQuery(() => db.sales.toArray(), [], []);
   const units = useLiveQuery(() => db.serialized_units.toArray(), [], []);
 
@@ -231,7 +272,7 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
         <div className="card p-4 lg:col-span-2">
           <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Summary</h3>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Stat label="Total spend" value={formatMoney(totalSpend, symbol)} />
+            <Stat label="Total spend" value={formatCurrency(totalSpend, settings)} />
             <Stat label="Purchases" value={String(customerSales.length)} />
             <Stat label="Devices owned" value={String(deviceUnits.length)} />
             <Stat
@@ -246,15 +287,16 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
           {deviceUnits.length === 0 ? (
             <p className="text-xs text-slate-500">No devices recorded for this customer yet.</p>
           ) : (
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th className="th">Device</th>
-                  <th className="th">IMEI / Serial</th>
-                  <th className="th">Purchased</th>
-                  <th className="th">Warranty</th>
-                </tr>
-              </thead>
+            <div className="overflow-x-auto">
+              <table className="w-full" style={{ minWidth: '480px' }}>
+                <thead>
+                  <tr>
+                    <th className="th">Device</th>
+                    <th className="th">IMEI / Serial</th>
+                    <th className="th">Purchased</th>
+                    <th className="th">Warranty</th>
+                  </tr>
+                </thead>
               <tbody>
                 {deviceUnits.map((u) => {
                   const status = warrantyStatus(soldAtByUnit.get(u.id), u.warranty_months);
@@ -284,8 +326,9 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
 
@@ -304,7 +347,7 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
                   </div>
                   <div className="mt-1 flex justify-between text-[11px] text-slate-500">
                     <span>{formatDate(t.date)}</span>
-                    <span className="font-semibold text-slate-300">{formatMoney(t.agreed_value, symbol)}</span>
+                    <span className="font-semibold text-slate-300">{formatCurrency(t.agreed_value, settings)}</span>
                   </div>
                 </div>
               ))}
@@ -341,7 +384,7 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
                       <div className="text-[10px] text-slate-500">{formatDateTime(s.created_at)}</div>
                     </div>
                     <div className="text-right">
-                      <div className="font-semibold text-emerald-300">{formatMoney(s.total, symbol)}</div>
+                      <div className="font-semibold text-emerald-300">{formatCurrency(s.total, settings)}</div>
                       <div className="text-[10px] text-slate-500">{s.items.length} item{s.items.length === 1 ? '' : 's'}</div>
                     </div>
                   </div>
@@ -421,8 +464,22 @@ function CustomerFormModal({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={customer ? `Edit ${customer.name}` : 'Add Customer'}>
-      <form onSubmit={submit} className="space-y-3">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={customer ? `Edit ${customer.name}` : 'Add Customer'}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="customer-form" className="btn-primary" disabled={busy || !name.trim()}>
+            {busy ? 'Saving…' : customer ? 'Save Changes' : 'Add Customer'}
+          </button>
+        </div>
+      }
+    >
+      <form id="customer-form" onSubmit={submit} className="space-y-3">
         <div>
           <label className="label">Name *</label>
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
@@ -440,14 +497,6 @@ function CustomerFormModal({
           <input className="input" value={address} onChange={(e) => setAddress(e.target.value)} />
         </div>
         {error && <p className="text-xs text-red-300">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn-primary" disabled={busy || !name.trim()}>
-            {busy ? 'Saving…' : customer ? 'Save Changes' : 'Add Customer'}
-          </button>
-        </div>
       </form>
     </Modal>
   );

@@ -19,7 +19,8 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { api, ApiError } from '../services/api';
 import { EmptyState } from '../components/EmptyState';
-import { formatMoney } from '../lib/utils';
+import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import { formatCurrency } from '../utils/currency';
 import type { CarrierLock, Product, Sale, SerializedUnit, UnitCondition } from '../lib/types';
 
 /* ------------------------------ shared parsing ------------------------------ */
@@ -183,7 +184,7 @@ function exportWorkbook(
   const completed = sales.filter((s) => s.status === 'completed');
   const gross = completed.reduce((sum, s) => sum + s.total, 0);
   const summary = [
-    ['CapaPOS Export'],
+    ['UchPOS Export'],
     ['Store', settings.store_name],
     ['Branch', settings.branch_name],
     ['Generated', new Date().toISOString()],
@@ -216,7 +217,7 @@ function exportWorkbook(
   const productRows = [
     productHeaders,
     ...products.map((p) =>
-      productHeaders.map((h) => (h === 'compatible_models' ? p.compatible_models.join(', ') : (p as unknown as Record<string, unknown>)[h] ?? '')),
+      productHeaders.map((h) => (h === 'compatible_models' ? (p.compatible_models ?? []).join(', ') : (p as unknown as Record<string, unknown>)[h] ?? '')),
     ),
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(productRows), 'Accessories');
@@ -229,7 +230,7 @@ function exportWorkbook(
   }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(paymentRows), 'Payments');
 
-  XLSX.writeFile(wb, `capapos-export-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `uchpos-export-${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
 function downloadTemplate(kind: 'serialized' | 'accessory'): void {
@@ -240,7 +241,7 @@ function downloadTemplate(kind: 'serialized' | 'accessory'): void {
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Serialized Units');
-    XLSX.writeFile(wb, 'capapos-serialized-import-template.xlsx');
+    XLSX.writeFile(wb, 'uchpos-serialized-import-template.xlsx');
   } else {
     const rows = [
       ['sku', 'barcode', 'name', 'category', 'compatible_models', 'cost_price', 'selling_price', 'quantity_on_hand', 'reorder_level', 'branch_name'],
@@ -250,7 +251,7 @@ function downloadTemplate(kind: 'serialized' | 'accessory'): void {
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Accessories');
-    XLSX.writeFile(wb, 'capapos-accessories-import-template.xlsx');
+    XLSX.writeFile(wb, 'uchpos-accessories-import-template.xlsx');
   }
 }
 
@@ -409,6 +410,64 @@ export function ImportExportPage() {
 
   const okCount = preview.filter((r) => r.ok).length;
   const errorCount = preview.length - okCount;
+
+  interface PreviewRowView {
+    row: PreviewRow;
+    index: number;
+  }
+  const previewViews = useMemo<PreviewRowView[]>(() => preview.slice(0, 50).map((row, index) => ({ row, index })), [preview]);
+
+  const previewColumns: Column<PreviewRowView>[] = [
+    { key: 'idx', header: '#', nowrap: true, render: (v) => <span className="text-slate-500">{v.index + 1}</span> },
+    ...(type === 'serialized'
+      ? ([
+          { key: 'brand', header: 'Brand', render: (v: PreviewRowView) => (v.row as SerializedPreviewRow).brand },
+          { key: 'model', header: 'Model', render: (v: PreviewRowView) => (v.row as SerializedPreviewRow).model },
+          {
+            key: 'imei',
+            header: 'IMEI 1',
+            nowrap: true,
+            render: (v: PreviewRowView) => <span className="font-mono">{(v.row as SerializedPreviewRow).imei_1}</span>,
+          },
+          {
+            key: 'price',
+            header: 'Price',
+            align: 'right' as const,
+            render: (v: PreviewRowView) => formatCurrency((v.row as SerializedPreviewRow).selling_price, settings ?? undefined),
+          },
+        ] as Column<PreviewRowView>[])
+      : ([
+          {
+            key: 'sku',
+            header: 'SKU',
+            nowrap: true,
+            render: (v: PreviewRowView) => <span className="font-mono">{(v.row as AccessoryPreviewRow).sku}</span>,
+          },
+          { key: 'name', header: 'Name', render: (v: PreviewRowView) => (v.row as AccessoryPreviewRow).name },
+          { key: 'qty', header: 'Qty', align: 'right' as const, render: (v: PreviewRowView) => String((v.row as AccessoryPreviewRow).quantity_on_hand) },
+          {
+            key: 'price',
+            header: 'Price',
+            align: 'right' as const,
+            render: (v: PreviewRowView) => formatCurrency((v.row as AccessoryPreviewRow).selling_price, settings ?? undefined),
+          },
+        ] as Column<PreviewRowView>[])),
+    {
+      key: 'status',
+      header: 'Status',
+      nowrap: true,
+      render: (v) =>
+        v.row.ok ? (
+          <span className="badge bg-emerald-500/15 text-emerald-300">
+            <CheckCircle2 className="mr-1 inline h-3 w-3" /> OK
+          </span>
+        ) : (
+          <span className="badge bg-red-500/15 text-red-300">
+            <XCircle className="mr-1 inline h-3 w-3" /> {v.row.error}
+          </span>
+        ),
+    },
+  ];
 
   const commit = async () => {
     if (!settings || !type || okCount === 0) return;
@@ -698,63 +757,44 @@ export function ImportExportPage() {
                   ))}
                 </div>
 
-                <div className="overflow-x-auto rounded-lg border border-navy-700">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="bg-navy-800">
-                        <th className="th">#</th>
-                        {type === 'serialized' ? (
-                          <>
-                            <th className="th">Brand</th>
-                            <th className="th">Model</th>
-                            <th className="th">IMEI 1</th>
-                            <th className="th">Price</th>
-                          </>
-                        ) : (
-                          <>
-                            <th className="th">SKU</th>
-                            <th className="th">Name</th>
-                            <th className="th">Qty</th>
-                            <th className="th">Price</th>
-                          </>
-                        )}
-                        <th className="th">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {preview.slice(0, 50).map((r, i) => (
-                        <tr key={i}>
-                          <td className="td">{i + 1}</td>
-                          {type === 'serialized' ? (
-                            <>
-                              <td className="td">{(r as SerializedPreviewRow).brand}</td>
-                              <td className="td">{(r as SerializedPreviewRow).model}</td>
-                              <td className="td font-mono">{(r as SerializedPreviewRow).imei_1}</td>
-                              <td className="td">{formatMoney((r as SerializedPreviewRow).selling_price, settings!.currency_symbol)}</td>
-                            </>
-                          ) : (
-                            <>
-                              <td className="td">{(r as AccessoryPreviewRow).sku}</td>
-                              <td className="td">{(r as AccessoryPreviewRow).name}</td>
-                              <td className="td">{(r as AccessoryPreviewRow).quantity_on_hand}</td>
-                              <td className="td">{formatMoney((r as AccessoryPreviewRow).selling_price, settings!.currency_symbol)}</td>
-                            </>
-                          )}
-                          <td className="td">
-                            {r.ok ? (
-                              <span className="badge bg-emerald-500/15 text-emerald-300">
-                                <CheckCircle2 className="h-3 w-3" /> OK
+                <div className="rounded-lg border border-navy-700">
+                  <ResponsiveTable
+                    data={previewViews}
+                    columns={previewColumns}
+                    rowKey={(v) => String(v.index)}
+                    minWidth="560px"
+                    emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">No rows to preview.</p>}
+                    mobileCard={(v) => {
+                      const isSerialized = type === 'serialized';
+                      const s = v.row as SerializedPreviewRow;
+                      const a = v.row as AccessoryPreviewRow;
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-slate-200">
+                                #{v.index + 1} {isSerialized ? `${s.brand} ${s.model}` : a.name}
+                              </div>
+                              <div className="truncate font-mono text-[11px] text-emerald-300">
+                                {isSerialized ? s.imei_1 : a.sku}
+                              </div>
+                            </div>
+                            {v.row.ok ? (
+                              <span className="badge shrink-0 bg-emerald-500/15 text-emerald-300">
+                                <CheckCircle2 className="mr-1 inline h-3 w-3" /> OK
                               </span>
                             ) : (
-                              <span className="badge bg-red-500/15 text-red-300">
-                                <XCircle className="h-3 w-3" /> {r.error}
-                              </span>
+                              <span className="badge shrink-0 bg-red-500/15 text-red-300">{v.row.error}</span>
                             )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                          </div>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+                            <span>Price {formatCurrency(isSerialized ? s.selling_price : a.selling_price, settings ?? undefined)}</span>
+                            {!isSerialized && <span>Qty {a.quantity_on_hand}</span>}
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
                   {preview.length > 50 && (
                     <p className="border-t border-navy-700 p-2 text-center text-[11px] text-slate-500">
                       Showing first 50 of {preview.length} rows
@@ -773,7 +813,7 @@ export function ImportExportPage() {
                     )}
                     {errorCount === 0 && 'All rows valid'}
                   </span>
-                  <div className="flex-1" />
+                  <div className="hidden flex-1 lg:block" />
                   <button className="btn-ghost" onClick={() => { setTabs([]); setActiveTabName(''); setSourceLabel(''); }}>
                     Discard
                   </button>
@@ -820,7 +860,7 @@ export function ImportExportPage() {
               <span className="text-slate-400">{gsStatus.message}</span>
             </div>
             {!gsStatus.configured && (
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
                 The server has no GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET configured. Add them to backend/.env
                 (plus GOOGLE_REDIRECT_URI) and restart the backend to enable Google Sheets. Everything else on this
                 page keeps working.

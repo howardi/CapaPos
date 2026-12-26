@@ -15,8 +15,10 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 
 # Entity types a cashier may push; managers/admins can push everything.
 # credit_account updates (terms/waivers) are deliberately excluded.
+# vendor_credit is excluded too: recording items collected moves stock,
+# which is a manager action. Cashiers may still record vendor payments.
 # audit_log is insert-only and can never be edited, so cashiers may append it.
-CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "audit_log"}
+CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "vendor_credit_payment", "audit_log"}
 
 
 def _conflict(event_id: str, message: str) -> SyncPushResult:
@@ -101,6 +103,9 @@ async def _apply_sale(
                 f"Device {label} is not in stock on the server (status: {unit.get('status')})",
             )
 
+    branch_settings = await db.settings.find_one({"_id": sale.get("branch_id") or "MAIN"}) or {}
+    allow_negative = bool(branch_settings.get("allow_negative_stock"))
+
     accessory_products: dict[str, dict[str, Any]] = {}
     for item in accessory_items:
         product = await db.products.find_one({"_id": item.get("entity_id")})
@@ -111,7 +116,7 @@ async def _apply_sale(
                 f"Accessory {item.get('name') or item.get('entity_id')} not found on the server",
             )
         qty = int(item.get("qty") or 0)
-        if int(product.get("quantity_on_hand") or 0) < qty:
+        if int(product.get("quantity_on_hand") or 0) < qty and not allow_negative:
             return _conflict(
                 event.client_event_id,
                 f"Insufficient stock for {item.get('name')}: "
@@ -431,6 +436,94 @@ async def _apply_credit_account_update(
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
+async def _vendor_balance_recompute(db, record_id: str, existing: dict[str, Any] | None) -> tuple[float, float]:
+    """Return (amount_paid, net_balance) computed from the append-only payments log."""
+    deposit = float(existing.get("deposit_amount") or 0) if existing else 0.0
+    paid = deposit
+    cursor = db.vendor_credit_payments.find({"vendor_credit_id": record_id})
+    async for p in cursor:
+        paid += float(p.get("amount") or 0)
+    paid = round(paid, 2)
+    they = float((existing or {}).get("item_they_collected", {}).get("total_value") or 0)
+    we = float((existing or {}).get("item_we_collected", {}).get("total_value") or 0)
+    net = round(they - we - paid, 2)
+    return paid, net
+
+
+async def _apply_vendor_credit(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    record_id = payload.get("id")
+    if not record_id:
+        return _conflict(event.client_event_id, "Vendor credit is missing 'id'")
+    existing = await db.vendor_credits.find_one({"_id": record_id})
+    incoming_updated = payload.get("updated_at") or ""
+    if existing and (existing.get("updated_at") or "") > incoming_updated:
+        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+
+    # Balances are always recomputed server-side from the payments log.
+    paid, net = await _vendor_balance_recompute(db, record_id, existing if existing else payload)
+    status = payload.get("status")
+    if status != "returned":
+        status = "paid" if abs(net) < 0.005 else ("partial" if paid > 0 else "unpaid")
+    doc = {
+        **payload,
+        "_id": record_id,
+        "amount_paid": paid,
+        "net_balance": net,
+        "status": status,
+        "updated_at": incoming_updated or now_iso(),
+    }
+    try:
+        await db.vendor_credits.replace_one({"_id": record_id}, doc, upsert=True)
+    except DuplicateKeyError:
+        return _conflict(event.client_event_id, "Duplicate vendor credit record")
+    await log_audit(
+        db, user,
+        "vendor_credit_updated" if existing else "vendor_credit_created",
+        "vendor_credit", record_id,
+        before={"net_balance": existing.get("net_balance")} if existing else None,
+        after={
+            "vendor_name": doc.get("vendor_name"),
+            "direction": doc.get("direction"),
+            "net_balance": net,
+            "status": status,
+        },
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_vendor_credit_payment(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    record_id = payload.get("vendor_credit_id")
+    record = await db.vendor_credits.find_one({"_id": record_id})
+    if record is None:
+        return _conflict(event.client_event_id, "Vendor credit record not found on the server")
+
+    payment_id = payload.get("id") or new_id()
+    if await db.vendor_credit_payments.find_one({"_id": payment_id}) is None:
+        doc = {**payload, "_id": payment_id, "created_at": payload.get("created_at") or now_iso()}
+        try:
+            await db.vendor_credit_payments.insert_one(doc)
+        except DuplicateKeyError:
+            pass
+
+    paid, net = await _vendor_balance_recompute(db, record_id, record)
+    status = "paid" if abs(net) < 0.005 else "partial"
+    await db.vendor_credits.update_one(
+        {"_id": record_id},
+        {"$set": {"amount_paid": paid, "net_balance": net, "status": status, "updated_at": now_iso()}},
+    )
+    await log_audit(
+        db, user, "vendor_credit_payment", "vendor_credit", record_id,
+        before={"net_balance": record.get("net_balance")},
+        after={"amount": payload.get("amount"), "direction": payload.get("direction"), "net_balance": net},
+        reason=payload.get("method") or "",
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
 async def _apply_audit_log(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
     """Append-only: client audit entries are inserted once and can never overwrite."""
     doc_id = payload.get("id") or new_id()
@@ -476,6 +569,10 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_credit_payment(db, event, payload, user)
             elif event.entity_type == "credit_account" and event.action == "update":
                 result = await _apply_credit_account_update(db, event, payload, user)
+            elif event.entity_type == "vendor_credit" and event.action in ("create", "update"):
+                result = await _apply_vendor_credit(db, event, payload, user)
+            elif event.entity_type == "vendor_credit_payment" and event.action == "create":
+                result = await _apply_vendor_credit_payment(db, event, payload, user)
             elif event.entity_type == "audit_log" and event.action == "create":
                 result = await _apply_audit_log(db, event, payload)
             elif event.entity_type == "product":
@@ -579,6 +676,18 @@ def _strip_for_cashier(doc: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _strip_vendor_costs(doc: dict[str, Any]) -> dict[str, Any]:
+    """Cashiers must never see negotiated credit values (unit costs/prices) on vendor records."""
+    out: dict[str, Any] = {}
+    for key, value in doc.items():
+        if key in ("item_we_collected", "item_they_collected") and isinstance(value, dict):
+            item = {k: v for k, v in value.items() if k not in ("unit_cost", "unit_price", "total_value")}
+            out[key] = item
+        else:
+            out[key] = value
+    return out
+
+
 @router.get("/pull")
 async def sync_pull(
     since: str = Query(default="", description="ISO-8601 timestamp of last successful pull"),
@@ -604,6 +713,8 @@ async def sync_pull(
     transfers = await _fetch("transfers")
     credit_accounts = await _fetch("credit_accounts")
     credit_payments = await _fetch("credit_payments")
+    vendor_credits = await _fetch("vendor_credits")
+    vendor_credit_payments = await _fetch("vendor_credit_payments")
 
     if user["role"] == "cashier":
         users_out: list[dict[str, Any]] = []
@@ -612,6 +723,8 @@ async def sync_pull(
         serialized_units = [_strip_for_cashier(u) for u in serialized_units]
         sales = [_strip_for_cashier(s) for s in sales]
         stock_ledger = [_strip_for_cashier(e) for e in stock_ledger]
+        # Cashiers never see negotiated credit values on vendor records.
+        vendor_credits = [_strip_vendor_costs(v) for v in vendor_credits]
     else:
         users_out = [
             {k: u.get(k) for k in ("id", "username", "display_name", "role", "active", "updated_at")}
@@ -631,5 +744,7 @@ async def sync_pull(
         "transfers": transfers,
         "credit_accounts": credit_accounts,
         "credit_payments": credit_payments,
+        "vendor_credits": vendor_credits,
+        "vendor_credit_payments": vendor_credit_payments,
         "audit_logs": audit_out,
     }

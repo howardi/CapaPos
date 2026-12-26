@@ -1,4 +1,4 @@
-# CapaPOS — Offline-First Inventory & POS
+# UchPOS — Offline-First Inventory & POS
 
 Production-ready PWA for electronics retail (phones, computers, accessories) that works **fully offline** and syncs automatically when online.
 
@@ -14,7 +14,10 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | POS Terminal | Scanner-ready smart search (barcode / SKU / IMEI / serial), mixed cart (serialized + bulk), discounts (fixed/%), split payments (Cash / Bank Transfer / POS Card), customer attach, offline checkout, printable 58mm/80mm thermal receipt with exact IMEI, warranty expiry and QR |
 | Trade-In / Swap | Attach a trade-in device to a sale: IMEI/serial intake, condition & tested-by, agreed trade-in value offset, trade-in receipts |
 | Inventory | Serialized devices (IMEI1/IMEI2/serial, condition, battery health, carrier lock, warranty) and bulk accessories (SKU, barcode, compatible models, reorder level, low-stock alerts), multi-line IMEI paste intake, quick restock `+qty`, 21 pre-defined accessory categories (speakers, earbuds, wearables, power, gaming…) |
-| Stock alerts | Low-stock rule `quantity_on_hand <= reorder_level` — bell notification, Inventory nav badge, Dashboard card, and a post-checkout warning when a sale crosses the threshold |
+| Stock alerts | Smart low-stock engine — accessories: `reorder_level` + `target_stock_level` (suggested order = max(target − qty, reorder)); serialized: grouped by model + storage + branch against `min_model_stock` (default 2) with per-model overrides. "Low Stock & Restock" tab with filters (out/low × type × branch), quick restock, IMEI intake, one-click `.xlsx` / `.csv` / WhatsApp export, bell notifications with deep links and a clickable Dashboard KPI |
+| Dark / light theme | Tailwind class strategy with CSS variables — deep-navy dark default and slate light theme, Sun/Moon toggle in the header, Settings → Appearance (Dark / Light / System) persisted per device + tenant; receipts, Z-reports, barcode labels and credit statements always print black-on-white |
+| UI polish | Notification bell dropdown, live online/offline user card, POS keyboard shortcuts (F2 search, F4 trade-in, F8 complete sale, Esc close) with keycap hints, responsive collapsible sidebar drawer, horizontal-scroll tables, skeleton loaders and empty states |
+| Retail safeguards | `allow_negative_stock` (default off, enforced locally and on the server), duplicate IMEI/serial guards, cart-preserving idle auto-lock (15 min, PIN resume), `max_cashier_discount_pct` with below-cost manager override + audit, return condition choice (`in_stock` restock vs `damaged` quarantine — damaged/returned units never appear in POS search), logout confirmation when unsynced events are pending |
 | Customers | Customer directory (phone/name/email) and per-device timeline — full IMEI lifecycle: intake → sale → return → transfer |
 | Branches & transfers | Multi-branch store profiles with stock transfers between branches (in-transit tracking, receive with verification) |
 | Label printing | Printable sticker labels with CODE128 barcode + IMEI/serial, model and price for shelf/box labeling |

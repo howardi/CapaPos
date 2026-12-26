@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import JsBarcode from 'jsbarcode';
 import { Printer, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { formatMoney } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 
 export interface LabelData {
   title: string;
@@ -80,7 +80,7 @@ export function LabelModal({ open, onClose, data }: { open: boolean; onClose: ()
                 </span>
                 {showPrice && data.price != null && (
                   <span style={{ fontWeight: 700, fontSize: size === '50x25' ? 9 : 10, whiteSpace: 'nowrap' }}>
-                    {formatMoney(data.price, settings.currency_symbol)}
+                    {formatCurrency(data.price, settings)}
                   </span>
                 )}
               </div>

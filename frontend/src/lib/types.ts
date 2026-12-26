@@ -1,6 +1,24 @@
 export type Role = 'cashier' | 'store_manager' | 'owner_admin';
 
-export type UnitStatus = 'in_stock' | 'sold' | 'reserved' | 'returned' | 'damaged' | 'trade_in_pending_check';
+export interface CurrencyDef {
+  code: string;
+  symbol: string;
+  name: string;
+  decimal_places: number;
+}
+
+export const CURRENCIES: CurrencyDef[] = [
+  { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', decimal_places: 2 },
+  { code: 'USD', symbol: '$', name: 'US Dollar', decimal_places: 2 },
+  { code: 'GBP', symbol: '£', name: 'British Pound', decimal_places: 2 },
+  { code: 'EUR', symbol: '€', name: 'Euro', decimal_places: 2 },
+  { code: 'GHS', symbol: '₵', name: 'Ghanaian Cedi', decimal_places: 2 },
+  { code: 'KES', symbol: 'KSh', name: 'Kenyan Shilling', decimal_places: 2 },
+  { code: 'ZAR', symbol: 'R', name: 'South African Rand', decimal_places: 2 },
+  { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', decimal_places: 2 },
+];
+
+export type UnitStatus = 'in_stock' | 'sold' | 'reserved' | 'returned' | 'damaged' | 'trade_in_pending_check' | 'vendor_credit';
 
 export type UnitCondition = 'Brand New' | 'Open Box' | 'Used' | 'Refurbished' | 'Damaged';
 
@@ -8,7 +26,7 @@ export type CarrierLock = 'Unlocked' | 'Locked';
 
 export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'POS Card' | 'Trade-In Credit';
 
-export type LedgerReason = 'sale' | 'intake' | 'adjustment' | 'return' | 'restock' | 'transfer';
+export type LedgerReason = 'sale' | 'intake' | 'adjustment' | 'return' | 'restock' | 'transfer' | 'vendor_credit';
 
 export interface SerializedUnit {
   id: string;
@@ -49,6 +67,7 @@ export interface Product {
   selling_price: number;
   quantity_on_hand: number;
   reorder_level: number;
+  target_stock_level?: number;
   branch_id: string;
   created_at: string;
   updated_at: string;
@@ -117,6 +136,9 @@ export interface Sale {
   returned_by?: string;
   trade_ins?: TradeInDetail[];
   credit_account_id?: string;
+  currency_code?: string;
+  currency_symbol?: string;
+  currency_decimal_places?: number;
   created_at: string;
   updated_at: string;
 }
@@ -172,6 +194,15 @@ export interface Customer {
   updated_at: string;
 }
 
+export interface BankAccount {
+  id: string;
+  bank_name: string;
+  account_name: string;
+  account_number: string;
+  is_default: boolean;
+  show_on_receipt: boolean;
+}
+
 export type InstallmentPlan = 'Custom' | 'Weekly' | 'Bi-Weekly' | 'Monthly';
 
 export type CreditStatus = 'partial' | 'paid_off' | 'returned';
@@ -192,6 +223,8 @@ export interface CreditAccount {
   created_by: string;
   created_by_name?: string;
   branch_id: string;
+  currency_code?: string;
+  currency_symbol?: string;
   created_at: string;
   updated_at: string;
 }
@@ -203,6 +236,70 @@ export interface CreditPayment {
   method: string;
   received_by: string;
   received_by_name?: string;
+  branch_id: string;
+  created_at: string;
+}
+
+export type VendorCreditDirection = 'collected_by_us' | 'collected_by_them' | 'swap_both';
+
+export type VendorCreditStatus = 'unpaid' | 'partial' | 'paid' | 'returned';
+
+export interface VendorCollectedItem {
+  item_type: 'serialized' | 'accessory';
+  item_name: string;
+  brand?: string;
+  model?: string;
+  storage?: string;
+  color?: string;
+  condition: string;
+  imei_1?: string;
+  serial_number?: string;
+  sku?: string;
+  quantity: number;
+  unit_cost?: number;
+  unit_price?: number;
+  total_value: number;
+}
+
+export interface VendorCreditInventoryAction {
+  kind: 'serialized' | 'accessory';
+  unit_ids?: string[];
+  product_id?: string;
+  qty?: number;
+}
+
+export interface VendorCredit {
+  id: string;
+  branch_id: string;
+  vendor_name: string;
+  vendor_phone: string;
+  direction: VendorCreditDirection;
+  item_we_collected?: VendorCollectedItem;
+  item_they_collected?: VendorCollectedItem;
+  deposit_amount: number;
+  amount_paid: number;
+  net_balance: number;
+  date_collected: string;
+  due_date?: string;
+  status: VendorCreditStatus;
+  notes?: string;
+  recorded_by: string;
+  recorded_by_name?: string;
+  inventory_we?: VendorCreditInventoryAction;
+  inventory_they?: VendorCreditInventoryAction;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VendorCreditPayment {
+  id: string;
+  vendor_credit_id: string;
+  amount: number;
+  direction: 'we_paid_them' | 'they_paid_us';
+  method: string;
+  reference?: string;
+  recorded_by: string;
+  recorded_by_name?: string;
   branch_id: string;
   created_at: string;
 }
@@ -230,6 +327,8 @@ export type SyncEntityType =
   | 'transfer'
   | 'credit_account'
   | 'credit_payment'
+  | 'vendor_credit'
+  | 'vendor_credit_payment'
   | 'audit_log';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
@@ -263,17 +362,36 @@ export interface StoreSettings {
   branch_id: string;
   branch_name: string;
   store_name: string;
-  logo: string;
+  store_logo_url: string;
+  tagline: string;
   address: string;
   phone: string;
+  phone_secondary: string;
+  email: string;
+  website: string;
+  tax_reg_no: string;
   currency_symbol: string;
   receipt_footer: string;
   warranty_terms: string;
   google_sheet_id: string;
   print: PrintSettings;
+  theme?: ThemePreference;
+  auto_lock_minutes?: number;
+  allow_negative_stock?: boolean;
+  max_cashier_discount_pct?: number | null;
+  min_model_stock?: number;
+  model_stock_thresholds?: Record<string, number>;
+  currency_code: string;
+  currency_decimal_places?: number;
+  vendor_credit_cashier_visible?: boolean;
+  vendor_credit_hide_financials?: boolean;
+  bank_accounts: BankAccount[];
+  receipt_templates: ReceiptTemplate[];
   created_at: string;
   updated_at: string;
 }
+
+export type ThemePreference = 'dark' | 'light' | 'system';
 
 export type ReceiptFormat = 'thermal_58mm' | 'thermal_80mm' | 'invoice_a4';
 export type FontScale = 'Compact' | 'Normal' | 'Large';
@@ -283,6 +401,12 @@ export interface PrintSettings {
   auto_print: boolean;
   copies: number;
   show_logo: boolean;
+  show_tagline: boolean;
+  show_address: boolean;
+  show_phone: boolean;
+  show_email: boolean;
+  show_website_or_social: boolean;
+  show_tax_reg_no: boolean;
   show_cashier_name: boolean;
   show_customer_info: boolean;
   show_imei_and_serial: boolean;
@@ -290,9 +414,50 @@ export interface PrintSettings {
   show_qr_code: boolean;
   show_trade_in_details: boolean;
   show_signature_line: boolean;
+  show_bank_details_58: boolean;
+  show_bank_details_80: boolean;
+  show_bank_details_a4: boolean;
+  show_bank_only_for_transfer_or_credit: boolean;
   margin_mm: number;
   font_scale: FontScale;
-  header_subtitle: string;
+}
+
+export type ReceiptPaperSize = '58mm' | '80mm' | 'A4';
+export type HeaderAlignment = 'left' | 'center' | 'split';
+export type ReceiptFontStyle = 'sans' | 'mono' | 'serif';
+
+export interface ReceiptTemplate {
+  id: string;
+  name: string;
+  paper_size: ReceiptPaperSize;
+  header_alignment: HeaderAlignment;
+  font_style: ReceiptFontStyle;
+  font_scale: FontScale;
+  margin_mm: number;
+  accent_color: string;
+  show_logo: boolean;
+  show_tagline: boolean;
+  show_address: boolean;
+  show_phone: boolean;
+  show_email: boolean;
+  show_website_or_social: boolean;
+  show_tax_reg_no: boolean;
+  show_cashier_name: boolean;
+  show_customer_info: boolean;
+  show_imei_and_serial: boolean;
+  show_trade_in_details: boolean;
+  show_warranty_terms: boolean;
+  show_bank_details: boolean;
+  show_qr_code: boolean;
+  show_signature_line: boolean;
+  show_powered_by: boolean;
+  top_notice: string;
+  warranty_box: string;
+  footer_note: string;
+  is_default: boolean;
+  built_in?: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
@@ -300,6 +465,12 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   auto_print: false,
   copies: 1,
   show_logo: true,
+  show_tagline: true,
+  show_address: true,
+  show_phone: true,
+  show_email: true,
+  show_website_or_social: true,
+  show_tax_reg_no: true,
   show_cashier_name: true,
   show_customer_info: true,
   show_imei_and_serial: true,
@@ -307,9 +478,12 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   show_qr_code: true,
   show_trade_in_details: true,
   show_signature_line: true,
+  show_bank_details_58: false,
+  show_bank_details_80: false,
+  show_bank_details_a4: true,
+  show_bank_only_for_transfer_or_credit: false,
   margin_mm: 4,
   font_scale: 'Normal',
-  header_subtitle: '',
 };
 
 export interface AuthUser {
@@ -340,6 +514,8 @@ export interface PullPayload {
   transfers: Transfer[];
   credit_accounts: CreditAccount[];
   credit_payments: CreditPayment[];
+  vendor_credits: VendorCredit[];
+  vendor_credit_payments: VendorCreditPayment[];
   audit_logs: AuditLogEntry[];
 }
 

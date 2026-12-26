@@ -13,10 +13,10 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
-export function formatMoney(amount: number, symbol = '₦'): string {
+export function formatMoney(amount: number, symbol = '₦', decimals = 2): string {
   const formatted = Math.abs(amount).toLocaleString('en-NG', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
   });
   return `${amount < 0 ? '-' : ''}${symbol}${formatted}`;
 }

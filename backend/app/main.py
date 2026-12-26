@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
     await disconnect()
 
 
-app = FastAPI(title="CapaPOS API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="UchPOS API", version="1.0.0", lifespan=lifespan)
 
 settings = get_settings()
 app.add_middleware(
