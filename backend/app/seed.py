@@ -1,0 +1,76 @@
+"""Seed the database with the default owner_admin account and store settings.
+
+Usage: python -m app.seed
+"""
+
+import asyncio
+import logging
+
+from .config import get_settings
+from .db import connect, disconnect, ensure_indexes, get_db
+from .security import hash_password, is_valid_pin, make_pin_hash, new_id, now_iso
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logger = logging.getLogger("capapos.seed")
+
+
+async def seed() -> None:
+    settings = get_settings()
+    await connect()
+    await ensure_indexes()
+    db = get_db()
+
+    if await db.users.find_one({"username": settings.admin_username}):
+        logger.info("Admin user '%s' already exists, skipping", settings.admin_username)
+    else:
+        if not is_valid_pin(settings.admin_pin):
+            raise SystemExit("ADMIN_PIN must be 4-6 digits")
+        ts = now_iso()
+        uid = new_id()
+        salt, pin_hash = make_pin_hash(settings.admin_pin)
+        await db.users.insert_one(
+            {
+                "_id": uid,
+                "id": uid,
+                "username": settings.admin_username,
+                "display_name": "Owner Admin",
+                "role": "owner_admin",
+                "password_hash": hash_password(settings.admin_password),
+                "pin_salt": salt,
+                "pin_hash": pin_hash,
+                "active": True,
+                "created_at": ts,
+                "updated_at": ts,
+            }
+        )
+        logger.info("Created owner_admin user '%s'", settings.admin_username)
+
+    if await db.settings.find_one({"_id": "MAIN"}):
+        logger.info("Store settings already exist, skipping")
+    else:
+        ts = now_iso()
+        await db.settings.insert_one(
+            {
+                "_id": "MAIN",
+                "id": "MAIN",
+                "branch_id": "MAIN",
+                "branch_name": "Main Branch",
+                "store_name": "My Store",
+                "logo": "",
+                "address": "",
+                "phone": "",
+                "currency_symbol": "₦",
+                "receipt_footer": "Thank you for shopping with us!",
+                "warranty_terms": "Warranty covers manufacturer defects only.",
+                "created_at": ts,
+                "updated_at": ts,
+            }
+        )
+        logger.info("Created default store settings")
+
+    await disconnect()
+    logger.info("Seed complete")
+
+
+if __name__ == "__main__":
+    asyncio.run(seed())

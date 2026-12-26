@@ -1,0 +1,214 @@
+import { useMemo, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { AlertTriangle, CheckCircle2, CloudOff, RefreshCw, RotateCcw, Trash2, Wifi } from 'lucide-react';
+import { db, discardConflict, retryConflict } from '../db/dexie';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { useSyncCounts, useSyncState } from '../context/SyncContext';
+import { syncEngine } from '../services/syncEngine';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { formatDateTime } from '../lib/utils';
+import type { SyncEvent } from '../lib/types';
+
+const STATUS_STYLES: Record<SyncEvent['status'], string> = {
+  pending: 'bg-amber-500/15 text-amber-300',
+  syncing: 'bg-sky-500/15 text-sky-300',
+  synced: 'bg-emerald-500/15 text-emerald-300',
+  conflict: 'bg-red-500/15 text-red-300',
+};
+
+function eventSummary(event: SyncEvent): string {
+  const payload = event.payload as { sale?: { receipt_no?: string; id?: string }; name?: string; id?: string; sku?: string; brand?: string; model?: string; imei_1?: string };
+  switch (event.entity_type) {
+    case 'sale':
+      return event.action === 'create' ? `Sale ${payload.sale?.receipt_no ?? payload.sale?.id ?? ''}` : `Return on ${payload.sale?.receipt_no ?? payload.sale?.id ?? ''}`;
+    case 'serialized_unit': {
+      const label = payload.imei_1 ?? payload.id ?? '';
+      return `Device ${payload.brand ?? ''} ${payload.model ?? ''} (${label})`;
+    }
+    case 'product':
+      return `Product ${payload.name ?? payload.sku ?? payload.id ?? ''}`;
+    case 'stock_ledger':
+      return `Stock ${Number((payload as { change?: number }).change) >= 0 ? '+' : ''}${(payload as { change?: number }).change ?? 0}`;
+    case 'customer':
+      return `Customer ${payload.name ?? payload.id ?? ''}`;
+    case 'settings':
+      return 'Store settings';
+  }
+}
+
+export function SyncPage() {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const syncState = useSyncState();
+  const counts = useSyncCounts();
+  const canResolve = user!.role !== 'cashier';
+  const [discarding, setDiscarding] = useState<SyncEvent | null>(null);
+
+  const events = useLiveQuery(() => db.sync_queue.orderBy('created_at').reverse().limit(200).toArray(), [], []);
+
+  const conflicts = useMemo(() => (events ?? []).filter((e) => e.status === 'conflict'), [events]);
+
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="card flex items-center gap-3 p-4">
+          {syncState.online ? (
+            <Wifi className="h-5 w-5 text-emerald-400" />
+          ) : (
+            <CloudOff className="h-5 w-5 text-amber-400" />
+          )}
+          <div>
+            <div className="text-[11px] uppercase tracking-wide text-slate-500">Connection</div>
+            <div className="text-sm font-semibold text-slate-200">{syncState.online ? 'Online' : 'Offline'}</div>
+          </div>
+        </div>
+        <div className="card flex items-center gap-3 p-4">
+          <RefreshCw className="h-5 w-5 text-sky-400" />
+          <div>
+            <div className="text-[11px] uppercase tracking-wide text-slate-500">Pending events</div>
+            <div className="text-sm font-semibold text-slate-200">{counts.pending}</div>
+          </div>
+        </div>
+        <div className="card flex items-center gap-3 p-4">
+          {counts.conflicts > 0 ? (
+            <AlertTriangle className="h-5 w-5 text-red-400" />
+          ) : (
+            <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+          )}
+          <div>
+            <div className="text-[11px] uppercase tracking-wide text-slate-500">Conflicts</div>
+            <div className="text-sm font-semibold text-slate-200">{counts.conflicts}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="card flex flex-wrap items-center gap-3 p-4">
+        <div className="text-xs text-slate-400">
+          Last sync:{' '}
+          <span className="text-slate-200">{syncState.lastSyncAt ? formatDateTime(syncState.lastSyncAt) : 'never'}</span>
+        </div>
+        {syncState.lastError && <div className="text-xs text-red-300">{syncState.lastError}</div>}
+        <div className="flex-1" />
+        <button
+          className="btn-primary"
+          onClick={() => void syncEngine.syncNow().then(() => toast('success', 'Sync finished'))}
+          disabled={!syncState.online || syncState.phase !== 'idle'}
+        >
+          <RefreshCw className={`h-4 w-4 ${syncState.phase !== 'idle' ? 'animate-spin' : ''}`} />
+          {syncState.phase !== 'idle' ? 'Syncing…' : 'Sync Now'}
+        </button>
+      </div>
+
+      {conflicts.length > 0 && (
+        <div className="card border-red-500/30 p-5">
+          <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-red-300">
+            <AlertTriangle className="h-4 w-4" /> Conflicts need review ({conflicts.length})
+          </h2>
+          <p className="mb-4 text-xs text-slate-400">
+            {canResolve
+              ? 'A conflict means the server rejected this event — usually an IMEI already sold by another terminal, a stale write, or insufficient stock. Resolve each one below.'
+              : 'Ask a manager or admin to resolve these conflicts.'}
+          </p>
+          <div className="space-y-2">
+            {conflicts.map((event) => (
+              <div key={event.client_event_id} className="rounded-lg border border-red-500/20 bg-red-950/30 p-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-red-300">{eventSummary(event)}</span>
+                  <span className="badge bg-navy-700 text-slate-300">
+                    {event.entity_type}/{event.action}
+                  </span>
+                  <span className="text-slate-500">{formatDateTime(event.created_at)}</span>
+                  {canResolve && (
+                    <span className="ml-auto flex gap-2">
+                      <button
+                        className="btn-ghost !py-0.5 text-xs text-sky-400"
+                        onClick={() =>
+                          void retryConflict(event.client_event_id).then(() => {
+                            toast('info', 'Event re-queued — will retry on next sync');
+                            void syncEngine.syncNow();
+                          })
+                        }
+                      >
+                        <RotateCcw className="h-3 w-3" /> Retry
+                      </button>
+                      <button
+                        className="btn-ghost !py-0.5 text-xs text-red-400"
+                        onClick={() => setDiscarding(event)}
+                      >
+                        <Trash2 className="h-3 w-3" /> Discard
+                      </button>
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-red-200/80">{event.server_message || 'Server rejected this event'}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="card">
+        <div className="border-b border-navy-700 p-4">
+          <h2 className="text-sm font-semibold text-slate-200">Sync Queue</h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Every local change is recorded here first (outbox pattern) and pushed to the server when online.
+          </p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[720px]">
+            <thead>
+              <tr>
+                <th className="th">Event</th>
+                <th className="th">Entity</th>
+                <th className="th">Created</th>
+                <th className="th">Status</th>
+                <th className="th">Server message</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(events ?? []).map((event) => (
+                <tr key={event.client_event_id} className="hover:bg-navy-800/40">
+                  <td className="td text-xs">{eventSummary(event)}</td>
+                  <td className="td">
+                    <span className="badge bg-navy-700 text-slate-300">
+                      {event.entity_type}/{event.action}
+                    </span>
+                  </td>
+                  <td className="td text-xs">{formatDateTime(event.created_at)}</td>
+                  <td className="td">
+                    <span className={`badge ${STATUS_STYLES[event.status]}`}>{event.status}</span>
+                  </td>
+                  <td className="td max-w-72 truncate text-xs text-slate-500" title={event.server_message}>
+                    {event.server_message ?? '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {(events ?? []).length === 0 && (
+            <p className="px-3 py-8 text-center text-xs text-slate-500">The sync queue is empty.</p>
+          )}
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={discarding !== null}
+        onClose={() => setDiscarding(null)}
+        onConfirm={() => {
+          if (discarding) {
+            void discardConflict(discarding.client_event_id).then(() => toast('success', 'Event discarded'));
+          }
+        }}
+        title="Discard conflicting event?"
+        message={
+          discarding
+            ? `"${eventSummary(discarding)}" will be dropped permanently. Make sure the item state on the server is what you want — for example, mark the device as returned or damaged locally if it was double-sold.`
+            : ''
+        }
+        confirmLabel="Discard"
+        danger
+      />
+    </div>
+  );
+}

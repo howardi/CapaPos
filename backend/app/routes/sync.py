@@ -1,0 +1,333 @@
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pymongo.errors import DuplicateKeyError
+
+from ..db import get_db
+from ..models import SyncEventIn, SyncPushIn, SyncPushOut, SyncPushResult
+from ..security import current_user, new_id, now_iso
+
+logger = logging.getLogger("capapos.sync")
+
+router = APIRouter(prefix="/api/sync", tags=["sync"])
+
+# Entity types a cashier may push; managers/admins can push everything.
+CASHIER_ALLOWED = {"sale", "customer"}
+
+
+def _conflict(event_id: str, message: str) -> SyncPushResult:
+    return SyncPushResult(client_event_id=event_id, status="conflict", message=message)
+
+
+async def _record_event(db, event: SyncEventIn, result_status: str, message: str) -> None:
+    try:
+        await db.events.insert_one(
+            {
+                "_id": event.client_event_id,
+                "client_event_id": event.client_event_id,
+                "entity_type": event.entity_type,
+                "action": event.action,
+                "payload": event.payload,
+                "created_at": event.created_at,
+                "processed_at": now_iso(),
+                "status": result_status,
+                "message": message,
+                "processed_by": "server",
+            }
+        )
+    except DuplicateKeyError:
+        pass
+
+
+async def _upsert_with_staleness(db, collection: str, payload: dict[str, Any]) -> tuple[bool, str]:
+    """Insert or replace a doc; refuse to overwrite newer server state."""
+    doc_id = payload.get("id")
+    if not doc_id:
+        return False, "Payload is missing 'id'"
+    incoming_updated = payload.get("updated_at") or ""
+    existing = await db[collection].find_one({"_id": doc_id})
+    if existing and (existing.get("updated_at") or "") > incoming_updated:
+        return False, "Stale write rejected: a newer version exists on the server"
+    doc = {**payload, "_id": doc_id, "updated_at": incoming_updated or now_iso()}
+    try:
+        await db[collection].replace_one({"_id": doc_id}, doc, upsert=True)
+    except DuplicateKeyError:
+        return False, "Duplicate unique field (SKU, barcode, IMEI or serial number)"
+    return True, ""
+
+
+async def _apply_sale(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
+    sale = payload.get("sale") or payload
+    items = sale.get("items") or []
+    if not items:
+        return _conflict(event.client_event_id, "Sale has no line items")
+
+    serialized_items = [i for i in items if i.get("type") == "serialized"]
+    accessory_items = [i for i in items if i.get("type") == "accessory"]
+
+    # Pre-flight checks (standalone-friendly alternative to multi-doc transactions).
+    unit_ids = [i["entity_id"] for i in serialized_items if i.get("entity_id")]
+    units = {}
+    if unit_ids:
+        cursor = db.serialized_units.find({"_id": {"$in": unit_ids}})
+        units = {u["_id"]: u async for u in cursor}
+    for item in serialized_items:
+        unit = units.get(item.get("entity_id"))
+        label = item.get("serial_or_sku") or item.get("entity_id")
+        if unit is None:
+            return _conflict(event.client_event_id, f"Device {label} not found on the server")
+        if unit.get("status") != "in_stock":
+            return _conflict(
+                event.client_event_id,
+                f"Device {label} is not in stock on the server (status: {unit.get('status')})",
+            )
+
+    for item in accessory_items:
+        product = await db.products.find_one({"_id": item.get("entity_id")})
+        if product is None:
+            return _conflict(
+                event.client_event_id,
+                f"Accessory {item.get('name') or item.get('entity_id')} not found on the server",
+            )
+        qty = int(item.get("qty") or 0)
+        if int(product.get("quantity_on_hand") or 0) < qty:
+            return _conflict(
+                event.client_event_id,
+                f"Insufficient stock for {item.get('name')}: "
+                f"server has {product.get('quantity_on_hand')}, sale needs {qty}",
+            )
+
+    # Apply: mark serialized units sold.
+    sold_at = now_iso()
+    for item in serialized_items:
+        await db.serialized_units.update_one(
+            {"_id": item["entity_id"]},
+            {
+                "$set": {
+                    "status": "sold",
+                    "sale_id": sale.get("id"),
+                    "sold_at": sold_at,
+                    "updated_at": sold_at,
+                }
+            },
+        )
+
+    # Apply: decrement accessories and write ledger entries (deltas, never blind overwrites).
+    for item in accessory_items:
+        await db.products.update_one(
+            {"_id": item["entity_id"]},
+            {"$inc": {"quantity_on_hand": -int(item.get("qty") or 0)}, "$set": {"updated_at": sold_at}},
+        )
+    ledger_entries = payload.get("ledger_entries") or []
+    for entry in ledger_entries:
+        doc = {
+            **entry,
+            "_id": entry.get("id") or new_id(),
+            "created_at": entry.get("created_at") or sale.get("created_at") or sold_at,
+        }
+        try:
+            await db.stock_ledger.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+        except DuplicateKeyError:
+            pass
+
+    sale_doc = {**sale, "_id": sale.get("id") or new_id(), "status": "completed", "updated_at": sold_at}
+    try:
+        await db.sales.replace_one({"_id": sale_doc["_id"]}, sale_doc, upsert=True)
+    except DuplicateKeyError:
+        pass
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_sale_update(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
+    """Return/refund: payload carries the updated sale plus restock instructions."""
+    sale = payload.get("sale") or payload
+    sale_id = sale.get("id")
+    if not sale_id:
+        return _conflict(event.client_event_id, "Return is missing sale id")
+    existing = await db.sales.find_one({"_id": sale_id})
+    if existing is None:
+        return _conflict(event.client_event_id, "Original sale not found on the server")
+    if existing.get("status") == "returned":
+        return _conflict(event.client_event_id, "Sale was already returned on the server")
+
+    ts = now_iso()
+    restock_units = payload.get("restock_units") or []
+    for spec in restock_units:
+        unit = await db.serialized_units.find_one({"_id": spec.get("unit_id")})
+        if unit is not None:
+            await db.serialized_units.update_one(
+                {"_id": spec["unit_id"]},
+                {"$set": {"status": spec.get("new_status") or "returned", "updated_at": ts}},
+            )
+
+    ledger_entries = payload.get("ledger_entries") or []
+    for entry in ledger_entries:
+        await db.products.update_one(
+            {"_id": entry.get("product_id")},
+            {"$inc": {"quantity_on_hand": int(entry.get("change") or 0)}, "$set": {"updated_at": ts}},
+        )
+        doc = {
+            **entry,
+            "_id": entry.get("id") or new_id(),
+            "created_at": entry.get("created_at") or ts,
+        }
+        try:
+            await db.stock_ledger.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+        except DuplicateKeyError:
+            pass
+
+    sale_doc = {**sale, "_id": sale_id, "updated_at": ts}
+    await db.sales.replace_one({"_id": sale_id}, sale_doc, upsert=True)
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_stock_ledger(db, event: SyncEventIn, payload: dict[str, Any]) -> SyncPushResult:
+    product_id = payload.get("product_id")
+    change = int(payload.get("change") or 0)
+    product = await db.products.find_one({"_id": product_id})
+    if product is None:
+        return _conflict(event.client_event_id, f"Product {product_id} not found on the server")
+    current = int(product.get("quantity_on_hand") or 0)
+    if current + change < 0:
+        return _conflict(
+            event.client_event_id,
+            f"Adjustment of {change:+d} would make stock negative (current: {current})",
+        )
+    ts = now_iso()
+    await db.products.update_one(
+        {"_id": product_id},
+        {"$inc": {"quantity_on_hand": change}, "$set": {"updated_at": ts}},
+    )
+    doc = {**payload, "_id": payload.get("id") or new_id(), "created_at": payload.get("created_at") or ts}
+    try:
+        await db.stock_ledger.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+    except DuplicateKeyError:
+        pass
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def process_event(db, event: SyncEventIn, user_role: str) -> SyncPushResult:
+    existing = await db.events.find_one({"client_event_id": event.client_event_id})
+    if existing is not None:
+        if existing.get("status") == "applied":
+            return SyncPushResult(
+                client_event_id=event.client_event_id, status="duplicate", message="Already applied"
+            )
+        return _conflict(event.client_event_id, existing.get("message") or "Previously conflicted")
+
+    if event.entity_type not in CASHIER_ALLOWED and user_role == "cashier":
+        result = _conflict(
+            event.client_event_id,
+            "Cashiers cannot push stock changes; ask a manager to perform this action online",
+        )
+        await _record_event(db, event, "conflict", result.message)
+        return result
+
+    payload = event.payload or {}
+    result: SyncPushResult
+    if event.entity_type == "sale" and event.action == "create":
+        result = await _apply_sale(db, event, payload)
+    elif event.entity_type == "sale" and event.action == "update":
+        result = await _apply_sale_update(db, event, payload)
+    elif event.entity_type == "stock_ledger" and event.action == "adjust":
+        result = await _apply_stock_ledger(db, event, payload)
+    elif event.entity_type == "product":
+        if event.action == "update":
+            payload = {**payload}
+            payload.pop("quantity_on_hand", None)  # quantities only change via ledger deltas
+        ok, message = await _upsert_with_staleness(db, "products", payload)
+        result = (
+            SyncPushResult(client_event_id=event.client_event_id, status="applied")
+            if ok
+            else _conflict(event.client_event_id, message)
+        )
+    elif event.entity_type == "serialized_unit":
+        ok, message = await _upsert_with_staleness(db, "serialized_units", payload)
+        result = (
+            SyncPushResult(client_event_id=event.client_event_id, status="applied")
+            if ok
+            else _conflict(event.client_event_id, message)
+        )
+    elif event.entity_type == "customer":
+        ok, message = await _upsert_with_staleness(db, "customers", payload)
+        result = (
+            SyncPushResult(client_event_id=event.client_event_id, status="applied")
+            if ok
+            else _conflict(event.client_event_id, message)
+        )
+    elif event.entity_type == "settings":
+        ok, message = await _upsert_with_staleness(db, "settings", payload)
+        result = (
+            SyncPushResult(client_event_id=event.client_event_id, status="applied")
+            if ok
+            else _conflict(event.client_event_id, message)
+        )
+    else:
+        result = _conflict(
+            event.client_event_id,
+            f"Unsupported combination: {event.entity_type}/{event.action}",
+        )
+
+    await _record_event(db, event, result.status, result.message)
+    return result
+
+
+@router.post("/push", response_model=SyncPushOut)
+async def sync_push(body: SyncPushIn, user: dict = Depends(current_user)) -> SyncPushOut:
+    db = get_db()
+    results: list[SyncPushResult] = []
+    # Earlier timestamps win: process in chronological order so the first
+    # terminal to sell an IMEI is the one the server accepts.
+    for event in sorted(body.events, key=lambda e: e.created_at):
+        try:
+            results.append(await process_event(db, event, user["role"]))
+        except Exception as exc:  # noqa: BLE001 - one bad event must not kill the batch
+            logger.exception("Failed to process event %s", event.client_event_id)
+            results.append(_conflict(event.client_event_id, f"Server error: {exc}"))
+    return SyncPushOut(results=results, server_time=now_iso())
+
+
+def _parse_since(since: str) -> str:
+    if not since:
+        return ""
+    if len(since) < 10 or "T" not in since:
+        raise HTTPException(status_code=422, detail="'since' must be an ISO-8601 timestamp")
+    return since
+
+
+@router.get("/pull")
+async def sync_pull(
+    since: str = Query(default="", description="ISO-8601 timestamp of last successful pull"),
+    user: dict = Depends(current_user),
+) -> dict[str, Any]:
+    db = get_db()
+    since = _parse_since(since)
+    query = {"updated_at": {"$gt": since}} if since else {}
+
+    async def _fetch(collection: str, ts_field: str = "updated_at") -> list[dict[str, Any]]:
+        docs = []
+        cursor = db[collection].find({ts_field: {"$gt": since}} if since else {})
+        async for doc in cursor:
+            doc.pop("_id", None)
+            docs.append(doc)
+        return docs
+
+    if user["role"] == "cashier":
+        users_out = []
+    else:
+        users_out = [
+            {k: u.get(k) for k in ("id", "username", "display_name", "role", "active", "updated_at")}
+            for u in await _fetch("users")
+        ]
+
+    return {
+        "server_time": now_iso(),
+        "products": await _fetch("products"),
+        "serialized_units": await _fetch("serialized_units"),
+        "sales": await _fetch("sales"),
+        "customers": await _fetch("customers"),
+        "stock_ledger": await _fetch("stock_ledger", ts_field="created_at"),
+        "users": users_out,
+        "settings": await _fetch("settings"),
+    }

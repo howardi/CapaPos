@@ -1,0 +1,27 @@
+# Secrets & env
+.env
+.env.local
+.env.*.local
+backend/.env
+
+# Python
+__pycache__/
+*.py[cod]
+backend/.venv/
+.venv/
+venv/
+
+# Node
+node_modules/
+frontend/dist/
+dist/
+
+# Build artifacts
+*.tsbuildinfo
+.vite/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,122 @@
+import type { LoginResponse, PullPayload, PushResponse, SyncEvent } from '../lib/types';
+
+const BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:8000';
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+type AuthStore = {
+  token: string | null;
+  onUnauthorized: () => void;
+};
+
+const authStore: AuthStore = {
+  token: null,
+  onUnauthorized: () => {},
+};
+
+export function setAuthToken(token: string | null): void {
+  authStore.token = token;
+}
+
+export function setUnauthorizedHandler(handler: () => void): void {
+  authStore.onUnauthorized = handler;
+}
+
+async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 15000): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${BASE_URL}${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authStore.token ? { Authorization: `Bearer ${authStore.token}` } : {}),
+        ...options.headers,
+      },
+    });
+    if (response.status === 401) {
+      authStore.onUnauthorized();
+      throw new ApiError(401, 'Session expired. Please log in again.');
+    }
+    if (!response.ok) {
+      let detail = `Request failed (${response.status})`;
+      try {
+        const body = (await response.json()) as { detail?: unknown };
+        if (typeof body.detail === 'string') detail = body.detail;
+        else if (body.detail) detail = JSON.stringify(body.detail);
+      } catch {
+        /* non-JSON error body */
+      }
+      throw new ApiError(response.status, detail);
+    }
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new ApiError(0, 'Request timed out');
+    }
+    throw new ApiError(0, 'Network unreachable');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const api = {
+  login(username: string, password: string): Promise<LoginResponse> {
+    return request<LoginResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+  },
+
+  health(): Promise<{ status: string; database: string; time: string }> {
+    return request('/api/health', {}, 5000);
+  },
+
+  push(events: SyncEvent[]): Promise<PushResponse> {
+    const body = {
+      events: events.map((event) => ({
+        client_event_id: event.client_event_id,
+        entity_type: event.entity_type,
+        action: event.action,
+        payload: event.payload,
+        created_at: event.created_at,
+      })),
+    };
+    return request<PushResponse>('/api/sync/push', { method: 'POST', body: JSON.stringify(body) }, 30000);
+  },
+
+  pull(since: string): Promise<PullPayload> {
+    const query = since ? `?since=${encodeURIComponent(since)}` : '';
+    return request<PullPayload>(`/api/sync/pull${query}`, {}, 30000);
+  },
+
+  createUser(input: {
+    username: string;
+    display_name: string;
+    role: string;
+    password: string;
+    pin: string;
+  }): Promise<unknown> {
+    return request('/api/auth/users', { method: 'POST', body: JSON.stringify(input) });
+  },
+
+  updateUser(
+    id: string,
+    patch: { display_name?: string; role?: string; password?: string; pin?: string; active?: boolean },
+  ): Promise<unknown> {
+    return request(`/api/auth/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  },
+
+  listUsers(): Promise<Array<{ id: string; username: string; display_name: string; role: string; active: boolean }>> {
+    return request('/api/auth/users');
+  },
+};

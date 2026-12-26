@@ -1,0 +1,53 @@
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import get_settings
+from .db import connect, disconnect, ensure_indexes, get_db
+from .routes import auth, inventory, reports, sync, users
+from .security import now_iso
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logger = logging.getLogger("capapos")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        await connect()
+        await ensure_indexes()
+    except Exception:  # noqa: BLE001 - boot without DB so /api/health can report status
+        logger.exception("MongoDB unavailable at startup; /api/health will report database status")
+    yield
+    await disconnect()
+
+
+app = FastAPI(title="CapaPOS API", version="1.0.0", lifespan=lifespan)
+
+settings = get_settings()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth.router)
+app.include_router(users.router)
+app.include_router(sync.router)
+app.include_router(inventory.router)
+app.include_router(reports.router)
+
+
+@app.get("/api/health")
+async def health() -> dict:
+    try:
+        db = get_db()
+        await db.command("ping")
+        database = "connected"
+    except Exception:  # noqa: BLE001
+        database = "unavailable"
+    return {"status": "ok", "database": database, "time": now_iso()}

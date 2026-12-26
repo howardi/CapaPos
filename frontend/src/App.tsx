@@ -1,0 +1,36 @@
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { useAuth } from './context/AuthContext';
+import { Layout } from './components/Layout';
+import { LoginPage } from './pages/LoginPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { PosPage } from './pages/PosPage';
+import { InventoryPage } from './pages/InventoryPage';
+import { WarrantyPage } from './pages/WarrantyPage';
+import { SalesPage } from './pages/SalesPage';
+import { ZReportPage } from './pages/ZReportPage';
+import { SyncPage } from './pages/SyncPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+export default function App() {
+  const { user } = useAuth();
+
+  if (!user) {
+    return <LoginPage />;
+  }
+
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/pos" element={<PosPage />} />
+        <Route path="/inventory" element={<InventoryPage />} />
+        <Route path="/warranty" element={<WarrantyPage />} />
+        <Route path="/sales" element={<SalesPage />} />
+        <Route path="/zreport" element={<ZReportPage />} />
+        <Route path="/sync" element={<SyncPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}

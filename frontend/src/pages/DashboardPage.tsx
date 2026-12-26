@@ -1,0 +1,213 @@
+import { Link } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Boxes,
+  FileBarChart2,
+  PackagePlus,
+  RefreshCw,
+  Smartphone,
+  TrendingUp,
+} from 'lucide-react';
+import { db } from '../db/dexie';
+import { useAuth } from '../context/AuthContext';
+import { useSyncCounts, useSyncState } from '../context/SyncContext';
+import { syncEngine } from '../services/syncEngine';
+import { formatDateTime, formatMoney, startOfDayIso } from '../lib/utils';
+
+export function DashboardPage() {
+  const { user, settings } = useAuth();
+  const syncState = useSyncState();
+  const counts = useSyncCounts();
+  const canViewCosts = user!.role !== 'cashier';
+  const symbol = settings.currency_symbol;
+
+  const todaySales = useLiveQuery(async () => {
+    const start = startOfDayIso();
+    return db.sales.where('created_at').aboveOrEqual(start).filter((s) => s.status === 'completed').toArray();
+  }, []);
+
+  const devicesInStock = useLiveQuery(
+    () => db.serialized_units.where('status').equals('in_stock').count(),
+    [],
+    0,
+  );
+
+  const lowStock = useLiveQuery(
+    async () => {
+      const products = await db.products.toArray();
+      return products.filter((p) => p.quantity_on_hand <= p.reorder_level).sort((a, b) => a.quantity_on_hand - b.quantity_on_hand);
+    },
+    [],
+    [],
+  );
+
+  const recentSales = useLiveQuery(
+    () => db.sales.orderBy('created_at').reverse().limit(6).toArray(),
+    [],
+    [],
+  );
+
+  const totalToday = todaySales?.reduce((sum, s) => sum + s.total, 0) ?? 0;
+  const profitToday =
+    todaySales?.reduce(
+      (sum, s) =>
+        sum +
+        s.items.reduce((acc, i) => acc + (i.unit_price - i.cost_price) * i.qty, 0) -
+        s.discount_amount,
+      0,
+    ) ?? 0;
+
+  const stats = [
+    { label: "Today's Sales", value: formatMoney(totalToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
+    ...(canViewCosts
+      ? [{ label: 'Gross Profit Today', value: formatMoney(profitToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' }]
+      : []),
+    { label: 'Devices In Stock', value: String(devicesInStock), icon: Smartphone, tone: 'text-sky-300 bg-sky-500/10' },
+    { label: 'Low-Stock Items', value: String(lowStock.length), icon: AlertTriangle, tone: lowStock.length > 0 ? 'text-amber-300 bg-amber-500/10' : 'text-slate-400 bg-navy-700' },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+        {stats.map((stat) => {
+          const Icon = stat.icon;
+          return (
+            <div key={stat.label} className="card flex items-center gap-4 p-4">
+              <div className={`rounded-lg p-2.5 ${stat.tone}`}>
+                <Icon className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{stat.label}</div>
+                <div className="text-lg font-bold text-slate-100">{stat.value}</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid gap-6 xl:grid-cols-3">
+        <div className="card p-5 xl:col-span-2">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-200">Quick Actions</h2>
+          </div>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Link to="/pos" className="btn-primary">
+              New Sale <ArrowRight className="h-4 w-4" />
+            </Link>
+            <Link to="/inventory" className="btn-secondary">
+              <PackagePlus className="h-4 w-4" /> Add Stock
+            </Link>
+            <Link to="/warranty" className="btn-secondary">
+              <Boxes className="h-4 w-4" /> IMEI Lookup
+            </Link>
+            {user!.role !== 'cashier' && (
+              <Link to="/zreport" className="btn-secondary">
+                <FileBarChart2 className="h-4 w-4" /> Z-Report
+              </Link>
+            )}
+          </div>
+
+          <h2 className="mb-3 mt-6 text-sm font-semibold text-slate-200">Recent Sales</h2>
+          {recentSales.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-navy-600 px-4 py-8 text-center text-xs text-slate-500">
+              No sales yet. Open the POS terminal to record your first sale.
+            </p>
+          ) : (
+            <table className="w-full">
+              <thead>
+                <tr>
+                  <th className="th">Receipt</th>
+                  <th className="th">Time</th>
+                  <th className="th">Customer</th>
+                  <th className="th">Items</th>
+                  <th className="th text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentSales.map((sale) => (
+                  <tr key={sale.id} className="hover:bg-navy-800/50">
+                    <td className="td font-mono text-xs">{sale.receipt_no}</td>
+                    <td className="td">{formatDateTime(sale.created_at)}</td>
+                    <td className="td">{sale.customer_name ?? 'Walk-in'}</td>
+                    <td className="td">{sale.items.reduce((n, i) => n + i.qty, 0)}</td>
+                    <td className="td text-right font-semibold text-emerald-300">
+                      {formatMoney(sale.total, symbol)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <div className="space-y-6">
+          <div className="card p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-200">Sync Status</h2>
+              <button
+                className="btn-ghost"
+                onClick={() => void syncEngine.syncNow()}
+                disabled={!syncState.online}
+                title={syncState.online ? 'Sync now' : 'You are offline'}
+              >
+                <RefreshCw className={`h-4 w-4 ${syncState.phase !== 'idle' ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Status</span>
+                <span className={syncState.online ? 'text-emerald-300' : 'text-amber-300'}>
+                  {syncState.online ? 'Online' : 'Offline'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Pending events</span>
+                <span className={counts.pending > 0 ? 'text-amber-300' : 'text-slate-300'}>{counts.pending}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Conflicts</span>
+                <span className={counts.conflicts > 0 ? 'text-red-300' : 'text-slate-300'}>{counts.conflicts}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Last sync</span>
+                <span className="text-slate-300">{syncState.lastSyncAt ? formatDateTime(syncState.lastSyncAt) : 'Never'}</span>
+              </div>
+            </div>
+            {counts.conflicts > 0 && (
+              <Link to="/sync" className="btn-danger mt-3 w-full text-xs">
+                Resolve {counts.conflicts} conflict{counts.conflicts > 1 ? 's' : ''}
+              </Link>
+            )}
+          </div>
+
+          <div className="card p-5">
+            <h2 className="mb-3 text-sm font-semibold text-slate-200">Low-Stock Accessories</h2>
+            {lowStock.length === 0 ? (
+              <p className="text-xs text-slate-500">All accessories are sufficiently stocked.</p>
+            ) : (
+              <ul className="space-y-2">
+                {lowStock.slice(0, 6).map((product) => (
+                  <li key={product.id} className="flex items-center justify-between rounded-lg bg-navy-800/60 px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-slate-200">{product.name}</div>
+                      <div className="text-[10px] text-slate-500">SKU {product.sku}</div>
+                    </div>
+                    <span
+                      className={`badge ${
+                        product.quantity_on_hand === 0 ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {product.quantity_on_hand} left
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
