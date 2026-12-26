@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Download, KeyRound, Monitor, Moon, Palette, Printer, Save, ShieldAlert, Store, Sun, Upload, UserPlus, Users } from 'lucide-react';
+import { Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Printer, Save, ShieldAlert, Store, Sun, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
+import { uuid } from '../lib/utils';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -11,14 +12,14 @@ import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 import { ResponsiveTable } from '../components/ResponsiveTable';
-import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { PrintSettings, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
+import { DEFAULT_PRINT_SETTINGS, CURRENCIES } from '../lib/types';
+import type { BankAccount, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'printing' | 'users' | 'appearance' | 'retail'>('store');
+  const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail'>('store');
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[44rem]">
+      <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[54rem]">
         <button
           onClick={() => setTab('store')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -34,6 +35,14 @@ export function SettingsPage() {
           }`}
         >
           <Printer className="h-4 w-4" /> Printing &amp; Receipts
+        </button>
+        <button
+          onClick={() => setTab('templates')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'templates' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <LayoutTemplate className="h-4 w-4" /> Templates
         </button>
         <button
           onClick={() => setTab('appearance')}
@@ -67,6 +76,8 @@ export function SettingsPage() {
         </div>
       ) : tab === 'printing' ? (
         <PrintingSettingsForm />
+      ) : tab === 'templates' ? (
+        <ReceiptTemplatesForm />
       ) : tab === 'appearance' ? (
         <AppearanceForm />
       ) : tab === 'retail' ? (
@@ -117,7 +128,10 @@ function StoreSettingsForm() {
     email: settings.email ?? '',
     website: settings.website ?? '',
     tax_reg_no: settings.tax_reg_no ?? '',
+    currency_code: settings.currency_code ?? 'NGN',
     currency_symbol: settings.currency_symbol,
+    currency_decimal_places: settings.currency_decimal_places ?? 2,
+    bank_accounts: settings.bank_accounts ?? [],
     receipt_footer: settings.receipt_footer,
     warranty_terms: settings.warranty_terms,
     google_sheet_id: settings.google_sheet_id,
@@ -125,8 +139,51 @@ function StoreSettingsForm() {
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
 
-  function set<K extends keyof typeof form>(key: K, value: string) {
+  function set<K extends keyof typeof form>(key: K, value: string | number) {
     setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function onCurrencySelect(code: string) {
+    if (code === 'custom') {
+      set('currency_code', 'custom');
+      return;
+    }
+    const def = CURRENCIES.find((c) => c.code === code);
+    if (!def) return;
+    setForm((current) => ({
+      ...current,
+      currency_code: def.code,
+      currency_symbol: def.symbol,
+      currency_decimal_places: def.decimal_places,
+    }));
+  }
+
+  function updateAccount(id: string, patch: Partial<BankAccount>) {
+    setForm((current) => ({
+      ...current,
+      bank_accounts: current.bank_accounts.map((account) => (account.id === id ? { ...account, ...patch } : account)),
+    }));
+  }
+
+  function addAccount() {
+    setForm((current) => ({
+      ...current,
+      bank_accounts: [
+        ...current.bank_accounts,
+        {
+          id: uuid(),
+          bank_name: '',
+          account_name: '',
+          account_number: '',
+          is_default: current.bank_accounts.length === 0,
+          show_on_receipt: true,
+        },
+      ],
+    }));
+  }
+
+  function removeAccount(id: string) {
+    setForm((current) => ({ ...current, bank_accounts: current.bank_accounts.filter((account) => account.id !== id) }));
   }
 
   async function onLogoFile(file: File | undefined) {
@@ -233,14 +290,105 @@ function StoreSettingsForm() {
         <input className="input" value={form.tax_reg_no} onChange={(e) => set('tax_reg_no', e.target.value)} />
       </div>
       <div>
-        <label className="label">Currency symbol</label>
-        <select className="input" value={form.currency_symbol} onChange={(e) => set('currency_symbol', e.target.value)}>
-          <option value="₦">₦ — Nigerian Naira</option>
-          <option value="$">$ — US Dollar</option>
-          <option value="€">€ — Euro</option>
-          <option value="£">£ — British Pound</option>
-          <option value="GH₵">GH₵ — Ghana Cedi</option>
+        <label className="label">Currency</label>
+        <select className="input" value={form.currency_code} onChange={(e) => onCurrencySelect(e.target.value)}>
+          {CURRENCIES.map((currency) => (
+            <option key={currency.code} value={currency.code}>
+              {currency.symbol} {currency.code} — {currency.name}
+            </option>
+          ))}
+          <option value="custom">Custom currency…</option>
         </select>
+      </div>
+      {form.currency_code === 'custom' && (
+        <div className="grid grid-cols-2 gap-3 sm:col-span-2">
+          <div>
+            <label className="label">Custom symbol</label>
+            <input
+              className="input"
+              value={form.currency_symbol}
+              onChange={(e) => set('currency_symbol', e.target.value)}
+              placeholder="e.g. C$"
+            />
+          </div>
+          <div>
+            <label className="label">Decimal places</label>
+            <select
+              className="input"
+              value={form.currency_decimal_places}
+              onChange={(e) => set('currency_decimal_places', Number(e.target.value))}
+            >
+              <option value={0}>0 — whole units</option>
+              <option value={2}>2 — cents / kobo</option>
+            </select>
+          </div>
+        </div>
+      )}
+      <div className="sm:col-span-2">
+        <div className="label">Bank account details (shown on receipts)</div>
+        <div className="space-y-3">
+          {form.bank_accounts.map((account) => (
+            <div key={account.id} className="rounded-lg border border-navy-600 p-3">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="label">Bank name</label>
+                  <input
+                    className="input"
+                    value={account.bank_name}
+                    onChange={(e) => updateAccount(account.id, { bank_name: e.target.value })}
+                    placeholder="e.g. GTBank"
+                  />
+                </div>
+                <div>
+                  <label className="label">Account name</label>
+                  <input
+                    className="input"
+                    value={account.account_name}
+                    onChange={(e) => updateAccount(account.id, { account_name: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="label">Account number</label>
+                  <input
+                    className="input"
+                    value={account.account_number}
+                    onChange={(e) => updateAccount(account.id, { account_number: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-4">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-emerald-500"
+                    checked={account.is_default}
+                    onChange={(e) => updateAccount(account.id, { is_default: e.target.checked })}
+                  />
+                  Default account
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-emerald-500"
+                    checked={account.show_on_receipt}
+                    onChange={(e) => updateAccount(account.id, { show_on_receipt: e.target.checked })}
+                  />
+                  Show on receipts
+                </label>
+                <button
+                  type="button"
+                  className="btn-ghost ml-auto flex items-center gap-1 !px-2 !py-1 text-xs text-red-300 hover:text-red-200"
+                  onClick={() => removeAccount(account.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Remove
+                </button>
+              </div>
+            </div>
+          ))}
+          <button type="button" className="btn-secondary !py-1.5 text-xs" onClick={addAccount}>
+            + Add bank account
+          </button>
+        </div>
       </div>
       <div className="sm:col-span-2">
         <div className="label">Store logo (PNG, JPG, WebP or SVG — resized to 400px)</div>
@@ -724,6 +872,10 @@ const PRINT_TOGGLES: Array<{ key: keyof PrintSettings; label: string }> = [
   { key: 'show_qr_code', label: 'QR code' },
   { key: 'show_trade_in_details', label: 'Trade-in / swap details' },
   { key: 'show_signature_line', label: 'Signature line (A4 only)' },
+  { key: 'show_bank_details_58', label: 'Bank details (58mm)' },
+  { key: 'show_bank_details_80', label: 'Bank details (80mm)' },
+  { key: 'show_bank_details_a4', label: 'Bank details (A4)' },
+  { key: 'show_bank_only_for_transfer_or_credit', label: 'Bank details only for transfer / credit sales' },
 ];
 
 function PrintingSettingsForm() {
@@ -875,6 +1027,474 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
             {Array.from({ length: copies }).map((_, index) => (
               <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
                 <ReceiptView sale={TEST_SALE} format={format} settingsOverride={settingsOverride} />
+              </ScaledPreview>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------ receipt templates ------------------------------ */
+
+function formatForPaper(paper: ReceiptPaperSize): PrintSettings['format'] {
+  return paper === '58mm' ? 'thermal_58mm' : paper === '80mm' ? 'thermal_80mm' : 'invoice_a4';
+}
+
+const TEMPLATE_SECTION_TOGGLES: Array<{ key: keyof ReceiptTemplate; label: string }> = [
+  { key: 'show_logo', label: 'Store logo' },
+  { key: 'show_tagline', label: 'Tagline' },
+  { key: 'show_address', label: 'Address' },
+  { key: 'show_phone', label: 'Phone numbers' },
+  { key: 'show_email', label: 'Email' },
+  { key: 'show_website_or_social', label: 'Website / social' },
+  { key: 'show_tax_reg_no', label: 'CAC / TIN (A4)' },
+  { key: 'show_cashier_name', label: 'Cashier name' },
+  { key: 'show_customer_info', label: 'Customer info' },
+  { key: 'show_imei_and_serial', label: 'IMEI / serial & battery' },
+  { key: 'show_trade_in_details', label: 'Trade-in / swap details' },
+  { key: 'show_warranty_terms', label: 'Warranty terms' },
+  { key: 'show_bank_details', label: 'Bank details' },
+  { key: 'show_qr_code', label: 'QR code' },
+  { key: 'show_signature_line', label: 'Signature line (A4)' },
+  { key: 'show_powered_by', label: '"Powered by UchPOS" badge' },
+];
+
+function newTemplateDraft(): ReceiptTemplate {
+  const ts = new Date().toISOString();
+  return {
+    id: uuid(),
+    name: 'Custom Template',
+    paper_size: '80mm',
+    header_alignment: 'left',
+    font_style: 'sans',
+    font_scale: 'Normal',
+    margin_mm: 4,
+    accent_color: '#10b981',
+    show_logo: true,
+    show_tagline: true,
+    show_address: true,
+    show_phone: true,
+    show_email: true,
+    show_website_or_social: true,
+    show_tax_reg_no: true,
+    show_cashier_name: true,
+    show_customer_info: true,
+    show_imei_and_serial: true,
+    show_trade_in_details: true,
+    show_warranty_terms: true,
+    show_bank_details: true,
+    show_qr_code: true,
+    show_signature_line: true,
+    show_powered_by: true,
+    top_notice: '',
+    warranty_box: '',
+    footer_note: '',
+    is_default: false,
+    created_at: ts,
+    updated_at: ts,
+  };
+}
+
+function ReceiptTemplatesForm() {
+  const { settings, refreshSettings, user } = useAuth();
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<ReceiptTemplate | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [printTest, setPrintTest] = useState<ReceiptTemplate | null>(null);
+  const editable = user!.role !== 'cashier';
+
+  const templates = settings.receipt_templates ?? [];
+
+  async function persist(next: ReceiptTemplate[]) {
+    setBusy(true);
+    try {
+      await updateSettings({ receipt_templates: next });
+      await refreshSettings();
+      toast('success', 'Receipt templates saved — will sync to the server');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save templates');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function setDefault(id: string) {
+    const ts = new Date().toISOString();
+    await persist(templates.map((template) => ({ ...template, is_default: template.id === id, updated_at: ts })));
+  }
+
+  async function duplicate(template: ReceiptTemplate) {
+    const ts = new Date().toISOString();
+    await persist([
+      ...templates,
+      {
+        ...template,
+        id: uuid(),
+        name: `${template.name} Copy`,
+        is_default: false,
+        built_in: undefined,
+        created_at: ts,
+        updated_at: ts,
+      },
+    ]);
+  }
+
+  async function remove(id: string) {
+    await persist(templates.filter((template) => template.id !== id));
+  }
+
+  if (!editable) {
+    return (
+      <div className="card border-amber-500/30 bg-amber-950/40 p-5 text-sm text-amber-200">
+        Receipt templates can only be managed by the store manager or owner. Ask them to sign in to update these
+        settings.
+      </div>
+    );
+  }
+
+  return (
+    <div className="card space-y-4 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-200">Receipt Templates</h3>
+          <p className="mt-1 text-xs text-slate-400">
+            Preset and custom receipt designs. The default template is used for sale receipts and reprints.
+          </p>
+        </div>
+        <button className="btn-primary !py-1.5 text-xs" onClick={() => setCreating(true)} disabled={busy}>
+          + New Template
+        </button>
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        {templates.map((template) => (
+          <div
+            key={template.id}
+            className={`rounded-lg border p-4 ${
+              template.is_default ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-navy-600'
+            }`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-200">
+                  <span className="truncate">{template.name}</span>
+                  {template.built_in && (
+                    <span className="rounded-full bg-navy-700 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-400">
+                      Built-in
+                    </span>
+                  )}
+                  {template.is_default && (
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
+                      Default
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 text-xs capitalize text-slate-500">
+                  {template.paper_size} • {template.header_alignment} header • {template.font_style}
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                {!template.is_default && (
+                  <button
+                    className="btn-secondary !px-2 !py-1 text-[11px]"
+                    onClick={() => setDefault(template.id)}
+                    disabled={busy}
+                  >
+                    Set as Default
+                  </button>
+                )}
+                <button
+                  className="btn-secondary !px-2 !py-1 text-[11px]"
+                  onClick={() => duplicate(template)}
+                  disabled={busy}
+                >
+                  Duplicate
+                </button>
+                <button className="btn-secondary !px-2 !py-1 text-[11px]" onClick={() => setEditing(template)}>
+                  Edit
+                </button>
+                <button className="btn-secondary !px-2 !py-1 text-[11px]" onClick={() => setPrintTest(template)}>
+                  Print Test
+                </button>
+                <button
+                  className="btn-ghost !px-2 !py-1 text-[11px] text-red-300 hover:text-red-200"
+                  onClick={() => remove(template.id)}
+                  disabled={busy}
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+      {templates.length === 0 && (
+        <p className="rounded-lg border border-navy-600 bg-navy-900/40 p-4 text-xs text-slate-500">
+          No templates yet. Create one, or reload the app to restore the built-in presets.
+        </p>
+      )}
+
+      {(creating || editing) && (
+        <TemplateEditorModal
+          initial={editing}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+        />
+      )}
+      {printTest && (
+        <TemplateTestModal template={printTest} onClose={() => setPrintTest(null)} />
+      )}
+    </div>
+  );
+}
+
+function TemplateEditorModal({ initial, onClose }: { initial: ReceiptTemplate | null; onClose: () => void }) {
+  const { settings, refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [form, setForm] = useState<ReceiptTemplate>(initial ?? newTemplateDraft());
+  const [busy, setBusy] = useState(false);
+  const isA4 = form.paper_size === 'A4';
+  const previewFormat = formatForPaper(form.paper_size);
+  const previewSettings: StoreSettings = {
+    ...settings,
+    print: { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) },
+  };
+
+  function set<K extends keyof ReceiptTemplate>(key: K, value: ReceiptTemplate[K]) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function save() {
+    if (!form.name.trim()) {
+      toast('error', 'Template name is required');
+      return;
+    }
+    setBusy(true);
+    try {
+      const list = settings.receipt_templates ?? [];
+      const exists = list.some((template) => template.id === form.id);
+      const ts = new Date().toISOString();
+      const next = exists
+        ? list.map((template) =>
+            template.id === form.id ? { ...form, built_in: undefined, updated_at: ts } : template,
+          )
+        : [...list, { ...form, updated_at: ts }];
+      await updateSettings({ receipt_templates: next });
+      await refreshSettings();
+      toast('success', initial ? 'Template updated' : 'Template created');
+      onClose();
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save template');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="animate-sheet-up relative flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
+        <div className="flex items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
+          <h2 className="text-sm font-semibold text-slate-100">{initial ? 'Edit Template' : 'New Template'}</h2>
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
+            ×
+          </button>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 lg:flex-row">
+          <div className="min-w-0 flex-1 space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="label">Template name</label>
+                <input className="input" value={form.name} onChange={(e) => set('name', e.target.value)} />
+              </div>
+              <div>
+                <label className="label">Paper size</label>
+                <select
+                  className="input"
+                  value={form.paper_size}
+                  onChange={(e) => set('paper_size', e.target.value as ReceiptPaperSize)}
+                >
+                  <option value="58mm">Thermal 58mm</option>
+                  <option value="80mm">Thermal 80mm</option>
+                  <option value="A4">Invoice A4</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Header alignment</label>
+                <select
+                  className="input"
+                  value={form.header_alignment}
+                  onChange={(e) => set('header_alignment', e.target.value as ReceiptTemplate['header_alignment'])}
+                >
+                  <option value="left">Left</option>
+                  <option value="center">Center</option>
+                  <option value="split">Split (logo left, info right)</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Font style</label>
+                <select
+                  className="input"
+                  value={form.font_style}
+                  onChange={(e) => set('font_style', e.target.value as ReceiptTemplate['font_style'])}
+                >
+                  <option value="sans">Clean Sans</option>
+                  <option value="mono">Thermal Monospace</option>
+                  <option value="serif">Classic Serif</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Font scale</label>
+                <select
+                  className="input"
+                  value={form.font_scale}
+                  onChange={(e) => set('font_scale', e.target.value as ReceiptTemplate['font_scale'])}
+                >
+                  <option value="Compact">Compact</option>
+                  <option value="Normal">Normal</option>
+                  <option value="Large">Large</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Page margins (mm)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  className="input"
+                  value={form.margin_mm}
+                  onChange={(e) => set('margin_mm', Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label className="label">Accent colour (A4 only)</label>
+                <input
+                  type="color"
+                  className="h-9 w-full cursor-pointer rounded border border-navy-600 bg-navy-800 p-1"
+                  value={form.accent_color}
+                  disabled={!isA4}
+                  onChange={(e) => set('accent_color', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="label">Sections</div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {TEMPLATE_SECTION_TOGGLES.map((toggle) => (
+                  <label key={toggle.key} className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-emerald-500"
+                      checked={form[toggle.key] as boolean}
+                      onChange={(e) => set(toggle.key, e.target.checked as never)}
+                    />
+                    {toggle.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-3">
+              <div>
+                <label className="label">Top notice (above the items)</label>
+                <textarea
+                  className="input min-h-[52px]"
+                  value={form.top_notice}
+                  onChange={(e) => set('top_notice', e.target.value)}
+                  placeholder="e.g. Prices include VAT. Keep your receipt."
+                />
+              </div>
+              <div>
+                <label className="label">Warranty box (replaces standard warranty text)</label>
+                <textarea
+                  className="input min-h-[52px]"
+                  value={form.warranty_box}
+                  onChange={(e) => set('warranty_box', e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label">Footer thank-you note</label>
+                <textarea
+                  className="input min-h-[52px]"
+                  value={form.footer_note}
+                  onChange={(e) => set('footer_note', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 border-t border-navy-700 pt-4">
+              <button className="btn-primary" onClick={save} disabled={busy}>
+                <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Template'}
+              </button>
+              <button className="btn-secondary" onClick={onClose}>
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div className="shrink-0 lg:w-[420px]">
+            <div className="label">Live preview</div>
+            <div id="receipt-print-area" className="mt-2 max-h-[70vh] space-y-4 overflow-y-auto rounded-lg bg-navy-800/40 p-4">
+              <ScaledPreview width={RECEIPT_WIDTH_PX[previewFormat]}>
+                <ReceiptView
+                  sale={TEST_SALE}
+                  format={previewFormat}
+                  settingsOverride={previewSettings}
+                  template={form}
+                />
+              </ScaledPreview>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TemplateTestModal({ template, onClose }: { template: ReceiptTemplate; onClose: () => void }) {
+  const { settings } = useAuth();
+  const [copies, setCopies] = useState(1);
+  const format = formatForPaper(template.paper_size);
+  const previewSettings: StoreSettings = {
+    ...settings,
+    print: { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) },
+  };
+
+  const printNow = () => {
+    setCopies(previewSettings.print.copies);
+    setTimeout(() => {
+      window.print();
+      setCopies(1);
+    }, 200);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
+          <h2 className="text-sm font-semibold text-slate-100">Test Print — {template.name}</h2>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-500">{template.paper_size}</span>
+            <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={printNow}>
+              <Printer className="h-3.5 w-3.5" /> Print{copies > 1 ? ` ×${copies}` : ''}
+            </button>
+            <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
+              ×
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
+          <div id="receipt-print-area" className="mx-auto space-y-4">
+            {Array.from({ length: copies }).map((_, index) => (
+              <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
+                <ReceiptView sale={TEST_SALE} format={format} settingsOverride={previewSettings} template={template} />
               </ScaledPreview>
             ))}
           </div>

@@ -4,15 +4,15 @@ import { Download, FileBarChart2, Printer } from 'lucide-react';
 import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { EmptyState } from '../components/EmptyState';
-import { endOfDayIso, formatDate, formatDateTime, formatMoney, startOfDayIso } from '../lib/utils';
+import { endOfDayIso, formatDate, formatDateTime, startOfDayIso } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { PaymentMethod, Sale } from '../lib/types';
 import { StoreHeader } from '../components/StoreHeader';
 
 export function ZReportPage() {
   const { user, settings } = useAuth();
-  const symbol = settings.currency_symbol;
-  const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
+    const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   const canViewProfit = user!.role !== 'cashier';
   const today = new Date().toISOString().slice(0, 10);
   const [fromDate, setFromDate] = useState(today);
@@ -237,18 +237,18 @@ export function ZReportPage() {
                 <tbody>
                   <tr>
                     <td className="py-1">Serialized devices</td>
-                    <td className="py-1 text-right font-semibold">{formatMoney(report.serializedTotal, symbol)}</td>
+                    <td className="py-1 text-right font-semibold">{formatCurrency(report.serializedTotal, settings)}</td>
                   </tr>
                   <tr>
                     <td className="py-1">Accessories</td>
-                    <td className="py-1 text-right font-semibold">{formatMoney(report.accessoryTotal, symbol)}</td>
+                    <td className="py-1 text-right font-semibold">{formatCurrency(report.accessoryTotal, settings)}</td>
                   </tr>
                   {report.tradeInCount > 0 && (
                     <tr>
                       <td className="py-1">
                         Trade-ins accepted ({report.tradeInCount} device{report.tradeInCount === 1 ? '' : 's'})
                       </td>
-                      <td className="py-1 text-right font-semibold">{formatMoney(report.tradeInValue, symbol)}</td>
+                      <td className="py-1 text-right font-semibold">{formatCurrency(report.tradeInValue, settings)}</td>
                     </tr>
                   )}
                 </tbody>
@@ -265,7 +265,7 @@ export function ZReportPage() {
                       <tr key={method}>
                         <td className="py-1">{method}</td>
                         <td className="py-1 text-right font-semibold">
-                          {formatMoney(report.byMethod.get(method) ?? 0, symbol)}
+                          {formatCurrency(report.byMethod.get(method) ?? 0, settings)}
                         </td>
                       </tr>
                     ))}
@@ -276,13 +276,13 @@ export function ZReportPage() {
             <div className="mt-3 space-y-1 border-t border-slate-300 pt-2 text-sm">
               <div className="flex justify-between">
                 <span>Gross sales</span>
-                <span className="font-bold">{formatMoney(report.gross, symbol)}</span>
+                <span className="font-bold">{formatCurrency(report.gross, settings)}</span>
               </div>
               {canViewProfit && (
                 <>
                   <div className="flex justify-between">
                     <span>Gross profit</span>
-                    <span className="font-semibold">{formatMoney(report.profit, symbol)}</span>
+                    <span className="font-semibold">{formatCurrency(report.profit, settings)}</span>
                   </div>
                   <div className="flex justify-between text-xs text-slate-500">
                     <span>Margin</span>
@@ -292,11 +292,11 @@ export function ZReportPage() {
               )}
               <div className="flex justify-between text-red-700">
                 <span>Refunds issued</span>
-                <span className="font-semibold">-{formatMoney(report.refunds, symbol)}</span>
+                <span className="font-semibold">-{formatCurrency(report.refunds, settings)}</span>
               </div>
               <div className="mt-1 flex justify-between border-t-2 border-slate-900 pt-1 text-base font-bold">
                 <span>Net Total</span>
-                <span>{formatMoney(report.gross - report.refunds, symbol)}</span>
+                <span>{formatCurrency(report.gross - report.refunds, settings)}</span>
               </div>
             </div>
 

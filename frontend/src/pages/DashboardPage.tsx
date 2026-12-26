@@ -16,7 +16,8 @@ import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import { formatDateTime, formatMoney, startOfDayIso } from '../lib/utils';
+import { formatDateTime, startOfDayIso } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import type { Sale } from '../lib/types';
 
 export function DashboardPage() {
@@ -24,8 +25,7 @@ export function DashboardPage() {
   const syncState = useSyncState();
   const counts = useSyncCounts();
   const canViewCosts = user!.role !== 'cashier';
-  const symbol = settings.currency_symbol;
-
+  
   const todaySales = useLiveQuery(async () => {
     const start = startOfDayIso();
     return db.sales.where('created_at').aboveOrEqual(start).filter((s) => s.status === 'completed').toArray();
@@ -65,14 +65,14 @@ export function DashboardPage() {
       header: 'Total',
       align: 'right' as const,
       nowrap: true,
-      render: (sale) => <span className="font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>,
+      render: (sale) => <span className="font-semibold text-emerald-300">{formatCurrency(sale.total, settings)}</span>,
     },
   ];
 
   const stats: { label: string; value: string; icon: typeof TrendingUp; tone: string; to?: string }[] = [
-    { label: "Today's Sales", value: formatMoney(totalToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
+    { label: "Today's Sales", value: formatCurrency(totalToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
     ...(canViewCosts
-      ? [{ label: 'Gross Profit Today', value: formatMoney(profitToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' }]
+      ? [{ label: 'Gross Profit Today', value: formatCurrency(profitToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' }]
       : []),
     { label: 'Devices In Stock', value: String(devicesInStock), icon: Smartphone, tone: 'text-sky-300 bg-sky-500/10' },
     {
@@ -153,7 +153,7 @@ export function DashboardPage() {
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <span className="font-mono text-xs text-slate-300">{sale.receipt_no}</span>
-                    <span className="text-sm font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>
+                    <span className="text-sm font-semibold text-emerald-300">{formatCurrency(sale.total, settings)}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                     <span>{formatDateTime(sale.created_at)}</span>

@@ -25,6 +25,7 @@ import type {
   TransferStatus,
 } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
+import { builtInTemplates } from '../lib/receiptTemplates';
 import { nowIso, receiptNo, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
@@ -170,6 +171,10 @@ export async function ensureSettings(): Promise<StoreSettings> {
       website: '',
       tax_reg_no: '',
       currency_symbol: '₦',
+      currency_code: 'NGN',
+      currency_decimal_places: 2,
+      bank_accounts: [],
+      receipt_templates: builtInTemplates(),
       receipt_footer: 'Thank you for shopping with us!',
       warranty_terms: 'Warranty covers manufacturer defects only.',
       google_sheet_id: '',
@@ -184,6 +189,16 @@ export async function ensureSettings(): Promise<StoreSettings> {
       updated_at: ts,
     };
     await db.settings.put(settings);
+  } else {
+    const missing: Partial<StoreSettings> = {};
+    if (!settings.receipt_templates) missing.receipt_templates = builtInTemplates();
+    if (!settings.bank_accounts) missing.bank_accounts = [];
+    if (!settings.currency_code) missing.currency_code = 'NGN';
+    if (settings.currency_decimal_places == null) missing.currency_decimal_places = 2;
+    if (Object.keys(missing).length > 0) {
+      settings = { ...settings, ...missing, updated_at: nowIso() };
+      await db.settings.put(settings);
+    }
   }
   return settings;
 }
@@ -642,6 +657,9 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     status: 'completed',
     trade_ins: tradeIns.length > 0 ? tradeIns : undefined,
     ...(creditAccountId ? { credit_account_id: creditAccountId } : {}),
+    currency_code: settings.currency_code ?? 'NGN',
+    currency_symbol: settings.currency_symbol || '₦',
+    currency_decimal_places: settings.currency_decimal_places ?? 2,
     created_at: ts,
     updated_at: ts,
   };
@@ -663,6 +681,8 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
         created_by: input.soldBy,
         created_by_name: input.soldByName,
         branch_id: input.branchId,
+        currency_code: settings.currency_code ?? 'NGN',
+        currency_symbol: settings.currency_symbol || '₦',
         created_at: ts,
         updated_at: ts,
       }

@@ -3,7 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { RotateCcw, Search, ShieldCheck, CreditCard } from 'lucide-react';
 import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
-import { formatDate, formatDateTime, formatMoney, warrantyExpiry, warrantyStatus } from '../lib/utils';
+import { formatDate, formatDateTime, warrantyExpiry, warrantyStatus } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import type { Sale, SerializedUnit, StockLedgerEntry } from '../lib/types';
 
 interface UnitHistory {
@@ -82,8 +83,7 @@ function buildTimeline(unit: SerializedUnit, sales: Sale[], ledger: StockLedgerE
 
 export function WarrantyPage() {
   const { settings } = useAuth();
-  const symbol = settings.currency_symbol;
-  const [query, setQuery] = useState('');
+    const [query, setQuery] = useState('');
   const [result, setResult] = useState<UnitHistory | null>(null);
   const [searched, setSearched] = useState(false);
   const [notFound, setNotFound] = useState(false);
@@ -232,7 +232,7 @@ export function WarrantyPage() {
                         )}
                         {credit && (
                           <span className="badge bg-purple-500/15 text-purple-300">
-                            <CreditCard className="h-3 w-3" /> Installment active — {formatMoney(credit.remaining_balance, symbol)} left
+                            <CreditCard className="h-3 w-3" /> Installment active — {formatCurrency(credit.remaining_balance, settings)} left
                           </span>
                         )}
                       </div>
@@ -247,7 +247,7 @@ export function WarrantyPage() {
                               label="Warranty expires"
                               value={formatDate(warrantyExpiry(sale.created_at, result.unit.warranty_months))}
                             />
-                            <Row label="Sale price" value={formatMoney(unitPrice, symbol)} />
+                            <Row label="Sale price" value={formatCurrency(unitPrice, settings)} />
                           </>
                         )}
                       </dl>

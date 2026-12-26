@@ -1,14 +1,16 @@
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../context/AuthContext';
 import { StoreHeader } from './StoreHeader';
-import { formatDate, formatDateTime, formatMoney, warrantyExpiry } from '../lib/utils';
+import { formatDate, formatDateTime, warrantyExpiry } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { PrintSettings, ReceiptFormat, Sale, StoreSettings } from '../lib/types';
+import type { PrintSettings, ReceiptFormat, ReceiptPaperSize, ReceiptTemplate, Sale, StoreSettings } from '../lib/types';
 
 interface ReceiptViewProps {
   sale: Sale;
   format: ReceiptFormat;
   settingsOverride?: StoreSettings;
+  template?: ReceiptTemplate;
 }
 
 const BASE_FONT: Record<ReceiptFormat, number> = {
@@ -23,17 +25,75 @@ const FONT_SCALE_FACTOR: Record<PrintSettings['font_scale'], number> = {
   Large: 1.15,
 };
 
-export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps) {
+const PAPER_TO_FORMAT: Record<ReceiptPaperSize, ReceiptFormat> = {
+  '58mm': 'thermal_58mm',
+  '80mm': 'thermal_80mm',
+  A4: 'invoice_a4',
+};
+
+const TEMPLATE_FONT_FAMILY: Record<ReceiptTemplate['font_style'], string> = {
+  sans: 'inherit',
+  mono: "'Courier New', Courier, monospace",
+  serif: "Georgia, 'Times New Roman', serif",
+};
+
+export function ReceiptView({ sale, format, settingsOverride, template }: ReceiptViewProps) {
   const { settings } = useAuth();
   const store = settingsOverride ?? settings;
-  const print: PrintSettings = { ...DEFAULT_PRINT_SETTINGS, ...(store.print ?? {}) };
-  const symbol = store.currency_symbol;
-  const fontSize = Math.round(BASE_FONT[format] * FONT_SCALE_FACTOR[print.font_scale] * 10) / 10;
+  const fmt = template ? PAPER_TO_FORMAT[template.paper_size] : format;
+  const money = sale.currency_symbol
+    ? { currency_symbol: sale.currency_symbol, currency_decimal_places: sale.currency_decimal_places }
+    : store;
+  const templatePrint: Partial<PrintSettings> = template
+    ? {
+        font_scale: template.font_scale,
+        margin_mm: template.margin_mm,
+        show_logo: template.show_logo,
+        show_tagline: template.show_tagline,
+        show_address: template.show_address,
+        show_phone: template.show_phone,
+        show_email: template.show_email,
+        show_website_or_social: template.show_website_or_social,
+        show_tax_reg_no: template.show_tax_reg_no,
+        show_cashier_name: template.show_cashier_name,
+        show_customer_info: template.show_customer_info,
+        show_imei_and_serial: template.show_imei_and_serial,
+        show_trade_in_details: template.show_trade_in_details,
+        show_warranty_terms: template.show_warranty_terms,
+        show_bank_details_58: template.show_bank_details,
+        show_bank_details_80: template.show_bank_details,
+        show_bank_details_a4: template.show_bank_details,
+        show_qr_code: template.show_qr_code,
+        show_signature_line: template.show_signature_line,
+      }
+    : {};
+  const print: PrintSettings = { ...DEFAULT_PRINT_SETTINGS, ...(store.print ?? {}), ...templatePrint };
+  const fontSize = Math.round(BASE_FONT[fmt] * FONT_SCALE_FACTOR[print.font_scale] * 10) / 10;
+  const fontFamily = template && template.font_style !== 'sans' ? TEMPLATE_FONT_FAMILY[template.font_style] : undefined;
+  const accent = fmt === 'invoice_a4' && template ? template.accent_color : '#000';
+  const footerText = template ? template.footer_note : store.receipt_footer || 'Powered by UchPOS';
+  const showPowered = template ? template.show_powered_by && !template.footer_note : !store.receipt_footer;
+  const warrantyText = template ? template.warranty_box : store.warranty_terms;
+
+  const isTransferOrCreditSale =
+    sale.payments.some((payment) => payment.method === 'Bank Transfer') || Boolean(sale.credit_account_id);
+  const printShowBank =
+    fmt === 'invoice_a4'
+      ? print.show_bank_details_a4
+      : fmt === 'thermal_80mm'
+        ? print.show_bank_details_80
+        : print.show_bank_details_58;
+  const bankAccounts = (store.bank_accounts ?? [])
+    .filter((account) => account.show_on_receipt && account.bank_name.trim() && account.account_number.trim())
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default));
+  const showBank =
+    printShowBank && bankAccounts.length > 0 && (!print.show_bank_only_for_transfer_or_credit || isTransferOrCreditSale);
 
   const containerStyle: React.CSSProperties = {
     fontSize,
+    fontFamily,
     padding:
-      format === 'invoice_a4'
+      fmt === 'invoice_a4'
         ? `${Math.max(print.margin_mm + 8, 10)}mm`
         : `${print.margin_mm}mm`,
   };
@@ -73,7 +133,7 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
           <span>
             Old: {t.brand} {t.model} ({t.imei_1})
           </span>
-          <span style={{ whiteSpace: 'nowrap' }}>-{formatMoney(t.agreed_value, symbol)}</span>
+          <span style={{ whiteSpace: 'nowrap' }}>-{formatCurrency(t.agreed_value, money)}</span>
         </div>
       ))}
       <div>
@@ -85,20 +145,29 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
       </div>
       {line(
         'Balance paid',
-        formatMoney(sale.total - (sale.trade_ins ?? []).reduce((sum, t) => sum + t.agreed_value, 0), symbol),
+        formatCurrency(sale.total - (sale.trade_ins ?? []).reduce((sum, t) => sum + t.agreed_value, 0), money),
       )}
     </>
   );
 
   /* ------------------------------- thermal layouts ------------------------------- */
 
-  if (format === 'thermal_58mm' || format === 'thermal_80mm') {
+  if (fmt === 'thermal_58mm' || fmt === 'thermal_80mm') {
     return (
-      <div className={`receipt ${format === 'thermal_80mm' ? 'receipt-80' : ''}`} style={containerStyle}>
-        <StoreHeader store={store} print={print} format={format} fontSize={fontSize} />
+      <div className={`receipt ${fmt === 'thermal_80mm' ? 'receipt-80' : ''}`} style={containerStyle}>
+        <StoreHeader
+          store={store}
+          print={print}
+          format={fmt}
+          fontSize={fontSize}
+          alignment={template?.header_alignment}
+        />
         {divider}
         {meta}
         {divider}
+        {template?.top_notice && (
+          <div style={{ fontWeight: 'bold', textAlign: 'center', margin: '2px 0 4px' }}>{template.top_notice}</div>
+        )}
         {sale.items.map((item, index) => (
           <div key={index} style={{ marginBottom: 3 }}>
             <div style={{ fontWeight: 'bold' }}>{item.name}</div>
@@ -109,20 +178,20 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
             {print.show_warranty_terms && item.type === 'serialized' && item.warranty_months != null && item.warranty_months > 0 && (
               <div>Warranty until: {formatDate(warrantyExpiry(sale.created_at, item.warranty_months))}</div>
             )}
-            <div style={{ textAlign: 'right' }}>{formatMoney(item.unit_price * item.qty, symbol)}</div>
+            <div style={{ textAlign: 'right' }}>{formatCurrency(item.unit_price * item.qty, money)}</div>
           </div>
         ))}
         {divider}
-        {line('Subtotal', formatMoney(sale.subtotal, symbol))}
+        {line('Subtotal', formatCurrency(sale.subtotal, money))}
         {sale.discount_amount > 0 &&
           line(
             `Discount${sale.discount_type === 'percent' ? ` (${sale.discount_value}%)` : ''}`,
-            `-${formatMoney(sale.discount_amount, symbol)}`,
+            `-${formatCurrency(sale.discount_amount, money)}`,
           )}
-        {line('TOTAL', formatMoney(sale.total, symbol), true, Math.round(fontSize * 1.2))}
+        {line('TOTAL', formatCurrency(sale.total, money), true, Math.round(fontSize * 1.2))}
         {divider}
         {sale.payments.map((payment, index) => (
-          <div key={index}>{line(payment.method, formatMoney(payment.amount, symbol))}</div>
+          <div key={index}>{line(payment.method, formatCurrency(payment.amount, money))}</div>
         ))}
         {print.show_trade_in_details && sale.trade_ins && sale.trade_ins.length > 0 && (
           <>
@@ -130,12 +199,25 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
             {tradeInBlock}
           </>
         )}
+        {showBank && (
+          <div style={{ border: '1px dashed #000', marginTop: 4, padding: '4px 6px', fontSize: fontSize - 0.5 }}>
+            <div style={{ fontWeight: 'bold', textAlign: 'center', marginBottom: 2 }}>BANK DETAILS</div>
+            {bankAccounts.map((account, index) => (
+              <div key={index}>
+                {fmt === 'thermal_80mm'
+                  ? `${account.bank_name} — ${account.account_number} (${account.account_name})`
+                  : `${account.bank_name} | ${account.account_number} | ${account.account_name}`}
+              </div>
+            ))}
+          </div>
+        )}
         {divider}
-        {print.show_warranty_terms && store.warranty_terms && <div>{store.warranty_terms}</div>}
-        <div style={{ textAlign: 'center', marginTop: 3 }}>{store.receipt_footer || 'Powered by UchPOS'}</div>
+        {print.show_warranty_terms && warrantyText && <div>{warrantyText}</div>}
+        {footerText && <div style={{ textAlign: 'center', marginTop: 3 }}>{footerText}</div>}
+        {showPowered && <div style={{ textAlign: 'center', marginTop: 3 }}>Powered by UchPOS</div>}
         {print.show_qr_code && (
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: 5 }}>
-            <QRCodeSVG value={receiptRef} size={format === 'thermal_80mm' ? 64 : 52} />
+            <QRCodeSVG value={receiptRef} size={fmt === 'thermal_80mm' ? 64 : 52} />
           </div>
         )}
         {print.show_qr_code && <div style={{ textAlign: 'center', fontSize: 8.5 }}>{sale.receipt_no}</div>}
@@ -162,10 +244,10 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
       </td>
       <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', textAlign: 'center' }}>{item.qty}</td>
       <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap' }}>
-        {formatMoney(item.unit_price, symbol)}
+        {formatCurrency(item.unit_price, money)}
       </td>
       <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap' }}>
-        {formatMoney(item.unit_price * item.qty, symbol)}
+        {formatCurrency(item.unit_price * item.qty, money)}
       </td>
     </tr>
   ));
@@ -175,8 +257,10 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
       <StoreHeader
         store={store}
         print={print}
-        format={format}
+        format={fmt}
         fontSize={fontSize}
+        alignment={template?.header_alignment}
+        accentColor={accent}
         right={
           <>
             <div style={{ fontWeight: 'bold', fontSize: fontSize + 2, letterSpacing: 1 }}>RECEIPT</div>
@@ -189,13 +273,17 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
         }
       />
 
+      {template?.top_notice && (
+        <div style={{ fontWeight: 'bold', textAlign: 'center', marginTop: 8 }}>{template.top_notice}</div>
+      )}
+
       <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 10 }}>
         <thead>
           <tr>
-            <th style={{ textAlign: 'left', padding: '4px 6px', borderBottom: '2px solid #000' }}>Item</th>
-            <th style={{ textAlign: 'center', padding: '4px 6px', borderBottom: '2px solid #000' }}>Qty</th>
-            <th style={{ textAlign: 'right', padding: '4px 6px', borderBottom: '2px solid #000' }}>Unit Price</th>
-            <th style={{ textAlign: 'right', padding: '4px 6px', borderBottom: '2px solid #000' }}>Amount</th>
+            <th style={{ textAlign: 'left', padding: '4px 6px', borderBottom: `2px solid ${accent}` }}>Item</th>
+            <th style={{ textAlign: 'center', padding: '4px 6px', borderBottom: `2px solid ${accent}` }}>Qty</th>
+            <th style={{ textAlign: 'right', padding: '4px 6px', borderBottom: `2px solid ${accent}` }}>Unit Price</th>
+            <th style={{ textAlign: 'right', padding: '4px 6px', borderBottom: `2px solid ${accent}` }}>Amount</th>
           </tr>
         </thead>
         <tbody>{itemRows}</tbody>
@@ -203,44 +291,59 @@ export function ReceiptView({ sale, format, settingsOverride }: ReceiptViewProps
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
         <div style={{ width: 260 }}>
-          {line('Subtotal', formatMoney(sale.subtotal, symbol))}
+          {line('Subtotal', formatCurrency(sale.subtotal, money))}
           {sale.discount_amount > 0 &&
             line(
               `Discount${sale.discount_type === 'percent' ? ` (${sale.discount_value}%)` : ''}`,
-              `-${formatMoney(sale.discount_amount, symbol)}`,
+              `-${formatCurrency(sale.discount_amount, money)}`,
             )}
-          <div style={{ borderTop: '1px solid #000', margin: '4px 0' }} />
-          {line('TOTAL', formatMoney(sale.total, symbol), true, fontSize + 3)}
+          <div style={{ borderTop: `1px solid ${accent}`, margin: '4px 0' }} />
+          {line('TOTAL', formatCurrency(sale.total, money), true, fontSize + 3)}
         </div>
       </div>
 
       <div style={{ marginTop: 10 }}>
         <div style={{ fontWeight: 'bold' }}>Payment</div>
         {sale.payments.map((payment, index) => (
-          <div key={index}>{line(payment.method, formatMoney(payment.amount, symbol))}</div>
+          <div key={index}>{line(payment.method, formatCurrency(payment.amount, money))}</div>
         ))}
         {print.show_trade_in_details && sale.trade_ins && sale.trade_ins.length > 0 && (
           <div style={{ marginTop: 8 }}>{tradeInBlock}</div>
         )}
       </div>
 
-      {print.show_warranty_terms && store.warranty_terms && (
-        <p style={{ marginTop: 14, fontSize: fontSize - 1 }}>{store.warranty_terms}</p>
+      {print.show_warranty_terms && warrantyText && (
+        <p style={{ marginTop: 14, fontSize: fontSize - 1 }}>{warrantyText}</p>
       )}
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 'auto', paddingTop: 28 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, marginTop: 'auto', paddingTop: 28 }}>
+        {showBank && (
+          <div style={{ border: `1px solid ${accent}`, padding: '6px 8px', fontSize: fontSize - 1, minWidth: 190 }}>
+            <div style={{ fontWeight: 'bold', borderBottom: `1px solid ${accent}`, marginBottom: 4, paddingBottom: 2 }}>
+              Payment / Bank Details
+            </div>
+            {bankAccounts.map((account, index) => (
+              <div key={index} style={{ marginBottom: 4 }}>
+                <div style={{ fontWeight: 'bold' }}>{account.bank_name}</div>
+                <div>Account: {account.account_number}</div>
+                <div>Name: {account.account_name}</div>
+              </div>
+            ))}
+          </div>
+        )}
         <div style={{ textAlign: 'center', fontSize: fontSize - 1 }}>
-          <div>{store.receipt_footer || 'Powered by UchPOS'}</div>
+          {footerText && <div>{footerText}</div>}
+          {showPowered && <div>Powered by UchPOS</div>}
           {print.show_signature_line && (
             <div style={{ marginTop: 40 }}>
-              <div style={{ width: 200, borderTop: '1px solid #000', paddingTop: 2 }}>Customer signature</div>
+              <div style={{ width: 200, borderTop: `1px solid ${accent}`, paddingTop: 2 }}>Customer signature</div>
             </div>
           )}
         </div>
         <div style={{ textAlign: 'center', fontSize: fontSize - 1 }}>
           {print.show_signature_line && (
             <div style={{ marginTop: 40 }}>
-              <div style={{ width: 200, borderTop: '1px solid #000', paddingTop: 2 }}>Authorised by</div>
+              <div style={{ width: 200, borderTop: `1px solid ${accent}`, paddingTop: 2 }}>Authorised by</div>
             </div>
           )}
           {print.show_qr_code && (

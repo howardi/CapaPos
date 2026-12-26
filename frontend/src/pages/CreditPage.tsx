@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import type { CreditAccount, CreditPayment, InstallmentPlan, ReceiptFormat, Sale } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import { formatDate, formatDateTime, formatMoney } from '../lib/utils';
+import { formatDate, formatDateTime } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { creditAccountDisplayStatus, db, recordCreditPayment, updateCreditAccount } from '../db/dexie';
@@ -39,7 +40,6 @@ const STATUS_STYLES: Record<'paid_off' | 'overdue' | 'partial', string> = {
 export function CreditPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
-  const symbol = settings.currency_symbol;
   const isManager = user!.role !== 'cashier';
   const [paying, setPaying] = useState<CreditAccount | null>(null);
   const [editing, setEditing] = useState<CreditAccount | null>(null);
@@ -88,13 +88,13 @@ export function CreditPage() {
         </div>
       ),
     },
-    { key: 'total', header: 'Total', align: 'right' as const, nowrap: true, render: (row) => formatMoney(row.account.total_amount, symbol) },
+    { key: 'total', header: 'Total', align: 'right' as const, nowrap: true, render: (row) => formatCurrency(row.account.total_amount, settings) },
     {
       key: 'balance',
       header: 'Balance',
       align: 'right' as const,
       nowrap: true,
-      render: (row) => <span className="font-semibold text-amber-300">{formatMoney(row.account.remaining_balance, symbol)}</span>,
+      render: (row) => <span className="font-semibold text-amber-300">{formatCurrency(row.account.remaining_balance, settings)}</span>,
     },
     { key: 'plan', header: 'Plan', render: (row) => <span className="text-xs">{row.account.installment_plan}</span> },
     { key: 'due', header: 'Due date', nowrap: true, render: (row) => <span className="text-xs">{formatDate(row.account.due_date)}</span> },
@@ -150,7 +150,7 @@ export function CreditPage() {
         </div>
         <div className="card p-4">
           <div className="text-[11px] uppercase tracking-wide text-slate-500">Outstanding balance</div>
-          <div className="text-2xl font-bold text-amber-300">{formatMoney(totalOutstanding, symbol)}</div>
+          <div className="text-2xl font-bold text-amber-300">{formatCurrency(totalOutstanding, settings)}</div>
         </div>
         <div className="card p-4">
           <div className="text-[11px] uppercase tracking-wide text-slate-500">Overdue</div>
@@ -171,7 +171,7 @@ export function CreditPage() {
                 <span className="font-semibold text-slate-200">{row.account.customer_name}</span>
                 <span className="text-slate-500">{row.account.customer_phone}</span>
                 <span className="badge bg-red-500/15 text-red-300">
-                  {formatMoney(row.account.remaining_balance, symbol)} — due {formatDate(row.account.due_date)}
+                  {formatCurrency(row.account.remaining_balance, settings)} — due {formatDate(row.account.due_date)}
                 </span>
                 <a
                   className="btn-ghost !py-0.5 text-xs text-emerald-400"
@@ -201,7 +201,7 @@ export function CreditPage() {
                 <span className="font-semibold text-slate-200">{row.account.customer_name}</span>
                 <span className="text-slate-500">{row.account.customer_phone}</span>
                 <span className="badge bg-amber-500/15 text-amber-300">
-                  {formatMoney(row.account.remaining_balance, symbol)} — due {formatDate(row.account.due_date)}
+                  {formatCurrency(row.account.remaining_balance, settings)} — due {formatDate(row.account.due_date)}
                 </span>
                 <a
                   className="btn-ghost !py-0.5 text-xs text-emerald-400"
@@ -252,11 +252,11 @@ export function CreditPage() {
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <div className="text-[10px] text-slate-500">Total</div>
-                    <div className="text-xs text-slate-300">{formatMoney(account.total_amount, symbol)}</div>
+                    <div className="text-xs text-slate-300">{formatCurrency(account.total_amount, settings)}</div>
                   </div>
                   <div>
                     <div className="text-[10px] text-slate-500">Balance</div>
-                    <div className="text-xs font-semibold text-amber-300">{formatMoney(account.remaining_balance, symbol)}</div>
+                    <div className="text-xs font-semibold text-amber-300">{formatCurrency(account.remaining_balance, settings)}</div>
                   </div>
                   <div>
                     <div className="text-[10px] text-slate-500">Payments</div>
@@ -350,7 +350,6 @@ function PaymentModal({
   onSaved: (message: string) => void;
 }) {
   const { user, settings } = useAuth();
-  const symbol = settings.currency_symbol;
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('Cash');
   const [busy, setBusy] = useState(false);
@@ -373,7 +372,7 @@ function PaymentModal({
       onSaved(
         paidOff
           ? 'Payment recorded — credit fully paid off!'
-          : `Payment of ${formatMoney(payment.amount, symbol)} recorded`,
+          : `Payment of ${formatCurrency(payment.amount, settings)} recorded`,
       );
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not record payment');
@@ -401,7 +400,7 @@ function PaymentModal({
       <form id="credit-payment-form" onSubmit={submit}>
         <div className="space-y-3">
           <div className="rounded-lg bg-navy-800 px-3 py-2 text-xs text-slate-400">
-            Balance: <span className="font-semibold text-amber-300">{formatMoney(account.remaining_balance, symbol)}</span>
+            Balance: <span className="font-semibold text-amber-300">{formatCurrency(account.remaining_balance, settings)}</span>
             <span className="mx-2">•</span>
             Plan: {account.installment_plan}
             <span className="mx-2">•</span>
@@ -415,7 +414,7 @@ function PaymentModal({
               step={0.01}
               className="input"
               autoFocus
-              placeholder={formatMoney(account.remaining_balance, symbol)}
+              placeholder={formatCurrency(account.remaining_balance, settings)}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               required
@@ -520,7 +519,6 @@ function WaiveModal({
   onSaved: () => void;
 }) {
   const { settings } = useAuth();
-  const symbol = settings.currency_symbol;
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -574,7 +572,7 @@ function WaiveModal({
               step={0.01}
               className="input"
               autoFocus
-              placeholder={formatMoney(account.remaining_balance, symbol)}
+              placeholder={formatCurrency(account.remaining_balance, settings)}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               required
@@ -710,7 +708,6 @@ function CreditStatementView({
   status: 'paid_off' | 'overdue' | 'partial';
 }) {
   const { settings } = useAuth();
-  const symbol = settings.currency_symbol;
   const fontSize = format === 'invoice_a4' ? 12.5 : format === 'thermal_80mm' ? 12 : 10.5;
   const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   const containerStyle: React.CSSProperties = {
@@ -745,19 +742,19 @@ function CreditStatementView({
       {sale && <div>Receipt: {sale.receipt_no}</div>}
       <div>Opened: {formatDateTime(account.created_at)}</div>
       {divider}
-      {line('Total', formatMoney(account.total_amount, symbol))}
-      {line('Paid upfront', formatMoney(account.down_payment_amount, symbol))}
-      {account.waived_amount > 0 && line('Waived', formatMoney(account.waived_amount, symbol))}
+      {line('Total', formatCurrency(account.total_amount, settings))}
+      {line('Paid upfront', formatCurrency(account.down_payment_amount, settings))}
+      {account.waived_amount > 0 && line('Waived', formatCurrency(account.waived_amount, settings))}
       {(payments ?? []).map((payment, index) => (
         <div key={payment.id}>
           {line(
             `${index + 1}. ${formatDate(payment.created_at)} (${payment.method})`,
-            formatMoney(payment.amount, symbol),
+            formatCurrency(payment.amount, settings),
           )}
         </div>
       ))}
       {divider}
-      {line('BALANCE', formatMoney(account.remaining_balance, symbol), true)}
+      {line('BALANCE', formatCurrency(account.remaining_balance, settings), true)}
       {line('Plan', account.installment_plan)}
       {line('Due date', formatDate(account.due_date))}
       {line('Status', status === 'paid_off' ? 'PAID OFF' : status === 'overdue' ? 'OVERDUE' : 'ACTIVE', true)}
@@ -771,7 +768,7 @@ function CreditStatementView({
                 {item.name}
                 {item.type === 'serialized' ? ` (${item.serial_or_sku})` : ''}
               </span>
-              <span style={{ whiteSpace: 'nowrap' }}>{formatMoney(item.unit_price * item.qty, symbol)}</span>
+              <span style={{ whiteSpace: 'nowrap' }}>{formatCurrency(item.unit_price * item.qty, settings)}</span>
             </div>
           ))}
           {divider}

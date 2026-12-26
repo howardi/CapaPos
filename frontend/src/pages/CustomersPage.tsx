@@ -8,7 +8,8 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import type { Customer, TradeInDetail } from '../lib/types';
-import { formatDate, formatDateTime, formatMoney, warrantyStatus } from '../lib/utils';
+import { formatDate, formatDateTime, warrantyStatus } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 
 interface TradeInRow extends TradeInDetail {
   receipt_no: string;
@@ -18,8 +19,7 @@ interface TradeInRow extends TradeInDetail {
 export function CustomersPage() {
   const { settings } = useAuth();
   const { toast } = useToast();
-  const symbol = settings.currency_symbol;
-  const [search, setSearch] = useState('');
+    const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Customer | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
@@ -122,7 +122,7 @@ export function CustomersPage() {
       align: 'right',
       nowrap: true,
       render: (customer) => (
-        <span className="font-semibold text-emerald-300">{formatMoney(summary.get(customer.id)?.totalSpend ?? 0, symbol)}</span>
+        <span className="font-semibold text-emerald-300">{formatCurrency(summary.get(customer.id)?.totalSpend ?? 0, settings)}</span>
       ),
     },
     {
@@ -184,7 +184,7 @@ export function CustomersPage() {
                   <span className="text-slate-500">Total spend</span>
                   <span className="text-slate-300">{s?.deviceCount ?? 0}</span>
                   <span className="text-slate-300">{s?.purchaseCount ?? 0}</span>
-                  <span className="font-semibold text-emerald-300">{formatMoney(s?.totalSpend ?? 0, symbol)}</span>
+                  <span className="font-semibold text-emerald-300">{formatCurrency(s?.totalSpend ?? 0, settings)}</span>
                 </div>
               </div>
             );
@@ -218,8 +218,7 @@ export function CustomersPage() {
 
 function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer; onClose: () => void; onEdit: () => void }) {
   const { settings } = useAuth();
-  const symbol = settings.currency_symbol;
-
+  
   const sales = useLiveQuery(() => db.sales.toArray(), [], []);
   const units = useLiveQuery(() => db.serialized_units.toArray(), [], []);
 
@@ -273,7 +272,7 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
         <div className="card p-4 lg:col-span-2">
           <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Summary</h3>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Stat label="Total spend" value={formatMoney(totalSpend, symbol)} />
+            <Stat label="Total spend" value={formatCurrency(totalSpend, settings)} />
             <Stat label="Purchases" value={String(customerSales.length)} />
             <Stat label="Devices owned" value={String(deviceUnits.length)} />
             <Stat
@@ -348,7 +347,7 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
                   </div>
                   <div className="mt-1 flex justify-between text-[11px] text-slate-500">
                     <span>{formatDate(t.date)}</span>
-                    <span className="font-semibold text-slate-300">{formatMoney(t.agreed_value, symbol)}</span>
+                    <span className="font-semibold text-slate-300">{formatCurrency(t.agreed_value, settings)}</span>
                   </div>
                 </div>
               ))}
@@ -385,7 +384,7 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
                       <div className="text-[10px] text-slate-500">{formatDateTime(s.created_at)}</div>
                     </div>
                     <div className="text-right">
-                      <div className="font-semibold text-emerald-300">{formatMoney(s.total, symbol)}</div>
+                      <div className="font-semibold text-emerald-300">{formatCurrency(s.total, settings)}</div>
                       <div className="text-[10px] text-slate-500">{s.items.length} item{s.items.length === 1 ? '' : 's'}</div>
                     </div>
                   </div>

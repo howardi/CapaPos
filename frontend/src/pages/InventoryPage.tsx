@@ -41,7 +41,8 @@ import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { ACCESSORY_CATEGORIES } from '../lib/categories';
 import { unitModelKey, useLowStockAlerts, type LowStockAlert } from '../lib/lowStock';
 import type { CarrierLock, Product, SerializedUnit, UnitCondition } from '../lib/types';
-import { formatDateTime, formatMoney } from '../lib/utils';
+import { formatDateTime } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 
 const CONDITION_OPTIONS: UnitCondition[] = ['Brand New', 'Open Box', 'Used', 'Refurbished', 'Damaged'];
 const STATUS_OPTIONS = ['in_stock', 'sold', 'reserved', 'returned', 'damaged', 'trade_in_pending_check'] as const;
@@ -530,7 +531,7 @@ function ModelIntakeModal({ alert, onClose }: { alert: LowStockAlert; onClose: (
         {template && (
           <p className="text-xs text-slate-500">
             New units inherit <span className="font-semibold text-slate-300">{template.condition.toLowerCase()}</span> condition,{' '}
-            {formatMoney(template.cost_price, settings.currency_symbol)} cost / {formatMoney(template.selling_price, settings.currency_symbol)} price.
+            {formatCurrency(template.cost_price, settings)} cost / {formatCurrency(template.selling_price, settings)} price.
           </p>
         )}
         {error && <p className="text-xs text-red-300">{error}</p>}
@@ -599,8 +600,7 @@ function SerializedTab() {
   const { toast } = useToast();
   const canViewCosts = user!.role !== 'cashier';
   const canManage = user!.role !== 'cashier';
-  const symbol = settings.currency_symbol;
-
+  
   const [search, setSearch] = useState('');
   const [brand, setBrand] = useState('');
   const [condition, setCondition] = useState('');
@@ -749,7 +749,7 @@ function SerializedTab() {
                   key: 'cost',
                   header: 'Cost',
                   align: 'right' as const,
-                  render: (unit: SerializedUnit) => formatMoney(unit.cost_price, symbol),
+                  render: (unit: SerializedUnit) => formatCurrency(unit.cost_price, settings),
                 },
               ] as Column<SerializedUnit>[])
             : []),
@@ -757,7 +757,7 @@ function SerializedTab() {
             key: 'price',
             header: 'Price',
             align: 'right',
-            render: (unit) => <span className="font-semibold text-emerald-300">{formatMoney(unit.selling_price, symbol)}</span>,
+            render: (unit) => <span className="font-semibold text-emerald-300">{formatCurrency(unit.selling_price, settings)}</span>,
           },
           { key: 'status', header: 'Status', render: (unit) => statusBadge(unit.status) },
           {
@@ -845,11 +845,11 @@ function SerializedTab() {
               {canViewCosts && (
                 <>
                   <span className="text-slate-500">Cost</span>
-                  <span className="text-right text-slate-300">{formatMoney(unit.cost_price, symbol)}</span>
+                  <span className="text-right text-slate-300">{formatCurrency(unit.cost_price, settings)}</span>
                 </>
               )}
               <span className="text-slate-500">Price</span>
-              <span className="text-right font-semibold text-emerald-300">{formatMoney(unit.selling_price, symbol)}</span>
+              <span className="text-right font-semibold text-emerald-300">{formatCurrency(unit.selling_price, settings)}</span>
               {unit.imei_2 && (
                 <>
                   <span className="text-slate-500">IMEI 2</span>
@@ -1196,8 +1196,7 @@ function AccessoriesTab() {
   const { toast } = useToast();
   const canViewCosts = user!.role !== 'cashier';
   const canManage = user!.role !== 'cashier';
-  const symbol = settings.currency_symbol;
-
+  
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -1326,7 +1325,7 @@ function AccessoriesTab() {
             key: 'cost',
             header: 'Cost',
             align: 'right' as const,
-            render: (product: Product) => formatMoney(product.cost_price, symbol),
+            render: (product: Product) => formatCurrency(product.cost_price, settings),
           },
         ] as Column<Product>[])
       : []),
@@ -1335,7 +1334,7 @@ function AccessoriesTab() {
       header: 'Price',
       align: 'right' as const,
       nowrap: true,
-      render: (product) => <span className="font-semibold text-emerald-300">{formatMoney(product.selling_price, symbol)}</span>,
+      render: (product) => <span className="font-semibold text-emerald-300">{formatCurrency(product.selling_price, settings)}</span>,
     },
     {
       key: 'qty',
@@ -1412,7 +1411,7 @@ function AccessoriesTab() {
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <div className="text-[10px] text-slate-500">Price</div>
-                  <div className="text-xs font-semibold text-emerald-300">{formatMoney(product.selling_price, symbol)}</div>
+                  <div className="text-xs font-semibold text-emerald-300">{formatCurrency(product.selling_price, settings)}</div>
                 </div>
                 <div>
                   <div className="text-[10px] text-slate-500">Qty</div>
@@ -1425,7 +1424,7 @@ function AccessoriesTab() {
                 {canViewCosts && (
                   <div className="col-span-3">
                     <div className="text-[10px] text-slate-500">Cost</div>
-                    <div className="text-xs text-slate-400">{formatMoney(product.cost_price, symbol)}</div>
+                    <div className="text-xs text-slate-400">{formatCurrency(product.cost_price, settings)}</div>
                   </div>
                 )}
               </div>

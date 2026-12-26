@@ -80,8 +80,55 @@ class PrintSettings(BaseModel):
     show_qr_code: bool = True
     show_trade_in_details: bool = True
     show_signature_line: bool = True
+    show_bank_details_58: bool = False
+    show_bank_details_80: bool = False
+    show_bank_details_a4: bool = True
+    show_bank_only_for_transfer_or_credit: bool = False
     margin_mm: int = Field(default=4, ge=0, le=20)
     font_scale: Literal["Compact", "Normal", "Large"] = "Normal"
+
+
+class BankAccount(BaseModel):
+    id: str
+    bank_name: str = Field(default="", max_length=128)
+    account_name: str = Field(default="", max_length=128)
+    account_number: str = Field(default="", max_length=32)
+    is_default: bool = False
+    show_on_receipt: bool = False
+
+
+class ReceiptTemplate(BaseModel):
+    id: str
+    name: str = Field(default="Custom Template", max_length=128)
+    paper_size: Literal["58mm", "80mm", "A4"] = "80mm"
+    header_alignment: Literal["left", "center", "split"] = "left"
+    font_style: Literal["sans", "mono", "serif"] = "sans"
+    font_scale: Literal["Compact", "Normal", "Large"] = "Normal"
+    margin_mm: int = Field(default=4, ge=0, le=20)
+    accent_color: str = Field(default="#10b981", max_length=16)
+    show_logo: bool = True
+    show_tagline: bool = True
+    show_address: bool = True
+    show_phone: bool = True
+    show_email: bool = True
+    show_website_or_social: bool = True
+    show_tax_reg_no: bool = True
+    show_cashier_name: bool = True
+    show_customer_info: bool = True
+    show_imei_and_serial: bool = True
+    show_trade_in_details: bool = True
+    show_warranty_terms: bool = True
+    show_bank_details: bool = True
+    show_qr_code: bool = True
+    show_signature_line: bool = True
+    show_powered_by: bool = True
+    top_notice: str = Field(default="", max_length=512)
+    warranty_box: str = Field(default="", max_length=512)
+    footer_note: str = Field(default="", max_length=512)
+    is_default: bool = False
+    built_in: bool | None = None
+    created_at: str = ""
+    updated_at: str = ""
 
 
 class StoreSettings(BaseModel):
@@ -95,6 +142,10 @@ class StoreSettings(BaseModel):
     website: str = Field(default="", max_length=128)
     tax_reg_no: str = Field(default="", max_length=64)
     currency_symbol: str = Field(default="₦", max_length=8)
+    currency_code: str = Field(default="NGN", max_length=8)
+    currency_decimal_places: int | None = None
+    bank_accounts: list[BankAccount] = Field(default_factory=list)
+    receipt_templates: list[ReceiptTemplate] = Field(default_factory=list)
     receipt_footer: str = Field(default="", max_length=512)
     warranty_terms: str = Field(default="", max_length=512)
     branch_name: str = Field(default="Main Branch", max_length=128)

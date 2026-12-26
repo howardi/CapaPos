@@ -3,7 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard, ChevronUp } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { CreditAccount, InstallmentPlan, Payment, PaymentMethod, Product, ReceiptFormat, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
-import { formatMoney, pinHashMatches, uuid } from '../lib/utils';
+import { pinHashMatches, uuid } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { checkoutSale, createCustomer, db, logAudit, round2 } from '../db/dexie';
@@ -30,6 +31,7 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
   const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   const [format, setFormat] = useState<ReceiptFormat>(print.format);
   const [printCopies, setPrintCopies] = useState(1);
+  const defaultTemplate = (settings.receipt_templates ?? []).find((template) => template.is_default);
 
   const customer = useLiveQuery(async () => (sale.customer_id ? db.customers.get(sale.customer_id) : undefined), [
     sale.customer_id,
@@ -102,7 +104,7 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
           <div id="receipt-print-area" className="mx-auto space-y-4">
             {Array.from({ length: printCopies }).map((_, index) => (
               <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
-                <ReceiptView sale={sale} format={format} />
+                <ReceiptView sale={sale} format={format} template={defaultTemplate} />
               </ScaledPreview>
             ))}
           </div>
@@ -446,7 +448,7 @@ export function PosPage() {
         return;
       }
     } else if (paid + tradeInValue < total) {
-      alert(`Payment is short by ${formatMoney(remaining, symbol)}`);
+      alert(`Payment is short by ${formatCurrency(remaining, settings)}`);
       return;
     }
     if (!approval) {
@@ -655,7 +657,7 @@ export function PosPage() {
                     />
                   </td>
                   <td className="td text-right font-semibold">
-                    {formatMoney(item.unit_price * item.qty, symbol)}
+                    {formatCurrency(item.unit_price * item.qty, settings)}
                   </td>
                   <td className="td text-right">
                     <button
@@ -738,31 +740,31 @@ export function PosPage() {
       <div className="space-y-1.5 text-sm">
         <div className="flex justify-between text-slate-400">
           <span>Subtotal</span>
-          <span>{formatMoney(subtotal, symbol)}</span>
+          <span>{formatCurrency(subtotal, settings)}</span>
         </div>
         {discountAmount > 0 && (
           <div className="flex justify-between text-amber-300">
             <span>Discount</span>
-            <span>-{formatMoney(discountAmount, symbol)}</span>
+            <span>-{formatCurrency(discountAmount, settings)}</span>
           </div>
         )}
         <div className="flex justify-between text-base font-bold text-slate-100">
           <span>Total</span>
-          <span>{formatMoney(total, symbol)}</span>
+          <span>{formatCurrency(total, settings)}</span>
         </div>
         {tradeInValue > 0 && (
           <div className="flex justify-between text-emerald-300">
             <span>Trade-In Credit</span>
-            <span>-{formatMoney(tradeInValue, symbol)}</span>
+            <span>-{formatCurrency(tradeInValue, settings)}</span>
           </div>
         )}
         <div className="flex justify-between text-emerald-300">
           <span>{creditMode ? 'Down payment' : 'Paid'}</span>
-          <span>{formatMoney(paid, symbol)}</span>
+          <span>{formatCurrency(paid, settings)}</span>
         </div>
         <div className={`flex justify-between ${remaining > 0 ? 'text-red-300' : 'text-emerald-300'}`}>
           <span>{creditMode ? 'Balance to finance' : 'Remaining'}</span>
-          <span>{formatMoney(remaining, symbol)}</span>
+          <span>{formatCurrency(remaining, settings)}</span>
         </div>
       </div>
 
@@ -789,7 +791,7 @@ export function PosPage() {
             </div>
           </div>
           <p className="text-[11px] text-slate-400">
-            Payments below are the down payment; the balance ({formatMoney(remaining, symbol)}) is financed.
+            Payments below are the down payment; the balance ({formatCurrency(remaining, settings)}) is financed.
           </p>
         </div>
       )}
@@ -798,7 +800,7 @@ export function PosPage() {
         {payments.map((payment, index) => (
           <div key={index} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
             <span className="text-slate-300">{payment.method}</span>
-            <span className="font-semibold">{formatMoney(payment.amount, symbol)}</span>
+            <span className="font-semibold">{formatCurrency(payment.amount, settings)}</span>
             <button
               className="btn-ghost !p-1 text-red-400"
               onClick={() => setPayments((current) => current.filter((_, i) => i !== index))}
@@ -818,7 +820,7 @@ export function PosPage() {
                 {t.brand} {t.model}
                 <span className="ml-1.5 font-mono text-[10px] text-emerald-400">{t.imei_1}</span>
               </span>
-              <span className="font-semibold">{formatMoney(t.agreed_value, symbol)}</span>
+              <span className="font-semibold">{formatCurrency(t.agreed_value, settings)}</span>
               <button
                 className="btn-ghost !p-1 text-red-400"
                 onClick={() => setTradeIns((current) => current.filter((row) => row.unit_id !== t.unit_id))}
@@ -841,7 +843,7 @@ export function PosPage() {
           min={0}
           step={0.01}
           className="input min-w-0 flex-1"
-          placeholder={remaining > 0 ? formatMoney(remaining, symbol) : 'Amount'}
+          placeholder={remaining > 0 ? formatCurrency(remaining, settings) : 'Amount'}
           value={paymentAmount}
           onChange={(e) => setPaymentAmount(e.target.value)}
         />
@@ -869,7 +871,7 @@ export function PosPage() {
         void completeSale();
       }}
     >
-      {creditMode ? 'Complete Credit Sale' : 'Complete Sale'} {total > 0 && `— ${formatMoney(total, symbol)}`}
+      {creditMode ? 'Complete Credit Sale' : 'Complete Sale'} {total > 0 && `— ${formatCurrency(total, settings)}`}
       <Kbd className="!border-navy-950/40 !bg-navy-950/20 !text-navy-950">F8</Kbd>
     </button>
   );
@@ -940,7 +942,7 @@ export function PosPage() {
                     {unit.brand} {unit.model}
                     <span className="ml-2 font-mono text-xs text-emerald-400">{unit.imei_1 || unit.serial_number}</span>
                   </span>
-                  <span className="text-sm font-semibold text-slate-300">{formatMoney(unit.selling_price, symbol)}</span>
+                  <span className="text-sm font-semibold text-slate-300">{formatCurrency(unit.selling_price, settings)}</span>
                 </button>
               ))}
               {productResults?.map((product) => (
@@ -965,7 +967,7 @@ export function PosPage() {
                     <span className="ml-2 font-mono text-xs text-sky-400">{product.sku}</span>
                   </span>
                   <span className="text-sm font-semibold text-slate-300">
-                    {formatMoney(product.selling_price, symbol)}
+                    {formatCurrency(product.selling_price, settings)}
                     <span className="ml-2 text-[10px] text-slate-500">{product.quantity_on_hand} in stock</span>
                   </span>
                 </button>
@@ -1030,7 +1032,7 @@ export function PosPage() {
                       </div>
                       <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">
                         <span className="text-sm font-bold text-emerald-300">
-                          {formatMoney(unit.selling_price, symbol)}
+                          {formatCurrency(unit.selling_price, settings)}
                         </span>
                         <button
                           className="btn-primary !px-3 !py-1.5 text-xs"
@@ -1066,7 +1068,7 @@ export function PosPage() {
                       </div>
                       <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">
                         <span className="text-sm font-bold text-emerald-300">
-                          {formatMoney(product.selling_price, symbol)}
+                          {formatCurrency(product.selling_price, settings)}
                         </span>
                         <button
                           className="btn-primary !px-3 !py-1.5 text-xs"
@@ -1112,7 +1114,7 @@ export function PosPage() {
     <div className="fixed inset-x-0 bottom-0 z-40 border-t border-navy-700 bg-navy-900/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
       <button className="btn-primary w-full justify-between py-3" onClick={() => setShowCartSheet(true)}>
         <span>
-          {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatMoney(total, symbol)}
+          {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatCurrency(total, settings)}
         </span>
         <span className="inline-flex items-center gap-1.5">
           View Cart / Checkout <ChevronUp className="h-4 w-4" />
@@ -1128,7 +1130,7 @@ export function PosPage() {
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-100">Cart & Checkout</h2>
               <p className="truncate text-[11px] text-slate-500">
-                {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatMoney(total, symbol)}
+                {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatCurrency(total, settings)}
               </p>
             </div>
             <button className="btn-ghost !p-2" onClick={() => setShowCartSheet(false)} aria-label="Close cart">

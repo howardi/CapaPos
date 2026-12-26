@@ -8,15 +8,15 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import type { ReturnedItem, Sale, SaleItem } from '../lib/types';
-import { formatDateTime, formatMoney } from '../lib/utils';
+import { formatDateTime } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 
 export function SalesPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
   const canReturn = user!.role !== 'cashier';
-  const symbol = settings.currency_symbol;
-
+  
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'returned'>('all');
   const [viewing, setViewing] = useState<Sale | null>(null);
@@ -67,7 +67,7 @@ export function SalesPage() {
       header: 'Total',
       align: 'right',
       nowrap: true,
-      render: (sale) => <span className="font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>,
+      render: (sale) => <span className="font-semibold text-emerald-300">{formatCurrency(sale.total, settings)}</span>,
     },
     {
       key: 'status',
@@ -166,7 +166,7 @@ export function SalesPage() {
                 {sale.items.map((item) => `${item.qty}× ${item.name}`).join(', ')}
               </span>
               <span className="text-slate-500">Total</span>
-              <span className="text-right font-semibold text-emerald-300">{formatMoney(sale.total, symbol)}</span>
+              <span className="text-right font-semibold text-emerald-300">{formatCurrency(sale.total, settings)}</span>
             </div>
             <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-navy-700 pt-2">
               <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setViewing(sale)}>
@@ -199,8 +199,7 @@ export function SalesPage() {
 
 function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
   const { settings } = useAuth();
-  const symbol = settings.currency_symbol;
-  const customer = useLiveQuery(
+    const customer = useLiveQuery(
     async () => (sale.customer_id ? db.customers.get(sale.customer_id) : undefined),
     [sale.customer_id],
   );
@@ -257,8 +256,8 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
                 </div>
               </td>
               <td className="td">{item.qty}</td>
-              <td className="td text-right">{formatMoney(item.unit_price, symbol)}</td>
-              <td className="td text-right">{formatMoney(item.unit_price * item.qty, symbol)}</td>
+              <td className="td text-right">{formatCurrency(item.unit_price, settings)}</td>
+              <td className="td text-right">{formatCurrency(item.unit_price * item.qty, settings)}</td>
             </tr>
           ))}
         </tbody>
@@ -267,22 +266,22 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
       <div className="mt-3 space-y-1 border-t border-navy-700 pt-3 text-sm">
         <div className="flex justify-between text-slate-400">
           <span>Subtotal</span>
-          <span>{formatMoney(sale.subtotal, symbol)}</span>
+          <span>{formatCurrency(sale.subtotal, settings)}</span>
         </div>
         {sale.discount_amount > 0 && (
           <div className="flex justify-between text-amber-300">
             <span>Discount</span>
-            <span>-{formatMoney(sale.discount_amount, symbol)}</span>
+            <span>-{formatCurrency(sale.discount_amount, settings)}</span>
           </div>
         )}
         <div className="flex justify-between font-bold text-slate-100">
           <span>Total</span>
-          <span>{formatMoney(sale.total, symbol)}</span>
+          <span>{formatCurrency(sale.total, settings)}</span>
         </div>
         {sale.payments.map((payment, index) => (
           <div key={index} className="flex justify-between text-xs text-slate-400">
             <span>{payment.method}</span>
-            <span>{formatMoney(payment.amount, symbol)}</span>
+            <span>{formatCurrency(payment.amount, settings)}</span>
           </div>
         ))}
         {sale.returned_items && sale.returned_items.length > 0 && (
@@ -292,7 +291,7 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
             </p>
             {sale.returned_items.map((item, index) => (
               <p key={index} className="text-xs text-red-300/90">
-                {item.name} — refund {formatMoney(item.refund_amount, symbol)}
+                {item.name} — refund {formatCurrency(item.refund_amount, settings)}
                 {item.restocked ? ' (restocked)' : ''}
               </p>
             ))}
@@ -319,8 +318,7 @@ function ReturnModal({
   onReturned: (items: ReturnedItem[], restockTargets: RestockSpec[]) => Promise<void>;
 }) {
   const { settings } = useAuth();
-  const symbol = settings.currency_symbol;
-  const [selections, setSelections] = useState<ReturnSelection[]>(
+    const [selections, setSelections] = useState<ReturnSelection[]>(
     sale.items.map((item) => ({
       item,
       selected: true,
@@ -384,7 +382,7 @@ function ReturnModal({
             onClick={() => void submit()}
           >
             <RotateCcw className="h-4 w-4" />
-            {busy ? 'Processing…' : `Confirm Return (${formatMoney(netRefund, symbol)})`}
+            {busy ? 'Processing…' : `Confirm Return (${formatCurrency(netRefund, settings)})`}
           </button>
         </div>
       }
@@ -449,10 +447,10 @@ function ReturnModal({
       </div>
       <div className="mt-4 flex items-center justify-between rounded-lg bg-navy-800 p-3">
         <div className="text-xs text-slate-400">
-          Item total {formatMoney(refundTotal, symbol)}
-          {discountShare > 0 && <> − discount share {formatMoney(discountShare, symbol)}</>}
+          Item total {formatCurrency(refundTotal, settings)}
+          {discountShare > 0 && <> − discount share {formatCurrency(discountShare, settings)}</>}
         </div>
-        <div className="text-sm font-bold text-emerald-300">Refund: {formatMoney(netRefund, symbol)}</div>
+        <div className="text-sm font-bold text-emerald-300">Refund: {formatCurrency(netRefund, settings)}</div>
       </div>
     </Modal>
   );

@@ -10,6 +10,10 @@ export interface StoreHeaderProps {
   right?: ReactNode;
   /** Bold line rendered under the store name. */
   subheading?: string;
+  /** Receipt-template header layout; defaults to centered thermal / split A4. */
+  alignment?: 'left' | 'center' | 'split';
+  /** Border accent colour (A4 templates only). */
+  accentColor?: string;
 }
 
 const LOGO_SIZE: Record<ReceiptFormat, { maxHeight: number; maxWidth: number }> = {
@@ -18,7 +22,16 @@ const LOGO_SIZE: Record<ReceiptFormat, { maxHeight: number; maxWidth: number }> 
   invoice_a4: { maxHeight: 70, maxWidth: 220 },
 };
 
-export function StoreHeader({ store, print, format, fontSize = 12, right, subheading }: StoreHeaderProps) {
+export function StoreHeader({
+  store,
+  print,
+  format,
+  fontSize = 12,
+  right,
+  subheading,
+  alignment,
+  accentColor = '#000',
+}: StoreHeaderProps) {
   const isA4 = format === 'invoice_a4';
   const is58 = format === 'thermal_58mm';
   const size = LOGO_SIZE[format];
@@ -74,9 +87,34 @@ export function StoreHeader({ store, print, format, fontSize = 12, right, subhea
     </>
   );
 
+  const brandText = (
+    <>
+      <div style={{ fontWeight: 'bold', fontSize: isA4 ? fontSize + 5 : Math.round(fontSize * 1.25) }}>
+        {store.store_name}
+      </div>
+      {!isA4 && subheading && <div style={{ fontWeight: 'bold', fontSize: contactSize }}>{subheading}</div>}
+      {!is58 && print.show_tagline && store.tagline && <div style={{ fontSize: contactSize }}>{store.tagline}</div>}
+      {!isA4 && (!store.tagline || !print.show_tagline) && store.branch_name !== store.store_name && (
+        <div style={{ fontSize: contactSize }}>{store.branch_name}</div>
+      )}
+      {isA4 && contact}
+    </>
+  );
+
   if (!isA4) {
+    if (alignment === 'split') {
+      return (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ flexShrink: 0 }}>{logo}</div>
+          <div style={{ textAlign: 'right', flex: 1, minWidth: 0 }}>
+            {brandText}
+            {contact}
+          </div>
+        </div>
+      );
+    }
     return (
-      <div style={{ textAlign: 'center' }}>
+      <div style={{ textAlign: alignment === 'left' ? 'left' : 'center' }}>
         {brand}
         {contact}
       </div>
@@ -87,15 +125,20 @@ export function StoreHeader({ store, print, format, fontSize = 12, right, subhea
     <div
       style={{
         display: 'flex',
-        justifyContent: 'space-between',
+        justifyContent: alignment === 'center' ? 'center' : 'space-between',
         gap: 16,
-        borderBottom: '2px solid #000',
+        borderBottom: `2px solid ${accentColor}`,
         paddingBottom: 8,
         alignItems: 'flex-start',
       }}
     >
-      <div className="min-w-0">{brand}</div>
-      {right && (
+      <div
+        className="min-w-0"
+        style={{ textAlign: alignment === 'center' ? 'center' : 'left', flex: alignment === 'center' ? undefined : 1 }}
+      >
+        {brand}
+      </div>
+      {right && alignment !== 'center' && (
         <div style={{ textAlign: 'right', fontSize: contactSize, flexShrink: 0 }}>
           {isA4 && subheading && <div style={{ fontWeight: 'bold' }}>{subheading}</div>}
           {right}

@@ -20,7 +20,7 @@ import { useToast } from '../context/ToastContext';
 import { api, ApiError } from '../services/api';
 import { EmptyState } from '../components/EmptyState';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import { formatMoney } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 import type { CarrierLock, Product, Sale, SerializedUnit, UnitCondition } from '../lib/types';
 
 /* ------------------------------ shared parsing ------------------------------ */
@@ -433,7 +433,7 @@ export function ImportExportPage() {
             key: 'price',
             header: 'Price',
             align: 'right' as const,
-            render: (v: PreviewRowView) => formatMoney((v.row as SerializedPreviewRow).selling_price, settings!.currency_symbol),
+            render: (v: PreviewRowView) => formatCurrency((v.row as SerializedPreviewRow).selling_price, settings ?? undefined),
           },
         ] as Column<PreviewRowView>[])
       : ([
@@ -449,7 +449,7 @@ export function ImportExportPage() {
             key: 'price',
             header: 'Price',
             align: 'right' as const,
-            render: (v: PreviewRowView) => formatMoney((v.row as AccessoryPreviewRow).selling_price, settings!.currency_symbol),
+            render: (v: PreviewRowView) => formatCurrency((v.row as AccessoryPreviewRow).selling_price, settings ?? undefined),
           },
         ] as Column<PreviewRowView>[])),
     {
@@ -788,7 +788,7 @@ export function ImportExportPage() {
                             )}
                           </div>
                           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-                            <span>Price {formatMoney(isSerialized ? s.selling_price : a.selling_price, settings!.currency_symbol)}</span>
+                            <span>Price {formatCurrency(isSerialized ? s.selling_price : a.selling_price, settings ?? undefined)}</span>
                             {!isSerialized && <span>Qty {a.quantity_on_hand}</span>}
                           </div>
                         </div>
