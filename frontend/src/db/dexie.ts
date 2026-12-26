@@ -23,6 +23,9 @@ import type {
   Transfer,
   TransferItem,
   TransferStatus,
+  VendorCollectedItem,
+  VendorCredit,
+  VendorCreditPayment,
 } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { builtInTemplates } from '../lib/receiptTemplates';
@@ -72,6 +75,8 @@ export class CapaPosDB extends Dexie {
   meta!: Table<{ key: string; value: string }, string>;
   credit_accounts!: Table<CreditAccount, string>;
   credit_payments!: Table<CreditPayment, string>;
+  vendor_credits!: Table<VendorCredit, string>;
+  vendor_credit_payments!: Table<VendorCreditPayment, string>;
   audit_logs!: Table<AuditLogEntry, string>;
 
   constructor() {
@@ -132,6 +137,18 @@ export class CapaPosDB extends Dexie {
     this.version(5).stores({
       credit_accounts: 'id, sale_id, customer_phone, payment_status, due_date, created_at, updated_at',
     });
+
+    // v6: two-way vendor credit & items collected.
+    this.version(6).stores({
+      vendor_credits: 'id, vendor_phone, direction, status, date_collected, due_date, created_at, updated_at',
+      vendor_credit_payments: 'id, vendor_credit_id, created_at',
+    });
+
+    // v7: vendor_credits also sorts by created_at.
+    this.version(7).stores({
+      vendor_credits: 'id, vendor_phone, direction, status, date_collected, due_date, created_at, updated_at',
+      vendor_credit_payments: 'id, vendor_credit_id, created_at',
+    });
   }
 }
 
@@ -175,6 +192,8 @@ export async function ensureSettings(): Promise<StoreSettings> {
       currency_decimal_places: 2,
       bank_accounts: [],
       receipt_templates: builtInTemplates(),
+      vendor_credit_cashier_visible: true,
+      vendor_credit_hide_financials: true,
       receipt_footer: 'Thank you for shopping with us!',
       warranty_terms: 'Warranty covers manufacturer defects only.',
       google_sheet_id: '',
@@ -195,6 +214,8 @@ export async function ensureSettings(): Promise<StoreSettings> {
     if (!settings.bank_accounts) missing.bank_accounts = [];
     if (!settings.currency_code) missing.currency_code = 'NGN';
     if (settings.currency_decimal_places == null) missing.currency_decimal_places = 2;
+    if (settings.vendor_credit_cashier_visible == null) missing.vendor_credit_cashier_visible = true;
+    if (settings.vendor_credit_hide_financials == null) missing.vendor_credit_hide_financials = true;
     if (Object.keys(missing).length > 0) {
       settings = { ...settings, ...missing, updated_at: nowIso() };
       await db.settings.put(settings);
@@ -922,6 +943,411 @@ export function creditAccountDisplayStatus(account: CreditAccount, now: Date = n
   return 'partial';
 }
 
+/* ---------------------------------- vendor credit & items collected ---------------------------------- */
+
+export interface NewVendorCreditInput {
+  vendorName: string;
+  vendorPhone: string;
+  direction: 'collected_by_us' | 'collected_by_them' | 'swap_both';
+  itemWeCollected?: Omit<VendorCollectedItem, 'total_value'>;
+  itemTheyCollected?: Omit<VendorCollectedItem, 'total_value'>;
+  depositPaid: number;
+  dateCollected: string;
+  dueDate?: string;
+  notes?: string;
+  recordedBy: string;
+  recordedByName?: string;
+  branchId: string;
+  addWeCollectedToInventory?: boolean;
+  deductTheyCollectedFromInventory?: boolean;
+}
+
+export function vendorNetBalance(
+  record: Pick<VendorCredit, 'item_we_collected' | 'item_they_collected' | 'amount_paid'>,
+): number {
+  const they = record.item_they_collected?.total_value ?? 0;
+  const we = record.item_we_collected?.total_value ?? 0;
+  return round2(they - we - record.amount_paid);
+}
+
+export function vendorCreditDisplayStatus(
+  record: VendorCredit,
+  now: Date = new Date(),
+): 'paid' | 'overdue' | 'partial' | 'unpaid' | 'returned' {
+  if (record.status === 'returned') return 'returned';
+  if (Math.abs(record.net_balance) < 0.005) return 'paid';
+  const due = record.due_date ? new Date(`${record.due_date.slice(0, 10)}T23:59:59`) : null;
+  if (due && !Number.isNaN(due.getTime()) && now.getTime() > due.getTime()) return 'overdue';
+  if (record.amount_paid > 0) return 'partial';
+  return 'unpaid';
+}
+
+function normalizeCollectedItem(input: Omit<VendorCollectedItem, 'total_value'>): VendorCollectedItem {
+  const quantity = input.item_type === 'serialized' ? 1 : Math.max(1, input.quantity);
+  const unitValue = input.unit_cost ?? input.unit_price ?? 0;
+  return { ...input, quantity, total_value: round2(unitValue * quantity) };
+}
+
+async function findProductBySku(sku: string): Promise<Product | undefined> {
+  const norm = sku.trim().toLowerCase();
+  if (!norm) return undefined;
+  const products = await db.products.where('sku').equals(norm).toArray();
+  if (products.length > 0) return products[0];
+  const all = await db.products.toArray();
+  return all.find((p) => p.sku.trim().toLowerCase() === norm);
+}
+
+export async function createVendorCredit(input: NewVendorCreditInput): Promise<VendorCredit> {
+  const vendorName = input.vendorName.trim();
+  const vendorPhone = input.vendorPhone.trim();
+  if (!vendorName) throw new CapaPosError('Vendor name is required');
+  if (!vendorPhone) throw new CapaPosError('Vendor phone number is required');
+
+  const itemWe = input.itemWeCollected ? normalizeCollectedItem(input.itemWeCollected) : undefined;
+  const itemThey = input.itemTheyCollected ? normalizeCollectedItem(input.itemTheyCollected) : undefined;
+
+  if (input.direction === 'collected_by_us' && !itemWe) {
+    throw new CapaPosError('"We Collected" requires the item details');
+  }
+  if (input.direction === 'collected_by_them' && !itemThey) {
+    throw new CapaPosError('"They Collected" requires the item details');
+  }
+  if (input.direction === 'swap_both' && (!itemWe || !itemThey)) {
+    throw new CapaPosError('A swap requires both item sections');
+  }
+  if (itemWe?.item_type === 'serialized' && !itemWe.imei_1?.trim() && !itemWe.serial_number?.trim()) {
+    throw new CapaPosError('"We Collected" serialized items need an IMEI or serial number');
+  }
+  if (itemThey?.item_type === 'accessory' && !itemThey.sku?.trim()) {
+    throw new CapaPosError('"They Collected" accessories need a SKU to find the product in inventory');
+  }
+
+  const ts = nowIso();
+  const deposit = round2(Math.max(0, input.depositPaid || 0));
+  const record: VendorCredit = {
+    id: uuid(),
+    branch_id: input.branchId,
+    vendor_name: vendorName,
+    vendor_phone: vendorPhone,
+    direction: input.direction,
+    ...(itemWe ? { item_we_collected: itemWe } : {}),
+    ...(itemThey ? { item_they_collected: itemThey } : {}),
+    deposit_amount: deposit,
+    amount_paid: deposit,
+    net_balance: 0,
+    date_collected: input.dateCollected || ts,
+    ...(input.dueDate ? { due_date: input.dueDate } : {}),
+    status: 'unpaid',
+    ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+    recorded_by: input.recordedBy,
+    recorded_by_name: input.recordedByName,
+    created_at: ts,
+    updated_at: ts,
+  };
+  record.net_balance = vendorNetBalance(record);
+  record.status = Math.abs(record.net_balance) < 0.005 ? 'paid' : deposit > 0 ? 'partial' : 'unpaid';
+
+  await db.transaction(
+    'rw',
+    [db.vendor_credits, db.serialized_units, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
+    async () => {
+      // Optional inventory sync: "We Collected" stock enters inventory, "They Collected" stock leaves it.
+      if (input.addWeCollectedToInventory && itemWe) {
+        if (itemWe.item_type === 'serialized') {
+          await assertNoDuplicateIdentifiers([
+            {
+              imei_1: itemWe.imei_1?.trim() ?? '',
+              serial_number: itemWe.serial_number?.trim() ?? '',
+            },
+          ]);
+          const unit: SerializedUnit = {
+            id: uuid(),
+            imei_1: itemWe.imei_1?.trim() ?? '',
+            serial_number: itemWe.serial_number?.trim() ?? '',
+            brand: itemWe.brand ?? '',
+            model: itemWe.model ?? itemWe.item_name,
+            storage: itemWe.storage,
+            color: itemWe.color,
+            condition: (itemWe.condition || 'Used') as SerializedUnit['condition'],
+            battery_health_pct: null,
+            carrier_lock_status: 'Unlocked',
+            cost_price: round2(itemWe.unit_cost ?? 0),
+            selling_price: round2(itemWe.unit_price ?? 0),
+            warranty_months: 0,
+            inspection_notes: `Vendor credit: ${vendorName}`,
+            status: 'in_stock',
+            branch_id: input.branchId,
+            created_at: ts,
+            updated_at: ts,
+          };
+          await db.serialized_units.put(unit);
+          await enqueue('serialized_unit', 'create', { ...unit });
+          record.inventory_we = { kind: 'serialized', unit_ids: [unit.id] };
+        } else {
+          const product = await findProductBySku(itemWe.sku ?? '');
+          if (product) {
+            await db.products.put({
+              ...product,
+              quantity_on_hand: round2(product.quantity_on_hand + itemWe.quantity),
+              updated_at: ts,
+            });
+            record.inventory_we = { kind: 'accessory', product_id: product.id, qty: itemWe.quantity };
+          } else {
+            const product = await createProduct(
+              {
+                sku: itemWe.sku?.trim() ?? `VC-${record.id.slice(0, 6).toUpperCase()}`,
+                name: itemWe.item_name,
+                category: 'Accessories',
+                compatible_models: [],
+                cost_price: round2(itemWe.unit_cost ?? 0),
+                selling_price: round2(itemWe.unit_price ?? itemWe.unit_cost ?? 0),
+                quantity_on_hand: 0,
+                reorder_level: 1,
+              },
+              input.branchId,
+            );
+            await db.products.put({
+              ...product,
+              quantity_on_hand: round2(itemWe.quantity),
+              updated_at: ts,
+            });
+            record.inventory_we = { kind: 'accessory', product_id: product.id, qty: itemWe.quantity };
+          }
+          const entry: StockLedgerEntry = {
+            id: uuid(),
+            product_id: record.inventory_we.product_id,
+            change: itemWe.quantity,
+            reason: 'vendor_credit',
+            reference: `Vendor credit: ${vendorName}`,
+            branch_id: input.branchId,
+            created_at: ts,
+          };
+          await db.stock_ledger.put(entry);
+          await enqueue('stock_ledger', 'adjust', { ...entry });
+        }
+      }
+
+      if (input.deductTheyCollectedFromInventory && itemThey) {
+        if (itemThey.item_type === 'serialized') {
+          const query = (itemThey.imei_1?.trim() || itemThey.serial_number?.trim() || '').toLowerCase();
+          const unit = await db.serialized_units
+            .filter((u) =>
+              u.imei_1.toLowerCase() === query ||
+              (u.serial_number ?? '').toLowerCase() === query,
+            )
+            .first();
+          if (!unit) throw new CapaPosError('Device not found in inventory — sync first, or leave inventory sync off');
+          if (unit.status !== 'in_stock') {
+            throw new CapaPosError(`Device is not in stock (status: ${unit.status})`);
+          }
+          await db.serialized_units.put({ ...unit, status: 'vendor_credit', updated_at: ts });
+          await enqueue('serialized_unit', 'update', { ...unit, status: 'vendor_credit', updated_at: ts });
+          record.inventory_they = { kind: 'serialized', unit_ids: [unit.id] };
+        } else {
+          const product = await findProductBySku(itemThey.sku ?? '');
+          if (!product) {
+            throw new CapaPosError(`Accessory with SKU "${itemThey.sku}" not found in inventory — create it first, or leave inventory sync off`);
+          }
+          if (product.quantity_on_hand < itemThey.quantity) {
+            throw new CapaPosError(`Not enough stock for ${itemThey.item_name} (have ${product.quantity_on_hand})`);
+          }
+          await db.products.put({
+            ...product,
+            quantity_on_hand: round2(product.quantity_on_hand - itemThey.quantity),
+            updated_at: ts,
+          });
+          const entry: StockLedgerEntry = {
+            id: uuid(),
+            product_id: product.id,
+            change: -itemThey.quantity,
+            reason: 'vendor_credit',
+            reference: `Vendor credit: ${vendorName}`,
+            branch_id: input.branchId,
+            created_at: ts,
+          };
+          await db.stock_ledger.put(entry);
+          await enqueue('stock_ledger', 'adjust', { ...entry });
+          record.inventory_they = { kind: 'accessory', product_id: product.id, qty: itemThey.quantity };
+        }
+      }
+
+      await db.vendor_credits.put(record);
+      await enqueue('vendor_credit', 'create', { ...record });
+      await logAudit({
+        action: 'vendor_credit_created',
+        entity_type: 'vendor_credit',
+        entity_id: record.id,
+        after: {
+          vendor_name: record.vendor_name,
+          direction: record.direction,
+          net_balance: record.net_balance,
+        },
+        actorId: input.recordedBy,
+        actorName: input.recordedByName ?? '',
+      });
+    },
+  );
+  return record;
+}
+
+export interface RecordVendorCreditPaymentInput {
+  vendorCreditId: string;
+  amount: number;
+  direction: 'we_paid_them' | 'they_paid_us';
+  method: string;
+  reference?: string;
+  recordedBy: string;
+  recordedByName?: string;
+  branchId: string;
+}
+
+export async function recordVendorCreditPayment(input: RecordVendorCreditPaymentInput): Promise<VendorCreditPayment> {
+  if (!(input.amount > 0)) throw new CapaPosError('Payment amount must be greater than zero');
+  const ts = nowIso();
+  const payment: VendorCreditPayment = {
+    id: uuid(),
+    vendor_credit_id: input.vendorCreditId,
+    amount: round2(input.amount),
+    direction: input.direction,
+    method: input.method,
+    reference: input.reference?.trim() || undefined,
+    recorded_by: input.recordedBy,
+    recorded_by_name: input.recordedByName,
+    branch_id: input.branchId,
+    created_at: ts,
+  };
+  await db.transaction(
+    'rw',
+    [db.vendor_credits, db.vendor_credit_payments, db.audit_logs, db.sync_queue],
+    async () => {
+      const record = await db.vendor_credits.get(input.vendorCreditId);
+      if (!record) throw new CapaPosError('Vendor credit record not found');
+      if (record.status === 'returned') throw new CapaPosError('This record was closed by a return');
+      const existing = await db.vendor_credit_payments.where('vendor_credit_id').equals(input.vendorCreditId).toArray();
+      const paid = round2(record.deposit_amount + existing.reduce((sum, p) => sum + p.amount, 0) + payment.amount);
+      const updated: VendorCredit = {
+        ...record,
+        amount_paid: paid,
+        net_balance: vendorNetBalance({ ...record, amount_paid: paid }),
+        status: Math.abs(vendorNetBalance({ ...record, amount_paid: paid })) < 0.005 ? 'paid' : 'partial',
+        updated_at: ts,
+      };
+      await db.vendor_credit_payments.put(payment);
+      await db.vendor_credits.put(updated);
+      await enqueue('vendor_credit_payment', 'create', { ...payment });
+      await logAudit({
+        action: 'vendor_credit_payment',
+        entity_type: 'vendor_credit',
+        entity_id: record.id,
+        after: {
+          amount: payment.amount,
+          direction: payment.direction,
+          method: payment.method,
+          net_balance: updated.net_balance,
+        },
+        actorId: input.recordedBy,
+        actorName: input.recordedByName ?? '',
+      });
+    },
+  );
+  return payment;
+}
+
+export async function markVendorCreditReturned(recordId: string, actorId: string, actorName: string): Promise<void> {
+  const ts = nowIso();
+  await db.transaction(
+    'rw',
+    [db.vendor_credits, db.serialized_units, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
+    async () => {
+      const record = await db.vendor_credits.get(recordId);
+      if (!record) throw new CapaPosError('Vendor credit record not found');
+      if (record.status === 'returned') throw new CapaPosError('Record is already marked returned');
+
+      // Reverse any inventory actions so stock levels match reality again.
+      if (record.inventory_we) {
+        if (record.inventory_we.kind === 'serialized') {
+          for (const unitId of record.inventory_we.unit_ids ?? []) {
+            const unit = await db.serialized_units.get(unitId);
+            if (unit && unit.status === 'in_stock') {
+              await db.serialized_units.delete(unitId);
+              await db.sync_queue.where('entity_type').equals('serialized_unit').and(
+                (e) => (e.payload as { id?: string }).id === unitId,
+              ).delete();
+            }
+          }
+        } else if (record.inventory_we.product_id) {
+          const product = await db.products.get(record.inventory_we.product_id);
+          if (product) {
+            const qty = Math.min(record.inventory_we.qty ?? 0, product.quantity_on_hand);
+            if (qty > 0) {
+              await db.products.put({
+                ...product,
+                quantity_on_hand: round2(product.quantity_on_hand - qty),
+                updated_at: ts,
+              });
+              const entry: StockLedgerEntry = {
+                id: uuid(),
+                product_id: product.id,
+                change: -qty,
+                reason: 'vendor_credit',
+                reference: `Vendor credit ${record.id.slice(0, 8)} returned`,
+                branch_id: record.branch_id,
+                created_at: ts,
+              };
+              await db.stock_ledger.put(entry);
+              await enqueue('stock_ledger', 'adjust', { ...entry });
+            }
+          }
+        }
+      }
+      if (record.inventory_they) {
+        if (record.inventory_they.kind === 'serialized') {
+          for (const unitId of record.inventory_they.unit_ids ?? []) {
+            const unit = await db.serialized_units.get(unitId);
+            if (unit && unit.status === 'vendor_credit') {
+              await db.serialized_units.put({ ...unit, status: 'in_stock', updated_at: ts });
+              await enqueue('serialized_unit', 'update', { ...unit, status: 'in_stock', updated_at: ts });
+            }
+          }
+        } else if (record.inventory_they.product_id) {
+          const product = await db.products.get(record.inventory_they.product_id);
+          if (product) {
+            await db.products.put({
+              ...product,
+              quantity_on_hand: round2(product.quantity_on_hand + (record.inventory_they.qty ?? 0)),
+              updated_at: ts,
+            });
+            const entry: StockLedgerEntry = {
+              id: uuid(),
+              product_id: product.id,
+              change: record.inventory_they.qty ?? 0,
+              reason: 'vendor_credit',
+              reference: `Vendor credit ${record.id.slice(0, 8)} returned`,
+              branch_id: record.branch_id,
+              created_at: ts,
+            };
+            await db.stock_ledger.put(entry);
+            await enqueue('stock_ledger', 'adjust', { ...entry });
+          }
+        }
+      }
+
+      const updated: VendorCredit = { ...record, status: 'returned', updated_at: ts };
+      await db.vendor_credits.put(updated);
+      await enqueue('vendor_credit', 'update', { ...updated });
+      await logAudit({
+        action: 'vendor_credit_returned',
+        entity_type: 'vendor_credit',
+        entity_id: record.id,
+        before: { status: record.status, net_balance: record.net_balance },
+        after: { status: 'returned' },
+        actorId,
+        actorName,
+      });
+    },
+  );
+}
+
 /* ---------------------------------- audit trail (append-only) ---------------------------------- */
 
 export interface AuditInput {
@@ -1088,6 +1514,8 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.settings,
       db.credit_accounts,
       db.credit_payments,
+      db.vendor_credits,
+      db.vendor_credit_payments,
       db.audit_logs,
       db.sync_queue,
       db.meta,
@@ -1146,6 +1574,12 @@ export async function applyPull(pull: PullPayload): Promise<void> {
         const existing = await db.credit_payments.get(payment.id);
         if (!existing) await db.credit_payments.put(payment);
       }
+      for (const record of safe(pull.vendor_credits)) await upsertIfNewer(db.vendor_credits, record);
+      for (const payment of safe(pull.vendor_credit_payments)) {
+        if (protectedIds.has(payment.id)) continue;
+        const existing = await db.vendor_credit_payments.get(payment.id);
+        if (!existing) await db.vendor_credit_payments.put(payment);
+      }
       for (const entry of safe(pull.audit_logs)) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.audit_logs.get(entry.id);
@@ -1200,6 +1634,8 @@ export interface BackupFile {
   meta: { key: string; value: string }[];
   credit_accounts: CreditAccount[];
   credit_payments: CreditPayment[];
+  vendor_credits: VendorCredit[];
+  vendor_credit_payments: VendorCreditPayment[];
   audit_logs: AuditLogEntry[];
 }
 
@@ -1217,6 +1653,8 @@ export async function exportBackup(): Promise<BackupFile> {
     meta,
     credit_accounts,
     credit_payments,
+    vendor_credits,
+    vendor_credit_payments,
     audit_logs,
   ] = await Promise.all([
     db.products.toArray(),
@@ -1231,11 +1669,13 @@ export async function exportBackup(): Promise<BackupFile> {
     db.meta.toArray(),
     db.credit_accounts.toArray(),
     db.credit_payments.toArray(),
+    db.vendor_credits.toArray(),
+    db.vendor_credit_payments.toArray(),
     db.audit_logs.toArray(),
   ]);
   return {
     app: 'UchPOS',
-    format_version: 3,
+    format_version: 4,
     exported_at: new Date().toISOString(),
     products,
     serialized_units,
@@ -1249,6 +1689,8 @@ export async function exportBackup(): Promise<BackupFile> {
     meta,
     credit_accounts,
     credit_payments,
+    vendor_credits,
+    vendor_credit_payments,
     audit_logs,
   };
 }
@@ -1258,7 +1700,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
     throw new CapaPosError('Not a UchPOS backup file');
   }
-  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 3) {
+  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 4) {
     throw new CapaPosError('Unsupported backup format version');
   }
   const list = (key: keyof BackupFile): never[] =>
@@ -1279,6 +1721,8 @@ export async function restoreBackup(raw: unknown): Promise<void> {
       db.meta,
       db.credit_accounts,
       db.credit_payments,
+      db.vendor_credits,
+      db.vendor_credit_payments,
       db.audit_logs,
     ],
     async () => {
@@ -1295,6 +1739,8 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.meta.clear(),
         db.credit_accounts.clear(),
         db.credit_payments.clear(),
+        db.vendor_credits.clear(),
+        db.vendor_credit_payments.clear(),
         db.audit_logs.clear(),
       ]);
       await Promise.all([
@@ -1310,6 +1756,8 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.meta.bulkAdd(list('meta')),
         db.credit_accounts.bulkAdd(list('credit_accounts')),
         db.credit_payments.bulkAdd(list('credit_payments')),
+        db.vendor_credits.bulkAdd(list('vendor_credits')),
+        db.vendor_credit_payments.bulkAdd(list('vendor_credit_payments')),
         db.audit_logs.bulkAdd(list('audit_logs')),
       ]);
     },

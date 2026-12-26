@@ -18,7 +18,7 @@ export const CURRENCIES: CurrencyDef[] = [
   { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', decimal_places: 2 },
 ];
 
-export type UnitStatus = 'in_stock' | 'sold' | 'reserved' | 'returned' | 'damaged' | 'trade_in_pending_check';
+export type UnitStatus = 'in_stock' | 'sold' | 'reserved' | 'returned' | 'damaged' | 'trade_in_pending_check' | 'vendor_credit';
 
 export type UnitCondition = 'Brand New' | 'Open Box' | 'Used' | 'Refurbished' | 'Damaged';
 
@@ -26,7 +26,7 @@ export type CarrierLock = 'Unlocked' | 'Locked';
 
 export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'POS Card' | 'Trade-In Credit';
 
-export type LedgerReason = 'sale' | 'intake' | 'adjustment' | 'return' | 'restock' | 'transfer';
+export type LedgerReason = 'sale' | 'intake' | 'adjustment' | 'return' | 'restock' | 'transfer' | 'vendor_credit';
 
 export interface SerializedUnit {
   id: string;
@@ -240,6 +240,70 @@ export interface CreditPayment {
   created_at: string;
 }
 
+export type VendorCreditDirection = 'collected_by_us' | 'collected_by_them' | 'swap_both';
+
+export type VendorCreditStatus = 'unpaid' | 'partial' | 'paid' | 'returned';
+
+export interface VendorCollectedItem {
+  item_type: 'serialized' | 'accessory';
+  item_name: string;
+  brand?: string;
+  model?: string;
+  storage?: string;
+  color?: string;
+  condition: string;
+  imei_1?: string;
+  serial_number?: string;
+  sku?: string;
+  quantity: number;
+  unit_cost?: number;
+  unit_price?: number;
+  total_value: number;
+}
+
+export interface VendorCreditInventoryAction {
+  kind: 'serialized' | 'accessory';
+  unit_ids?: string[];
+  product_id?: string;
+  qty?: number;
+}
+
+export interface VendorCredit {
+  id: string;
+  branch_id: string;
+  vendor_name: string;
+  vendor_phone: string;
+  direction: VendorCreditDirection;
+  item_we_collected?: VendorCollectedItem;
+  item_they_collected?: VendorCollectedItem;
+  deposit_amount: number;
+  amount_paid: number;
+  net_balance: number;
+  date_collected: string;
+  due_date?: string;
+  status: VendorCreditStatus;
+  notes?: string;
+  recorded_by: string;
+  recorded_by_name?: string;
+  inventory_we?: VendorCreditInventoryAction;
+  inventory_they?: VendorCreditInventoryAction;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VendorCreditPayment {
+  id: string;
+  vendor_credit_id: string;
+  amount: number;
+  direction: 'we_paid_them' | 'they_paid_us';
+  method: string;
+  reference?: string;
+  recorded_by: string;
+  recorded_by_name?: string;
+  branch_id: string;
+  created_at: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   actor_id: string;
@@ -263,6 +327,8 @@ export type SyncEntityType =
   | 'transfer'
   | 'credit_account'
   | 'credit_payment'
+  | 'vendor_credit'
+  | 'vendor_credit_payment'
   | 'audit_log';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
@@ -317,6 +383,8 @@ export interface StoreSettings {
   model_stock_thresholds?: Record<string, number>;
   currency_code: string;
   currency_decimal_places?: number;
+  vendor_credit_cashier_visible?: boolean;
+  vendor_credit_hide_financials?: boolean;
   bank_accounts: BankAccount[];
   receipt_templates: ReceiptTemplate[];
   created_at: string;
@@ -446,6 +514,8 @@ export interface PullPayload {
   transfers: Transfer[];
   credit_accounts: CreditAccount[];
   credit_payments: CreditPayment[];
+  vendor_credits: VendorCredit[];
+  vendor_credit_payments: VendorCreditPayment[];
   audit_logs: AuditLogEntry[];
 }
 

@@ -12,6 +12,8 @@ EntityType = Literal[
     "transfer",
     "credit_account",
     "credit_payment",
+    "vendor_credit",
+    "vendor_credit_payment",
     "audit_log",
 ]
 SyncAction = Literal["create", "update", "adjust"]

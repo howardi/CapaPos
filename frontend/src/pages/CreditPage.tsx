@@ -22,6 +22,7 @@ import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 import { StoreHeader } from '../components/StoreHeader';
+import { VendorCreditPanel } from './VendorCreditPanel';
 
 const PLAN_OPTIONS: InstallmentPlan[] = ['Custom', 'Weekly', 'Bi-Weekly', 'Monthly'];
 
@@ -41,6 +42,7 @@ export function CreditPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
   const isManager = user!.role !== 'cashier';
+  const [tab, setTab] = useState<'customer' | 'vendor'>('customer');
   const [paying, setPaying] = useState<CreditAccount | null>(null);
   const [editing, setEditing] = useState<CreditAccount | null>(null);
   const [waiving, setWaiving] = useState<CreditAccount | null>(null);
@@ -143,6 +145,31 @@ export function CreditPage() {
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap gap-1.5 rounded-lg bg-navy-800 p-1 sm:w-fit">
+        <button
+          className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+            tab === 'customer' ? 'bg-navy-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+          }`}
+          onClick={() => setTab('customer')}
+        >
+          Customer Credit
+        </button>
+        {(isManager || (settings.vendor_credit_cashier_visible ?? true)) && (
+          <button
+            className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+              tab === 'vendor' ? 'bg-navy-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+            }`}
+            onClick={() => setTab('vendor')}
+          >
+            Vendor Credit &amp; Items Collected
+          </button>
+        )}
+      </div>
+
+      {tab === 'vendor' ? (
+        <VendorCreditPanel />
+      ) : (
+        <>
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="card p-4">
           <div className="text-[11px] uppercase tracking-wide text-slate-500">Open accounts</div>
@@ -330,6 +357,8 @@ export function CreditPage() {
         />
       )}
       {statement && <StatementModal account={statement} onClose={() => setStatement(null)} />}
+        </>
+      )}
     </div>
   );
 }

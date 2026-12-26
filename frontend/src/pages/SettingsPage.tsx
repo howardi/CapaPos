@@ -576,6 +576,8 @@ function RetailSafetyForm() {
     allow_negative_stock: settings.allow_negative_stock ?? false,
     max_cashier_discount_pct: settings.max_cashier_discount_pct ?? '',
     min_model_stock: settings.min_model_stock ?? 2,
+    vendor_credit_cashier_visible: settings.vendor_credit_cashier_visible ?? true,
+    vendor_credit_hide_financials: settings.vendor_credit_hide_financials ?? true,
   });
   const [busy, setBusy] = useState(false);
 
@@ -589,6 +591,8 @@ function RetailSafetyForm() {
         max_cashier_discount_pct:
           form.max_cashier_discount_pct === '' ? null : Number(form.max_cashier_discount_pct),
         min_model_stock: form.min_model_stock,
+        vendor_credit_cashier_visible: form.vendor_credit_cashier_visible,
+        vendor_credit_hide_financials: form.vendor_credit_hide_financials,
       });
       await refreshSettings();
       toast('success', 'Retail & safety settings saved — will sync to the server');
@@ -674,6 +678,42 @@ function RetailSafetyForm() {
             <p className="mt-1 text-xs text-slate-500">
               Off by default: checkout is blocked when accessories would drop below zero. Serialized units that
               are not in stock can never be sold, regardless of this setting.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-start gap-3">
+          <input
+            id="vc-cashier-visible"
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-emerald-500"
+            checked={form.vendor_credit_cashier_visible}
+            onChange={(e) => setForm({ ...form, vendor_credit_cashier_visible: e.target.checked })}
+          />
+          <div>
+            <label htmlFor="vc-cashier-visible" className="text-sm font-medium text-slate-300">
+              Cashiers can view the Vendor Credit tab
+            </label>
+            <p className="mt-1 text-xs text-slate-500">
+              Cashiers can look up vendor records, but only managers/admins can record items collected, mark
+              returns or export — those actions change stock.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-start gap-3">
+          <input
+            id="vc-hide-financials"
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-emerald-500"
+            checked={form.vendor_credit_hide_financials}
+            onChange={(e) => setForm({ ...form, vendor_credit_hide_financials: e.target.checked })}
+          />
+          <div>
+            <label htmlFor="vc-hide-financials" className="text-sm font-medium text-slate-300">
+              Hide vendor balances from cashiers
+            </label>
+            <p className="mt-1 text-xs text-slate-500">
+              When on, cashiers cannot see amounts paid, net balances or item values on vendor credit records.
+              Managers and admins always see full details.
             </p>
           </div>
         </div>
