@@ -233,7 +233,7 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
               Returned {sale.returned_at ? `on ${formatDateTime(sale.returned_at)}` : ''}
             </p>
             {sale.returned_items.map((item, index) => (
-              <p key={index} className="text-xs text-red-200/80">
+              <p key={index} className="text-xs text-red-300/90">
                 {item.name} — refund {formatMoney(item.refund_amount, symbol)}
                 {item.restocked ? ' (restocked)' : ''}
               </p>
@@ -248,7 +248,7 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
 interface ReturnSelection {
   item: SaleItem;
   selected: boolean;
-  restock: 'none' | 'in_stock' | 'returned';
+  restock: 'none' | 'in_stock' | 'damaged';
 }
 
 function ReturnModal({
@@ -266,7 +266,7 @@ function ReturnModal({
     sale.items.map((item) => ({
       item,
       selected: true,
-      restock: item.type === 'serialized' ? 'returned' : 'none',
+      restock: item.type === 'serialized' ? 'in_stock' : 'none',
     })),
   );
   const [busy, setBusy] = useState(false);
@@ -301,7 +301,7 @@ function ReturnModal({
       }));
       const restockTargets: RestockSpec[] = chosen
         .filter((s) => s.item.type === 'serialized' && s.restock !== 'none')
-        .map((s) => ({ unit_id: s.item.entity_id, new_status: s.restock as 'in_stock' | 'returned' }));
+        .map((s) => ({ unit_id: s.item.entity_id, new_status: s.restock as RestockSpec['new_status'] }));
       await onReturned(returnedItems, restockTargets);
       onClose();
     } finally {
@@ -339,21 +339,26 @@ function ReturnModal({
               </td>
               <td className="td">
                 {selection.item.type === 'serialized' ? (
-                  <select
-                    className="input w-40 !py-1 text-xs"
-                    value={selection.restock}
-                    onChange={(e) =>
-                      setSelections((current) =>
-                        current.map((s, i) =>
-                          i === index ? { ...s, restock: e.target.value as ReturnSelection['restock'] } : s,
-                        ),
-                      )
-                    }
-                  >
-                    <option value="returned">Returned stock</option>
-                    <option value="in_stock">In stock (sellable)</option>
-                    <option value="none">Do not restock</option>
-                  </select>
+                  <>
+                    <select
+                      className="input w-40 !py-1 text-xs"
+                      value={selection.restock}
+                      onChange={(e) =>
+                        setSelections((current) =>
+                          current.map((s, i) =>
+                            i === index ? { ...s, restock: e.target.value as ReturnSelection['restock'] } : s,
+                          ),
+                        )
+                      }
+                    >
+                      <option value="in_stock">Back to In Stock (sellable)</option>
+                      <option value="damaged">Damaged / Quarantine</option>
+                      <option value="none">Do not restock</option>
+                    </select>
+                    {selection.restock === 'damaged' && (
+                      <p className="mt-1 text-[10px] text-amber-300">Excluded from POS search until re-checked.</p>
+                    )}
+                  </>
                 ) : (
                   <span className="text-xs text-slate-500">Qty {selection.item.qty} back to stock</span>
                 )}

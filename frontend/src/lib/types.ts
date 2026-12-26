@@ -49,6 +49,7 @@ export interface Product {
   selling_price: number;
   quantity_on_hand: number;
   reorder_level: number;
+  target_stock_level?: number;
   branch_id: string;
   created_at: string;
   updated_at: string;
@@ -271,9 +272,17 @@ export interface StoreSettings {
   warranty_terms: string;
   google_sheet_id: string;
   print: PrintSettings;
+  theme?: ThemePreference;
+  auto_lock_minutes?: number;
+  allow_negative_stock?: boolean;
+  max_cashier_discount_pct?: number | null;
+  min_model_stock?: number;
+  model_stock_thresholds?: Record<string, number>;
   created_at: string;
   updated_at: string;
 }
+
+export type ThemePreference = 'dark' | 'light' | 'system';
 
 export type ReceiptFormat = 'thermal_58mm' | 'thermal_80mm' | 'invoice_a4';
 export type FontScale = 'Compact' | 'Normal' | 'Large';

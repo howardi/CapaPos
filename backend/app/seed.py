@@ -79,6 +79,12 @@ async def seed() -> None:
                     "font_scale": "Normal",
                     "header_subtitle": "",
                 },
+                "theme": "dark",
+                "auto_lock_minutes": 15,
+                "allow_negative_stock": False,
+                "max_cashier_discount_pct": None,
+                "min_model_stock": 2,
+                "model_stock_thresholds": {},
                 "created_at": ts,
                 "updated_at": ts,
             }

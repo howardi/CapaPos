@@ -3,10 +3,10 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { CreditAccount, InstallmentPlan, Payment, PaymentMethod, ReceiptFormat, Sale, SaleItem, TradeInDetail } from '../lib/types';
-import { formatMoney, uuid } from '../lib/utils';
+import { formatMoney, pinHashMatches, uuid } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { checkoutSale, createCustomer, db, logAudit } from '../db/dexie';
+import { checkoutSale, createCustomer, db, logAudit, round2 } from '../db/dexie';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
@@ -114,37 +114,116 @@ interface CartRow extends SaleItem {
   catalog_price: number;
 }
 
+const CART_SNAPSHOT_KEY = 'capapos_pos_cart';
+
+interface PosSnapshot {
+  cart: CartRow[];
+  discountType: 'none' | 'fixed' | 'percent';
+  discountValue: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  payments: Payment[];
+  paymentMethod: PaymentMethod;
+  paymentAmount: string;
+  tradeIns: TradeInDetail[];
+  creditMode: boolean;
+  installmentPlan: InstallmentPlan;
+  dueDate: string;
+}
+
+function readCartSnapshot(): PosSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(CART_SNAPSHOT_KEY);
+    return raw ? (JSON.parse(raw) as PosSnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
 function defaultDueDate(): string {
   const date = new Date();
   date.setDate(date.getDate() + 30);
   return date.toISOString().slice(0, 10);
 }
 
+interface ManagerApproval {
+  managerId: string;
+  managerName: string;
+}
+
 export function PosPage() {
-  const { user, settings } = useAuth();
+  const { user, settings, lock } = useAuth();
   const { toast } = useToast();
   const symbol = settings.currency_symbol;
+  const [restored] = useState<PosSnapshot | null>(readCartSnapshot);
   const [query, setQuery] = useState('');
-  const [cart, setCart] = useState<CartRow[]>([]);
-  const [discountType, setDiscountType] = useState<'none' | 'fixed' | 'percent'>('none');
-  const [discountValue, setDiscountValue] = useState('');
-  const [customerId, setCustomerId] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [payments, setPayments] = useState<Payment[]>([]);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
-  const [paymentAmount, setPaymentAmount] = useState('');
+  const [cart, setCart] = useState<CartRow[]>(() => restored?.cart ?? []);
+  const [discountType, setDiscountType] = useState<'none' | 'fixed' | 'percent'>(
+    () => restored?.discountType ?? 'none',
+  );
+  const [discountValue, setDiscountValue] = useState(() => restored?.discountValue ?? '');
+  const [customerId, setCustomerId] = useState(() => restored?.customerId ?? '');
+  const [customerName, setCustomerName] = useState(() => restored?.customerName ?? '');
+  const [payments, setPayments] = useState<Payment[]>(() => restored?.payments ?? []);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() => restored?.paymentMethod ?? 'Cash');
+  const [paymentAmount, setPaymentAmount] = useState(() => restored?.paymentAmount ?? '');
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [newCustomerName, setNewCustomerName] = useState('');
   const [newCustomerPhone, setNewCustomerPhone] = useState('');
   const [showTradeIn, setShowTradeIn] = useState(false);
-  const [tradeIns, setTradeIns] = useState<TradeInDetail[]>([]);
+  const [tradeIns, setTradeIns] = useState<TradeInDetail[]>(() => restored?.tradeIns ?? []);
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
   const [receiptCredit, setReceiptCredit] = useState<CreditAccount | undefined>(undefined);
-  const [creditMode, setCreditMode] = useState(false);
-  const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlan>('Monthly');
-  const [dueDate, setDueDate] = useState(defaultDueDate);
-  const [customerPhone, setCustomerPhone] = useState('');
+  const [creditMode, setCreditMode] = useState(() => restored?.creditMode ?? false);
+  const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlan>(() => restored?.installmentPlan ?? 'Monthly');
+  const [dueDate, setDueDate] = useState(() => restored?.dueDate ?? defaultDueDate());
+  const [customerPhone, setCustomerPhone] = useState(() => restored?.customerPhone ?? '');
+  const [overrideReason, setOverrideReason] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (restored?.cart && restored.cart.length > 0) {
+      toast('info', 'Previous cart restored after screen lock');
+    }
+    sessionStorage.removeItem(CART_SNAPSHOT_KEY);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Idle auto-lock: snapshot the cart so nothing is lost, then require a PIN to resume.
+  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate });
+  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate };
+
+  useEffect(() => {
+    if (!user) return;
+    const minutes = settings.auto_lock_minutes ?? 15;
+    if (minutes <= 0) return;
+    let timer = window.setTimeout(autoLock, minutes * 60_000);
+    function autoLock() {
+      const state = latestStateRef.current;
+      if (state.cart.length === 0 && state.tradeIns.length === 0 && state.payments.length === 0) {
+        lock();
+        return;
+      }
+      try {
+        sessionStorage.setItem(CART_SNAPSHOT_KEY, JSON.stringify(state));
+      } catch {
+        /* storage unavailable */
+      }
+      lock();
+    }
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(autoLock, minutes * 60_000);
+    };
+    const activityEvents: Array<keyof WindowEventMap> = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel'];
+    for (const eventName of activityEvents) window.addEventListener(eventName, reset, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      for (const eventName of activityEvents) window.removeEventListener(eventName, reset);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, settings.auto_lock_minutes]);
 
   const q = query.trim().toLowerCase();
 
@@ -186,6 +265,11 @@ export function PosPage() {
   const remaining = Math.max(total - paid - tradeInValue, 0);
 
   function addToCart(item: Omit<CartRow, 'cart_key'>) {
+    const duplicate = cart.some((c) => c.type === 'serialized' && c.entity_id === item.entity_id);
+    if (item.type === 'serialized' && duplicate) {
+      toast('error', 'This device is already in the cart');
+      return;
+    }
     setCart((current) => {
       if (item.type === 'accessory') {
         const existing = current.find((c) => c.entity_id === item.entity_id && c.type === 'accessory');
@@ -198,6 +282,48 @@ export function PosPage() {
     setQuery('');
     searchRef.current?.focus();
   }
+
+  function addTradeIn(detail: TradeInDetail) {
+    const serialKey = detail.imei_1.toLowerCase();
+    const inCart = cart.some(
+      (item) => item.type === 'serialized' && item.serial_or_sku.toLowerCase() === serialKey,
+    );
+    if (inCart) {
+      toast('error', 'This IMEI is already in the cart');
+      return;
+    }
+    const alreadyTraded = tradeIns.some((t) => t.imei_1.toLowerCase() === serialKey);
+    if (alreadyTraded) {
+      toast('error', 'This IMEI is already in the trade-in list');
+      return;
+    }
+    setTradeIns((current) => [...current, detail]);
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'F2') {
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      } else if (event.key === 'F4') {
+        event.preventDefault();
+        setShowTradeIn(true);
+      } else if (event.key === 'F8') {
+        event.preventDefault();
+        void completeSaleRef.current();
+      } else if (event.key === 'Escape' && receiptSale) {
+        event.preventDefault();
+        setReceiptSale(null);
+        setReceiptCredit(undefined);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [receiptSale]);
+
+  const completeSaleRef = useRef(completeSale);
+  completeSaleRef.current = completeSale;
 
   function handleSearchEnter(event: React.KeyboardEvent) {
     if (event.key !== 'Enter' || !q) return;
@@ -267,7 +393,7 @@ export function PosPage() {
     setPaymentAmount('');
   }
 
-  async function completeSale() {
+  async function completeSale(approval?: ManagerApproval) {
     if (cart.length === 0) return;
     if (creditMode) {
       if (!customerName.trim() || !customerPhone.trim()) {
@@ -277,6 +403,31 @@ export function PosPage() {
     } else if (paid + tradeInValue < total) {
       alert(`Payment is short by ${formatMoney(remaining, symbol)}`);
       return;
+    }
+    if (!approval) {
+      const discountPct =
+        discountType === 'percent'
+          ? Number(discountValue) || 0
+          : subtotal > 0
+            ? (discountAmount / subtotal) * 100
+            : 0;
+      const limit = settings.max_cashier_discount_pct;
+      const belowCost = cart.filter((item) => item.unit_price < item.cost_price);
+      const reasons: string[] = [];
+      if (limit !== null && limit !== undefined && discountPct > limit) {
+        reasons.push(`discount of ${round2(discountPct)}% exceeds the ${limit}% cashier limit`);
+      }
+      if (belowCost.length > 0) {
+        reasons.push(`${belowCost.length} item${belowCost.length === 1 ? '' : 's'} priced below cost`);
+      }
+      if (reasons.length > 0) {
+        if (user!.role === 'cashier') {
+          setOverrideReason(reasons.join(' and '));
+          return;
+        }
+        // Managers/admins self-authorize; the audit trail records their name below.
+        approval = { managerId: user!.id, managerName: user!.display_name };
+      }
     }
     try {
       const sale = await checkoutSale({
@@ -309,6 +460,9 @@ export function PosPage() {
             serial_or_sku: item.serial_or_sku,
             catalog_price: item.catalog_price,
             charged_price: item.unit_price,
+            ...(approval
+              ? { approved_by: approval.managerName, approved_by_id: approval.managerId }
+              : {}),
           },
           actorId: user!.id,
           actorName: user!.display_name,
@@ -323,6 +477,9 @@ export function PosPage() {
             discount_type: discountType,
             discount_value: Number(discountValue) || 0,
             discount_amount: discountAmount,
+            ...(approval
+              ? { approved_by: approval.managerName, approved_by_id: approval.managerId }
+              : {}),
           },
           actorId: user!.id,
           actorName: user!.display_name,
@@ -380,12 +537,13 @@ export function PosPage() {
             <ScanBarcode className="pointer-events-none absolute left-3 top-3 h-5 w-5 text-emerald-400" />
             <input
               ref={searchRef}
-              className="input py-3 pl-10 text-base"
+              className="input py-3 pl-10 pr-14 text-base"
               placeholder="Scan barcode / IMEI / serial, or type to search…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleSearchEnter}
             />
+            <Kbd className="absolute right-3 top-3">F2</Kbd>
           </div>
           {q.length >= 2 && (
             <div className="mt-2 max-h-64 space-y-1 overflow-y-auto">
@@ -602,7 +760,7 @@ export function PosPage() {
                 <CreditCard className="h-3.5 w-3.5" /> Credit / Installment
               </button>
               <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowTradeIn(true)}>
-                <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap
+                <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap <Kbd>F4</Kbd>
               </button>
             </div>
           </div>
@@ -731,6 +889,7 @@ export function PosPage() {
 
           <button className="btn-primary mt-4 w-full py-3 text-base" disabled={cart.length === 0} onClick={() => void completeSale()}>
             {creditMode ? 'Complete Credit Sale' : 'Complete Sale'} {total > 0 && `— ${formatMoney(total, symbol)}`}
+            <Kbd className="!border-navy-950/40 !bg-navy-950/20 !text-navy-950">F8</Kbd>
           </button>
         </div>
 
@@ -740,6 +899,21 @@ export function PosPage() {
             keyboards — just scan into the search box. Exact barcode, IMEI or serial matches are added instantly.
           </p>
           <p className="mt-1">Works fully offline. Sales queue locally and sync automatically when online.</p>
+          <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-semibold text-slate-400">Shortcuts:</span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>F2</Kbd> search
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>F4</Kbd> trade-in
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>F8</Kbd> complete sale
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>Esc</Kbd> close dialogs
+            </span>
+          </p>
         </div>
       </div>
 
@@ -760,7 +934,17 @@ export function PosPage() {
         }}
       />
 
-      <TradeInModal open={showTradeIn} onClose={() => setShowTradeIn(false)} onAdd={(t) => setTradeIns((c) => [...c, t])} />
+      <TradeInModal open={showTradeIn} onClose={() => setShowTradeIn(false)} onAdd={addTradeIn} />
+
+      <ManagerPinModal
+        open={overrideReason !== null}
+        reason={overrideReason ?? ''}
+        onCancel={() => setOverrideReason(null)}
+        onApproved={(approval) => {
+          setOverrideReason(null);
+          void completeSale(approval);
+        }}
+      />
 
       {receiptSale && (
         <ReceiptModal
@@ -923,6 +1107,114 @@ function TradeInModal({ open, onClose, onAdd }: TradeInModalProps) {
           </button>
           <button type="submit" className="btn-primary" disabled={!valid}>
             Add Trade-In
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function Kbd({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+  return (
+    <kbd
+      className={`rounded border border-navy-500 bg-navy-700 px-1.5 py-0.5 font-mono text-[10px] leading-none text-slate-300 ${className}`}
+    >
+      {children}
+    </kbd>
+  );
+}
+
+function ManagerPinModal({
+  open,
+  reason,
+  onCancel,
+  onApproved,
+}: {
+  open: boolean;
+  reason: string;
+  onCancel: () => void;
+  onApproved: (approval: ManagerApproval) => void;
+}) {
+  const managers = useLiveQuery(
+    () => db.users_offline.where('role').anyOf('owner_admin', 'store_manager').toArray(),
+    [],
+    [],
+  );
+  const [userId, setUserId] = useState('');
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setPin('');
+      setError('');
+      setBusy(false);
+    }
+  }, [open]);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const manager = managers?.find((m) => m.id === userId);
+    if (!manager) {
+      setError('Select a manager or admin');
+      return;
+    }
+    if (!manager.pin_hash) {
+      setError('This manager has no offline PIN profile — they must log in online once.');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (await pinHashMatches(pin, manager.pin_salt, manager.pin_hash)) {
+        onApproved({ managerId: manager.id, managerName: manager.display_name || manager.username });
+      } else {
+        setError('Incorrect PIN');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open={open} onClose={onCancel} title="Manager approval required">
+      <form onSubmit={submit}>
+        <p className="text-sm text-slate-300">
+          This sale needs manager approval: <span className="font-semibold text-amber-300">{reason}</span>. The
+          override is recorded in the audit trail with the approving manager&apos;s name.
+        </p>
+        <div className="mt-4 space-y-3">
+          <div>
+            <label className="label">Manager / Admin</label>
+            <select className="input" value={userId} onChange={(e) => setUserId(e.target.value)}>
+              <option value="">Select…</option>
+              {(managers ?? []).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.display_name || m.username} ({m.role.replace('_', ' ')})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="label">PIN</label>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={6}
+              className="input font-mono"
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              autoFocus
+            />
+          </div>
+          {error && <p className="text-xs text-red-300">{error}</p>}
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className="btn-primary" disabled={busy || !userId || pin.length === 0}>
+            {busy ? 'Checking…' : 'Approve Sale'}
           </button>
         </div>
       </form>

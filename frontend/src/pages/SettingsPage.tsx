@@ -1,21 +1,22 @@
 import { useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Download, KeyRound, Printer, Save, Store, Upload, UserPlus, Users } from 'lucide-react';
+import { Download, KeyRound, Monitor, Moon, Palette, Printer, Save, ShieldAlert, Store, Sun, Upload, UserPlus, Users } from 'lucide-react';
 import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useSyncState } from '../context/SyncContext';
+import { useTheme } from '../context/ThemeContext';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { PrintSettings, Role, Sale, StoreSettings } from '../lib/types';
+import type { PrintSettings, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'printing' | 'users'>('store');
+  const [tab, setTab] = useState<'store' | 'printing' | 'users' | 'appearance' | 'retail'>('store');
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-lg bg-navy-800 p-1 sm:w-[30rem]">
+      <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[44rem]">
         <button
           onClick={() => setTab('store')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -33,6 +34,22 @@ export function SettingsPage() {
           <Printer className="h-4 w-4" /> Printing &amp; Receipts
         </button>
         <button
+          onClick={() => setTab('appearance')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'appearance' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Palette className="h-4 w-4" /> Appearance
+        </button>
+        <button
+          onClick={() => setTab('retail')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'retail' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <ShieldAlert className="h-4 w-4" /> Retail &amp; Safety
+        </button>
+        <button
           onClick={() => setTab('users')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
             tab === 'users' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
@@ -48,6 +65,10 @@ export function SettingsPage() {
         </div>
       ) : tab === 'printing' ? (
         <PrintingSettingsForm />
+      ) : tab === 'appearance' ? (
+        <AppearanceForm />
+      ) : tab === 'retail' ? (
+        <RetailSafetyForm />
       ) : (
         <UsersManagement />
       )}
@@ -178,6 +199,193 @@ function StoreSettingsForm() {
       <div className="flex justify-end gap-2 sm:col-span-2">
         <button type="submit" className="btn-primary" disabled={busy}>
           <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Settings'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function AppearanceForm() {
+  const { preference, setPreference } = useTheme();
+  const { refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [busy, setBusy] = useState<ThemePreference | null>(null);
+
+  const OPTIONS: Array<{ value: ThemePreference; label: string; hint: string; icon: typeof Moon }> = [
+    { value: 'dark', label: 'Dark', hint: 'Deep navy with emerald accents', icon: Moon },
+    { value: 'light', label: 'Light', hint: 'Slate-white surfaces, darker emerald', icon: Sun },
+    { value: 'system', label: 'System', hint: 'Follows the device theme', icon: Monitor },
+  ];
+
+  async function choose(value: ThemePreference) {
+    setPreference(value);
+    setBusy(value);
+    try {
+      await updateSettings({ theme: value });
+      await refreshSettings();
+      toast('success', 'Theme saved — applies on every device after sync');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save theme');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="card space-y-5 p-5">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-200">Appearance</h3>
+        <p className="mt-1 text-xs text-slate-400">
+          Applied instantly on this device and stored in tenant settings so every terminal follows. Printed
+          receipts and barcode labels always stay black-on-white.
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {OPTIONS.map((option) => {
+          const Icon = option.icon;
+          const active = preference === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              onClick={() => void choose(option.value)}
+              disabled={busy === option.value}
+              className={`flex flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors ${
+                active
+                  ? 'border-emerald-500 bg-emerald-500/10'
+                  : 'border-navy-600 bg-navy-800 hover:border-navy-500'
+              }`}
+            >
+              <div className="flex w-full items-center justify-between">
+                <Icon className={`h-5 w-5 ${active ? 'text-emerald-300' : 'text-slate-400'}`} />
+                {active && <span className="badge bg-emerald-500/15 text-emerald-300">active</span>}
+              </div>
+              <span className={`text-sm font-semibold ${active ? 'text-slate-100' : 'text-slate-200'}`}>
+                {option.label}
+              </span>
+              <span className="text-xs text-slate-400">{option.hint}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RetailSafetyForm() {
+  const { settings, refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [form, setForm] = useState({
+    auto_lock_minutes: settings.auto_lock_minutes ?? 15,
+    allow_negative_stock: settings.allow_negative_stock ?? false,
+    max_cashier_discount_pct: settings.max_cashier_discount_pct ?? '',
+    min_model_stock: settings.min_model_stock ?? 2,
+  });
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await updateSettings({
+        auto_lock_minutes: form.auto_lock_minutes,
+        allow_negative_stock: form.allow_negative_stock,
+        max_cashier_discount_pct:
+          form.max_cashier_discount_pct === '' ? null : Number(form.max_cashier_discount_pct),
+        min_model_stock: form.min_model_stock,
+      });
+      await refreshSettings();
+      toast('success', 'Retail & safety settings saved — will sync to the server');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save settings');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="card space-y-5 p-5">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-200">Retail &amp; Safety</h3>
+        <p className="mt-1 text-xs text-slate-400">
+          Safeguards that protect stock accuracy and cashier accountability on every terminal in this tenant.
+        </p>
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <label className="label">Idle auto-lock (minutes)</label>
+          <input
+            type="number"
+            min={1}
+            max={120}
+            className="input"
+            value={form.auto_lock_minutes}
+            onChange={(e) =>
+              setForm({ ...form, auto_lock_minutes: Math.min(120, Math.max(1, Number(e.target.value) || 1)) })
+            }
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Locks the POS screen after inactivity. The current cart is kept and restored after the PIN unlock.
+          </p>
+        </div>
+        <div>
+          <label className="label">Minimum serialized stock per model</label>
+          <input
+            type="number"
+            min={0}
+            max={50}
+            className="input"
+            value={form.min_model_stock}
+            onChange={(e) =>
+              setForm({ ...form, min_model_stock: Math.min(50, Math.max(0, Number(e.target.value) || 0)) })
+            }
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Default low-stock threshold for serialized devices (grouped by model + storage + branch). Can be
+            overridden per model from the Low Stock &amp; Restock tab.
+          </p>
+        </div>
+        <div>
+          <label className="label">Max cashier discount (%) — blank = no limit</label>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step="0.5"
+            className="input"
+            placeholder="e.g. 5"
+            value={form.max_cashier_discount_pct}
+            onChange={(e) => setForm({ ...form, max_cashier_discount_pct: e.target.value })}
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Discounts above this (or below the item cost price) require a manager/admin PIN override and are
+            recorded in the audit trail.
+          </p>
+        </div>
+        <div className="flex items-start gap-3 sm:pt-6">
+          <input
+            id="allow-negative"
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-emerald-500"
+            checked={form.allow_negative_stock}
+            onChange={(e) => setForm({ ...form, allow_negative_stock: e.target.checked })}
+          />
+          <div>
+            <label htmlFor="allow-negative" className="text-sm font-medium text-slate-300">
+              Allow negative stock
+            </label>
+            <p className="mt-1 text-xs text-slate-500">
+              Off by default: checkout is blocked when accessories would drop below zero. Serialized units that
+              are not in stock can never be sold, regardless of this setting.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex justify-end border-t border-navy-700 pt-4">
+        <button type="submit" className="btn-primary" disabled={busy}>
+          <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Safety Settings'}
         </button>
       </div>
     </form>

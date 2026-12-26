@@ -126,6 +126,11 @@ export class CapaPosDB extends Dexie {
       credit_payments: 'id, account_id, created_at',
       audit_logs: 'id, action, entity_type, created_at',
     });
+
+    // v5: credit_accounts gains a created_at index (Credit page sorts by it).
+    this.version(5).stores({
+      credit_accounts: 'id, sale_id, customer_phone, payment_status, due_date, created_at, updated_at',
+    });
   }
 }
 
@@ -164,6 +169,12 @@ export async function ensureSettings(): Promise<StoreSettings> {
       warranty_terms: 'Warranty covers manufacturer defects only.',
       google_sheet_id: '',
       print: { ...DEFAULT_PRINT_SETTINGS },
+      theme: 'dark',
+      auto_lock_minutes: 15,
+      allow_negative_stock: false,
+      max_cashier_discount_pct: null,
+      min_model_stock: 2,
+      model_stock_thresholds: {},
       created_at: ts,
       updated_at: ts,
     };
@@ -189,6 +200,11 @@ async function enqueue(entityType: SyncEntityType, action: SyncAction, payload: 
 /* ---------------------------------- serialized units ---------------------------------- */
 
 export async function addSerializedUnits(inputs: NewSerializedUnit[], branchId: string): Promise<SerializedUnit[]> {
+  await assertNoDuplicateIdentifiers(inputs.map((input) => ({
+    imei_1: input.imei_1,
+    imei_2: input.imei_2,
+    serial_number: input.serial_number,
+  })));
   const units: SerializedUnit[] = inputs.map((input) => ({
     ...input,
     id: uuid(),
@@ -204,6 +220,46 @@ export async function addSerializedUnits(inputs: NewSerializedUnit[], branchId: 
     }
   });
   return units;
+}
+
+interface UnitIdentifiers {
+  imei_1: string;
+  imei_2?: string;
+  serial_number?: string;
+}
+
+// Rejects any identifier already used by another unit in this tenant's local DB,
+// and any duplicate within the same batch.
+export async function assertNoDuplicateIdentifiers(batch: UnitIdentifiers[]): Promise<void> {
+  const norm = (value: string | undefined): string => (value ?? '').trim().toLowerCase();
+  const imei1s = batch.map((u) => norm(u.imei_1)).filter(Boolean);
+  const imei2s = batch.map((u) => norm(u.imei_2)).filter(Boolean);
+  const serials = batch.map((u) => norm(u.serial_number)).filter(Boolean);
+
+  const seen = new Set<string>();
+  for (const identifier of [...imei1s, ...imei2s, ...serials]) {
+    if (seen.has(identifier)) throw new CapaPosError(`Duplicate identifier in this batch: ${identifier}`);
+    seen.add(identifier);
+  }
+
+  const existing = new Set<string>();
+  if (imei1s.length > 0) {
+    for (const unit of await db.serialized_units.where('imei_1').anyOf(imei1s).toArray()) {
+      existing.add(norm(unit.imei_1));
+    }
+  }
+  if (imei2s.length > 0) {
+    for (const unit of await db.serialized_units.where('imei_2').anyOf(imei2s).toArray()) {
+      existing.add(norm(unit.imei_2));
+    }
+  }
+  if (serials.length > 0) {
+    for (const unit of await db.serialized_units.where('serial_number').anyOf(serials).toArray()) {
+      existing.add(norm(unit.serial_number));
+    }
+  }
+  const clash = [...imei1s, ...imei2s, ...serials].find((identifier) => existing.has(identifier));
+  if (clash) throw new CapaPosError(`Duplicate IMEI/serial: ${clash} is already in inventory`);
 }
 
 export async function updateSerializedUnit(id: string, patch: Partial<SerializedUnit>): Promise<void> {
@@ -530,6 +586,12 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   }
 
   const ts = nowIso();
+  const settings = await ensureSettings();
+  if (tradeIns.length > 0) {
+    await assertNoDuplicateIdentifiers(
+      tradeIns.map((t) => ({ imei_1: t.imei_1, serial_number: t.serial_number })),
+    );
+  }
   const tradeInUnits: SerializedUnit[] = tradeIns.map((t) => ({
     id: t.unit_id,
     imei_1: t.imei_1,
@@ -626,8 +688,10 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
         } else {
           const product = await db.products.get(item.entity_id);
           if (!product) throw new CapaPosError(`Product not found: ${item.name}`);
-          if (product.quantity_on_hand < item.qty) {
-            throw new CapaPosError(`Not enough stock for ${item.name} (have ${product.quantity_on_hand})`);
+          if (product.quantity_on_hand < item.qty && !(settings.allow_negative_stock ?? false)) {
+            throw new CapaPosError(
+              `Not enough stock for ${item.name} (have ${product.quantity_on_hand}). Negative stock is disabled in Settings → Retail & Safety.`,
+            );
           }
           await db.products.put({
             ...product,
@@ -666,7 +730,7 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
 
 export interface RestockSpec {
   unit_id: string;
-  new_status: 'in_stock' | 'returned';
+  new_status: 'in_stock' | 'returned' | 'damaged';
 }
 
 export async function returnSale(
@@ -1026,7 +1090,19 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       // never let a missing list crash the pull.
       const safe = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : []);
 
-      for (const doc of safe(pull.products)) await upsertIfNewer(db.products, doc);
+      for (const doc of safe(pull.products)) {
+        if (protectedIds.has(doc.id)) continue;
+        const existing = await db.products.get(doc.id);
+        if (!existing || (existing.updated_at || '') <= doc.updated_at) {
+          // quantity_on_hand is branch-local: the server only carries ledger deltas,
+          // so a pulled product doc must never clobber the local count.
+          await db.products.put({
+            ...doc,
+            quantity_on_hand: existing?.quantity_on_hand ?? doc.quantity_on_hand ?? 0,
+            target_stock_level: existing?.target_stock_level ?? doc.target_stock_level,
+          });
+        }
+      }
       for (const doc of safe(pull.serialized_units)) await upsertIfNewer(db.serialized_units, doc);
       for (const doc of safe(pull.sales)) await upsertIfNewer(db.sales, doc);
       for (const doc of safe(pull.customers)) await upsertIfNewer(db.customers, doc);

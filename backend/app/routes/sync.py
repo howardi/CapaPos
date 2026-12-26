@@ -101,6 +101,9 @@ async def _apply_sale(
                 f"Device {label} is not in stock on the server (status: {unit.get('status')})",
             )
 
+    branch_settings = await db.settings.find_one({"_id": sale.get("branch_id") or "MAIN"}) or {}
+    allow_negative = bool(branch_settings.get("allow_negative_stock"))
+
     accessory_products: dict[str, dict[str, Any]] = {}
     for item in accessory_items:
         product = await db.products.find_one({"_id": item.get("entity_id")})
@@ -111,7 +114,7 @@ async def _apply_sale(
                 f"Accessory {item.get('name') or item.get('entity_id')} not found on the server",
             )
         qty = int(item.get("qty") or 0)
-        if int(product.get("quantity_on_hand") or 0) < qty:
+        if int(product.get("quantity_on_hand") or 0) < qty and not allow_negative:
             return _conflict(
                 event.client_event_id,
                 f"Insufficient stock for {item.get('name')}: "

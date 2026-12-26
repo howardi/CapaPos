@@ -28,12 +28,12 @@ export function SyncBadge() {
           : CheckCircle2;
 
   const tone = !state.online
-    ? 'bg-slate-800 text-slate-300 border-slate-600'
+    ? 'bg-slate-500/15 text-slate-400 border-slate-500/40'
     : counts.conflicts > 0
-      ? 'bg-red-950 text-red-300 border-red-500/40'
+      ? 'bg-red-500/15 text-red-300 border-red-500/40'
       : counts.pending > 0 || state.phase !== 'idle'
-        ? 'bg-amber-950 text-amber-300 border-amber-500/40'
-        : 'bg-emerald-950 text-emerald-300 border-emerald-500/40';
+        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
 
   return (
     <button

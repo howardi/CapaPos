@@ -216,7 +216,7 @@ function exportWorkbook(
   const productRows = [
     productHeaders,
     ...products.map((p) =>
-      productHeaders.map((h) => (h === 'compatible_models' ? p.compatible_models.join(', ') : (p as unknown as Record<string, unknown>)[h] ?? '')),
+      productHeaders.map((h) => (h === 'compatible_models' ? (p.compatible_models ?? []).join(', ') : (p as unknown as Record<string, unknown>)[h] ?? '')),
     ),
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(productRows), 'Accessories');
@@ -820,7 +820,7 @@ export function ImportExportPage() {
               <span className="text-slate-400">{gsStatus.message}</span>
             </div>
             {!gsStatus.configured && (
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
                 The server has no GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET configured. Add them to backend/.env
                 (plus GOOGLE_REDIRECT_URI) and restart the backend to enable Google Sheets. Everything else on this
                 page keeps working.

@@ -2,12 +2,109 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---------- Theme tokens: :root = light, html.dark = the default dark theme ---------- */
+
+:root {
+  color-scheme: light;
+  --c-navy-500: 148 163 184;
+  --c-navy-600: 203 213 225;
+  --c-navy-700: 226 232 240;
+  --c-navy-800: 241 245 249;
+  --c-navy-850: 255 255 255;
+  --c-navy-900: 255 255 255;
+  --c-navy-950: 248 250 252;
+
+  --c-slate-50: 248 250 252;
+  --c-slate-100: 15 23 42;
+  --c-slate-200: 30 41 59;
+  --c-slate-300: 51 65 85;
+  --c-slate-400: 71 85 105;
+  --c-slate-500: 100 116 139;
+  --c-slate-600: 148 163 184;
+  --c-slate-700: 203 213 225;
+  --c-slate-800: 226 232 240;
+  --c-slate-900: 241 245 249;
+  --c-slate-950: 248 250 252;
+
+  --c-emerald-300: 5 150 105;
+  --c-emerald-400: 4 120 87;
+  --c-emerald-500: 5 150 105;
+  --c-emerald-600: 4 120 87;
+  --c-emerald-700: 6 95 70;
+  --c-emerald-800: 6 78 59;
+
+  --c-amber-300: 217 119 6;
+  --c-amber-400: 180 83 9;
+  --c-amber-500: 217 119 6;
+
+  --c-red-300: 220 38 38;
+  --c-red-400: 185 28 28;
+
+  --c-purple-300: 147 51 234;
+  --c-purple-400: 126 34 206;
+
+  --c-sky-300: 2 132 199;
+  --c-sky-400: 3 105 161;
+
+  --c-violet-300: 124 58 237;
+
+  --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.05), 0 1px 3px 0 rgb(15 23 42 / 0.08);
+}
+
+html.dark {
+  color-scheme: dark;
+  --c-navy-500: 47 74 125;
+  --c-navy-600: 36 59 102;
+  --c-navy-700: 26 45 79;
+  --c-navy-800: 18 32 58;
+  --c-navy-850: 14 27 48;
+  --c-navy-900: 11 21 38;
+  --c-navy-950: 6 13 28;
+
+  --c-slate-50: 248 250 252;
+  --c-slate-100: 241 245 249;
+  --c-slate-200: 226 232 240;
+  --c-slate-300: 203 213 225;
+  --c-slate-400: 148 163 184;
+  --c-slate-500: 100 116 139;
+  --c-slate-600: 71 85 105;
+  --c-slate-700: 51 65 85;
+  --c-slate-800: 30 41 59;
+  --c-slate-900: 15 23 42;
+  --c-slate-950: 2 6 23;
+
+  --c-emerald-300: 110 231 183;
+  --c-emerald-400: 52 211 153;
+  --c-emerald-500: 16 185 129;
+  --c-emerald-600: 5 150 105;
+  --c-emerald-700: 4 120 87;
+  --c-emerald-800: 6 95 70;
+
+  --c-amber-300: 252 211 77;
+  --c-amber-400: 251 191 36;
+  --c-amber-500: 245 158 11;
+
+  --c-red-300: 252 165 165;
+  --c-red-400: 248 113 113;
+
+  --c-purple-300: 216 180 254;
+  --c-purple-400: 192 132 252;
+
+  --c-sky-300: 125 211 252;
+  --c-sky-400: 56 189 248;
+
+  --c-violet-300: 196 181 253;
+
+  --shadow-card: 0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2);
+}
+
 @layer base {
-  html {
-    color-scheme: dark;
-  }
   body {
     @apply bg-navy-900 font-sans text-slate-200 antialiased;
+  }
+  *:focus-visible {
+    outline: 2px solid rgb(var(--c-emerald-500) / 0.5);
+    outline-offset: 1px;
   }
   ::-webkit-scrollbar {
     width: 8px;
@@ -29,19 +126,20 @@
     @apply mb-1 block text-xs font-medium uppercase tracking-wide text-slate-400;
   }
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-navy-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-secondary {
     @apply inline-flex items-center justify-center gap-2 rounded-lg border border-navy-600 bg-navy-800 px-4 py-2 text-sm font-medium text-slate-200 transition-colors hover:border-navy-500 hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-red-500/40 bg-red-950/60 px-4 py-2 text-sm font-medium text-red-300 transition-colors hover:bg-red-900/60 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-300 transition-colors hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-ghost {
     @apply inline-flex items-center justify-center gap-2 rounded-lg px-2 py-1.5 text-sm text-slate-400 transition-colors hover:bg-navy-800 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-50;
   }
   .card {
-    @apply rounded-xl border border-navy-700 bg-navy-850 shadow-lg shadow-black/20;
+    @apply rounded-xl border border-navy-700 bg-navy-850;
+    box-shadow: var(--shadow-card);
   }
   .th {
     @apply px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500;

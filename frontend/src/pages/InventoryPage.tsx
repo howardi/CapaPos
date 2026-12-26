@@ -1,10 +1,16 @@
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
+import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
   Battery,
   Boxes,
   CheckCircle2,
+  ClipboardCopy,
+  Download,
   Edit3,
+  FileSpreadsheet,
   PackagePlus,
   Pencil,
   Plus,
@@ -23,6 +29,7 @@ import {
   deleteSerializedUnit,
   updateProduct,
   updateSerializedUnit,
+  updateSettings,
 } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -31,6 +38,7 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LabelModal, type LabelData } from '../components/LabelModal';
 import { ACCESSORY_CATEGORIES } from '../lib/categories';
+import { unitModelKey, useLowStockAlerts, type LowStockAlert } from '../lib/lowStock';
 import type { CarrierLock, Product, SerializedUnit, UnitCondition } from '../lib/types';
 import { formatDateTime, formatMoney } from '../lib/utils';
 
@@ -50,29 +58,455 @@ function statusBadge(status: string) {
 }
 
 export function InventoryPage() {
-  const [tab, setTab] = useState<'serialized' | 'accessories'>('serialized');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const tab: 'serialized' | 'accessories' | 'lowstock' =
+    urlTab === 'lowstock' ? 'lowstock' : urlTab === 'accessories' ? 'accessories' : 'serialized';
+  const alerts = useLowStockAlerts();
+
+  function setTab(next: 'serialized' | 'accessories' | 'lowstock') {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'serialized') params.delete('tab');
+    else params.set('tab', next);
+    setSearchParams(params, { replace: true });
+  }
+
+  const tabButton = (id: typeof tab, label: string, Icon: typeof Smartphone) => (
+    <button
+      onClick={() => setTab(id)}
+      className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+        tab === id ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+      }`}
+    >
+      <Icon className="h-4 w-4" /> {label}
+    </button>
+  );
+
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-lg bg-navy-800 p-1 sm:w-96">
+      <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[46rem]">
+        {tabButton('serialized', 'Serialized Devices', Smartphone)}
+        {tabButton('accessories', 'Accessories', Boxes)}
         <button
-          onClick={() => setTab('serialized')}
+          onClick={() => setTab('lowstock')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'serialized' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+            tab === 'lowstock' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Smartphone className="h-4 w-4" /> Serialized Devices
-        </button>
-        <button
-          onClick={() => setTab('accessories')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'accessories' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Boxes className="h-4 w-4" /> Accessories
+          <AlertTriangle className="h-4 w-4" /> Low Stock & Restock
+          {alerts.length > 0 && (
+            <span className={`badge ${alerts.some((a) => a.status === 'out') ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}>
+              {alerts.length}
+            </span>
+          )}
         </button>
       </div>
-      {tab === 'serialized' ? <SerializedTab /> : <AccessoriesTab />}
+      {tab === 'serialized' ? <SerializedTab /> : tab === 'accessories' ? <AccessoriesTab /> : <LowStockTab />}
     </div>
+  );
+}
+
+/* ================================ Low stock & restock ================================ */
+
+function LowStockTab() {
+  const { toast } = useToast();
+  const alerts = useLowStockAlerts();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [branch, setBranch] = useState('');
+  const [restocking, setRestocking] = useState<LowStockAlert | null>(null);
+  const [intake, setIntake] = useState<LowStockAlert | null>(null);
+  const [thresholdEdit, setThresholdEdit] = useState<LowStockAlert | null>(null);
+
+  const stockParam = searchParams.get('stock');
+  const kindParam = searchParams.get('kind');
+
+  const branches = useMemo(() => {
+    const set = new Set<string>();
+    for (const alert of alerts) set.add(alert.branch_id);
+    return Array.from(set).sort();
+  }, [alerts]);
+
+  const filtered = useMemo(
+    () =>
+      alerts.filter((alert) => {
+        if (stockParam === 'out' && alert.status !== 'out') return false;
+        if (stockParam === 'low' && alert.status !== 'low') return false;
+        if (kindParam === 'accessory' && alert.kind !== 'accessory') return false;
+        if (kindParam === 'model' && alert.kind !== 'model') return false;
+        if (branch && alert.branch_id !== branch) return false;
+        return true;
+      }),
+    [alerts, stockParam, kindParam, branch],
+  );
+
+  function setFilter(key: 'stock' | 'kind', value: string) {
+    const params = new URLSearchParams(searchParams);
+    if (value) params.set(key, value);
+    else params.delete(key);
+    setSearchParams(params, { replace: true });
+  }
+
+  const exportRows = (): Record<string, string | number>[] =>
+    filtered.map((alert) => ({
+      Type: alert.kind === 'accessory' ? 'Accessory' : 'Serialized model',
+      Item: alert.name,
+      SKU: alert.kind === 'accessory' ? alert.detail : '',
+      Branch: alert.branch_id,
+      Status: alert.status === 'out' ? 'Out of stock' : 'Low stock',
+      'On hand': alert.qty_on_hand,
+      'Reorder at': alert.threshold,
+      'Suggested order': alert.suggested_qty,
+    }));
+
+  function exportXlsx() {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(exportRows()), 'Reorder');
+    XLSX.writeFile(wb, `reorder-list-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    toast('success', 'Reorder list exported as .xlsx');
+  }
+
+  function exportCsv() {
+    const rows = exportRows();
+    const headers = Object.keys(rows[0] ?? {});
+    const lines = [
+      headers.join(','),
+      ...rows.map((row) =>
+        headers.map((h) => `"${String(row[h] ?? '').replaceAll('"', '""')}"`).join(','),
+      ),
+    ];
+    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `reorder-list-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('success', 'Reorder list exported as .csv');
+  }
+
+  function copyWhatsApp() {
+    const text = [
+      '*CapaPOS Reorder List*',
+      ...filtered.map(
+        (alert) =>
+          `• ${alert.kind === 'accessory' ? '' : 'Model: '}${alert.name} (${alert.branch_id}) — ${
+            alert.qty_on_hand
+          } left, order ${alert.suggested_qty}`,
+      ),
+    ].join('\n');
+    void navigator.clipboard
+      .writeText(text)
+      .then(
+        () => toast('success', 'Reorder list copied — paste into WhatsApp'),
+        () => toast('error', 'Clipboard unavailable'),
+      );
+  }
+
+  const stockPill = (value: string, label: string) => (
+    <button
+      onClick={() => setFilter('stock', stockParam === value ? '' : value)}
+      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+        stockParam === value
+          ? value === 'out'
+            ? 'bg-red-500/15 text-red-300'
+            : 'bg-amber-500/15 text-amber-300'
+          : 'bg-navy-800 text-slate-400 hover:text-slate-200'
+      }`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="card">
+      <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
+        <div className="flex gap-1 rounded-lg bg-navy-800 p-1">
+          {stockPill('out', 'Out of stock')}
+          {stockPill('low', 'Low stock')}
+        </div>
+        <select
+          className="input !w-44"
+          value={kindParam ?? 'all'}
+          onChange={(e) => setFilter('kind', e.target.value === 'all' ? '' : e.target.value)}
+        >
+          <option value="all">All types</option>
+          <option value="accessory">Accessories</option>
+          <option value="model">Serialized models</option>
+        </select>
+        <select className="input !w-40" value={branch} onChange={(e) => setBranch(e.target.value)}>
+          <option value="">All branches</option>
+          {branches.map((b) => (
+            <option key={b} value={b}>
+              {b}
+            </option>
+          ))}
+        </select>
+        <div className="flex-1" />
+        <button className="btn-secondary !py-1.5 text-xs" onClick={copyWhatsApp} disabled={filtered.length === 0}>
+          <ClipboardCopy className="h-3.5 w-3.5" /> WhatsApp
+        </button>
+        <button className="btn-secondary !py-1.5 text-xs" onClick={exportCsv} disabled={filtered.length === 0}>
+          <Download className="h-3.5 w-3.5" /> .csv
+        </button>
+        <button className="btn-primary !py-1.5 text-xs" onClick={exportXlsx} disabled={filtered.length === 0}>
+          <FileSpreadsheet className="h-3.5 w-3.5" /> .xlsx
+        </button>
+      </div>
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={CheckCircle2}
+          title={alerts.length === 0 ? 'All stocked up' : 'No alerts match the filters'}
+          description={
+            alerts.length === 0
+              ? 'No accessories are below reorder level and every serialized model meets its minimum stock threshold.'
+              : 'Adjust the stock, type or branch filters to see other alerts.'
+          }
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[860px]">
+            <thead>
+              <tr>
+                <th className="th">Item</th>
+                <th className="th">Type</th>
+                <th className="th">Branch</th>
+                <th className="th">Status</th>
+                <th className="th text-right">On hand</th>
+                <th className="th text-right">Threshold</th>
+                <th className="th text-right">Suggested order</th>
+                <th className="th" />
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((alert) => (
+                <tr key={alert.key} className="hover:bg-navy-800/50">
+                  <td className="td">
+                    <div className="font-medium text-slate-200">{alert.name}</div>
+                    {alert.kind === 'accessory' && <div className="font-mono text-[10px] text-slate-500">{alert.detail}</div>}
+                  </td>
+                  <td className="td">{alert.kind === 'accessory' ? 'Accessory' : 'Serialized'}</td>
+                  <td className="td">{alert.branch_id}</td>
+                  <td className="td">
+                    <span
+                      className={`badge ${alert.status === 'out' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}
+                    >
+                      {alert.status === 'out' ? 'Out of stock' : 'Low stock'}
+                    </span>
+                  </td>
+                  <td className="td text-right font-semibold text-slate-200">{alert.qty_on_hand}</td>
+                  <td className="td text-right text-slate-500">{alert.threshold}</td>
+                  <td className="td text-right font-semibold text-emerald-300">{alert.suggested_qty}</td>
+                  <td className="td">
+                    <div className="flex justify-end gap-1">
+                      {alert.kind === 'accessory' && (
+                        <button className="btn-primary !px-2 !py-1 text-xs" onClick={() => setRestocking(alert)}>
+                          <Plus className="h-3.5 w-3.5" /> Restock
+                        </button>
+                      )}
+                      {alert.kind === 'model' && (
+                        <>
+                          <button
+                            className="btn-secondary !px-2 !py-1 text-xs"
+                            title="Set the minimum stock threshold for this model"
+                            onClick={() => setThresholdEdit(alert)}
+                          >
+                            Threshold
+                          </button>
+                          <button className="btn-primary !px-2 !py-1 text-xs" onClick={() => setIntake(alert)}>
+                            <ScanBarcode className="h-3.5 w-3.5" /> IMEI intake
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {restocking && <RestockAccessoryModal alert={restocking} onClose={() => setRestocking(null)} />}
+      {intake && <ModelIntakeModal alert={intake} onClose={() => setIntake(null)} />}
+      {thresholdEdit && <ThresholdModal alert={thresholdEdit} onClose={() => setThresholdEdit(null)} />}
+    </div>
+  );
+}
+
+function RestockAccessoryModal({ alert, onClose }: { alert: LowStockAlert; onClose: () => void }) {
+  const { settings } = useAuth();
+  const { toast } = useToast();
+  const [qty, setQty] = useState(String(alert.suggested_qty || 1));
+  const [busy, setBusy] = useState(false);
+  const product = useLiveQuery(() => db.products.get(alert.product_id!), [alert.product_id]);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const change = Number(qty);
+    if (!Number.isFinite(change) || change <= 0 || !product) return;
+    setBusy(true);
+    try {
+      await adjustStock(product.id, change, 'restock', settings.branch_id);
+      toast('success', `+${change} ${product.name}`);
+      onClose();
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : 'Restock failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open onClose={onClose} title={`Restock — ${alert.name}`}>
+      <form onSubmit={submit} className="space-y-3">
+        <div>
+          <label className="label">Quantity to add</label>
+          <input type="number" min={1} className="input" value={qty} onChange={(e) => setQty(e.target.value)} autoFocus />
+        </div>
+        <p className="text-xs text-slate-500">
+          Current on hand: <span className="font-semibold text-slate-300">{alert.qty_on_hand}</span> · Suggested order:{' '}
+          <span className="font-semibold text-emerald-300">{alert.suggested_qty}</span>
+        </p>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn-primary" disabled={busy}>
+            {busy ? 'Restocking…' : 'Restock'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ModelIntakeModal({ alert, onClose }: { alert: LowStockAlert; onClose: () => void }) {
+  const { settings } = useAuth();
+  const { toast } = useToast();
+  const [lines, setLines] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const template = useLiveQuery(async () => {
+    if (alert.kind !== 'model' || !alert.model_key) return undefined;
+    const units = await db.serialized_units.toArray();
+    return units.find((u) => unitModelKey(u) === alert.model_key);
+  }, [alert]);
+
+  const parsed = parseUnitLines(lines);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setError('');
+    if (!template) return setError('Could not resolve model details for intake — add one unit manually first');
+    if (parsed.length === 0) return setError('Enter at least one IMEI or serial number line');
+    setBusy(true);
+    try {
+      const inputs: NewSerializedUnit[] = parsed.map((line) => ({
+        imei_1: line.imei_1,
+        imei_2: line.imei_2,
+        serial_number: line.serial_number,
+        brand: template.brand,
+        model: template.model,
+        storage: template.storage,
+        ram: template.ram,
+        color: template.color,
+        condition: template.condition,
+        battery_health_pct: null,
+        carrier_lock_status: template.carrier_lock_status,
+        cost_price: template.cost_price,
+        selling_price: template.selling_price,
+        warranty_months: template.warranty_months ?? 12,
+      }));
+      const created = await addSerializedUnits(inputs, settings.branch_id);
+      toast('success', `${created.length} unit${created.length === 1 ? '' : 's'} added to ${alert.name}`);
+      setLines('');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Intake failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open onClose={onClose} title={`IMEI intake — ${alert.name}`} wide>
+      <form onSubmit={submit} className="space-y-3">
+        <div>
+          <label className="label">IMEI / serial numbers — one per line *</label>
+          <textarea
+            className="input min-h-28 font-mono text-xs"
+            placeholder={'356789012345678\n356789012345679'}
+            value={lines}
+            onChange={(e) => setLines(e.target.value)}
+          />
+          <p className="mt-1 text-[11px] text-slate-500">{parsed.length} line{parsed.length === 1 ? '' : 's'} detected</p>
+        </div>
+        {template && (
+          <p className="text-xs text-slate-500">
+            New units inherit <span className="font-semibold text-slate-300">{template.condition.toLowerCase()}</span> condition,{' '}
+            {formatMoney(template.cost_price, settings.currency_symbol)} cost / {formatMoney(template.selling_price, settings.currency_symbol)} price.
+          </p>
+        )}
+        {error && <p className="text-xs text-red-300">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn-primary" disabled={busy}>
+            <ScanBarcode className="h-4 w-4" /> {busy ? 'Adding…' : `Add ${parsed.length || ''} Unit${parsed.length === 1 ? '' : 's'}`}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ThresholdModal({ alert, onClose }: { alert: LowStockAlert; onClose: () => void }) {
+  const { settings, refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const [value, setValue] = useState(String(alert.threshold));
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0 || !alert.model_key) return;
+    setBusy(true);
+    try {
+      await updateSettings({ model_stock_thresholds: { ...(settings.model_stock_thresholds ?? {}), [alert.model_key]: n } });
+      refreshSettings();
+      toast('success', `Minimum stock for ${alert.name} set to ${n}`);
+      onClose();
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : 'Could not save threshold');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open onClose={onClose} title={`Stock threshold — ${alert.name}`}>
+      <form onSubmit={submit} className="space-y-3">
+        <div>
+          <label className="label">Minimum units to keep in stock</label>
+          <input type="number" min={0} className="input" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
+        </div>
+        <p className="text-xs text-slate-500">
+          An alert appears when saleable units of this model reach this number. Default is{' '}
+          <span className="font-semibold text-slate-300">{settings.min_model_stock ?? 2}</span> — this overrides it per model.
+        </p>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn-primary" disabled={busy}>
+            Save threshold
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -665,13 +1099,13 @@ function AccessoriesTab() {
                   </td>
                   <td className="td">
                     <div className="flex max-w-64 flex-wrap gap-1">
-                      {product.compatible_models.slice(0, 3).map((model) => (
+                      {(product.compatible_models ?? []).slice(0, 3).map((model) => (
                         <span key={model} className="badge bg-navy-700 text-slate-300">
                           {model}
                         </span>
                       ))}
-                      {product.compatible_models.length > 3 && (
-                        <span className="badge bg-navy-700 text-slate-400">+{product.compatible_models.length - 3}</span>
+                      {(product.compatible_models ?? []).length > 3 && (
+                        <span className="badge bg-navy-700 text-slate-400">+{(product.compatible_models ?? []).length - 3}</span>
                       )}
                     </div>
                   </td>
@@ -774,6 +1208,7 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
   const [price, setPrice] = useState('');
   const [qty, setQty] = useState('0');
   const [reorder, setReorder] = useState('5');
+  const [target, setTarget] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -795,6 +1230,7 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
         selling_price: sellingPrice,
         quantity_on_hand: Number(qty) || 0,
         reorder_level: Number(reorder) || 0,
+        target_stock_level: target.trim() ? Number(target) : undefined,
       };
       await createProduct(input, settings.branch_id);
       toast('success', 'Accessory added');
@@ -807,6 +1243,7 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
       setPrice('');
       setQty('0');
       setReorder('5');
+      setTarget('');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add accessory');
@@ -865,6 +1302,17 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
           <label className="label">Reorder level</label>
           <input type="number" min={0} className="input" value={reorder} onChange={(e) => setReorder(e.target.value)} />
         </div>
+        <div>
+          <label className="label">Target stock level</label>
+          <input
+            type="number"
+            min={0}
+            className="input"
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            placeholder={`${Number(reorder) * 2 || 10} (default: reorder × 2)`}
+          />
+        </div>
         {error && <p className="text-xs text-red-300 sm:col-span-2">{error}</p>}
         <div className="flex justify-end gap-2 sm:col-span-2">
           <button type="button" className="btn-secondary" onClick={onClose}>
@@ -890,10 +1338,11 @@ function EditAccessoryModal({
 }) {
   const [name, setName] = useState(product.name);
   const [category, setCategory] = useState(product.category);
-  const [compatible, setCompatible] = useState(product.compatible_models.join(', '));
+  const [compatible, setCompatible] = useState((product.compatible_models ?? []).join(', '));
   const [cost, setCost] = useState(String(product.cost_price));
   const [price, setPrice] = useState(String(product.selling_price));
   const [reorder, setReorder] = useState(String(product.reorder_level));
+  const [target, setTarget] = useState(product.target_stock_level != null ? String(product.target_stock_level) : '');
   const [busy, setBusy] = useState(false);
 
   async function submit(event: React.FormEvent) {
@@ -907,6 +1356,7 @@ function EditAccessoryModal({
         cost_price: Number(cost) || 0,
         selling_price: Number(price) || 0,
         reorder_level: Number(reorder) || 0,
+        target_stock_level: target.trim() ? Number(target) : undefined,
       });
       onClose();
     } finally {
@@ -945,6 +1395,17 @@ function EditAccessoryModal({
         <div>
           <label className="label">Reorder level</label>
           <input type="number" min={0} className="input" value={reorder} onChange={(e) => setReorder(e.target.value)} />
+        </div>
+        <div>
+          <label className="label">Target stock level</label>
+          <input
+            type="number"
+            min={0}
+            className="input"
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            placeholder={`${Number(reorder) * 2 || 10} (default: reorder × 2)`}
+          />
         </div>
         <div className="flex justify-end gap-2 sm:col-span-2">
           <button type="button" className="btn-secondary" onClick={onClose}>

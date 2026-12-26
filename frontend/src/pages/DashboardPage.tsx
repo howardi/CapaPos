@@ -11,6 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { db } from '../db/dexie';
+import { useLowStockAlerts } from '../lib/lowStock';
 import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
@@ -34,14 +35,7 @@ export function DashboardPage() {
     0,
   );
 
-  const lowStock = useLiveQuery(
-    async () => {
-      const products = await db.products.toArray();
-      return products.filter((p) => p.quantity_on_hand <= p.reorder_level).sort((a, b) => a.quantity_on_hand - b.quantity_on_hand);
-    },
-    [],
-    [],
-  );
+  const alerts = useLowStockAlerts();
 
   const recentSales = useLiveQuery(
     () => db.sales.orderBy('created_at').reverse().limit(6).toArray(),
@@ -59,13 +53,19 @@ export function DashboardPage() {
       0,
     ) ?? 0;
 
-  const stats = [
+  const stats: { label: string; value: string; icon: typeof TrendingUp; tone: string; to?: string }[] = [
     { label: "Today's Sales", value: formatMoney(totalToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
     ...(canViewCosts
       ? [{ label: 'Gross Profit Today', value: formatMoney(profitToday, symbol), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' }]
       : []),
     { label: 'Devices In Stock', value: String(devicesInStock), icon: Smartphone, tone: 'text-sky-300 bg-sky-500/10' },
-    { label: 'Low-Stock Items', value: String(lowStock.length), icon: AlertTriangle, tone: lowStock.length > 0 ? 'text-amber-300 bg-amber-500/10' : 'text-slate-400 bg-navy-700' },
+    {
+      label: 'Low-Stock Items',
+      value: String(alerts.length),
+      icon: AlertTriangle,
+      tone: alerts.length > 0 ? 'text-amber-300 bg-amber-500/10' : 'text-slate-400 bg-navy-700',
+      to: '/inventory?tab=lowstock',
+    },
   ];
 
   return (
@@ -73,8 +73,8 @@ export function DashboardPage() {
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         {stats.map((stat) => {
           const Icon = stat.icon;
-          return (
-            <div key={stat.label} className="card flex items-center gap-4 p-4">
+          const content = (
+            <>
               <div className={`rounded-lg p-2.5 ${stat.tone}`}>
                 <Icon className="h-5 w-5" />
               </div>
@@ -82,6 +82,19 @@ export function DashboardPage() {
                 <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{stat.label}</div>
                 <div className="text-lg font-bold text-slate-100">{stat.value}</div>
               </div>
+            </>
+          );
+          return stat.to ? (
+            <Link
+              key={stat.label}
+              to={stat.to}
+              className="card flex items-center gap-4 p-4 transition-colors hover:border-navy-500"
+            >
+              {content}
+            </Link>
+          ) : (
+            <div key={stat.label} className="card flex items-center gap-4 p-4">
+              {content}
             </div>
           );
         })}
@@ -183,23 +196,30 @@ export function DashboardPage() {
           </div>
 
           <div className="card p-5">
-            <h2 className="mb-3 text-sm font-semibold text-slate-200">Low-Stock Accessories</h2>
-            {lowStock.length === 0 ? (
-              <p className="text-xs text-slate-500">All accessories are sufficiently stocked.</p>
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-200">Low Stock Alerts</h2>
+              <Link to="/inventory?tab=lowstock" className="text-xs text-emerald-400 hover:text-emerald-300">
+                View all
+              </Link>
+            </div>
+            {alerts.length === 0 ? (
+              <p className="text-xs text-slate-500">All accessories and device models are sufficiently stocked.</p>
             ) : (
               <ul className="space-y-2">
-                {lowStock.slice(0, 6).map((product) => (
-                  <li key={product.id} className="flex items-center justify-between rounded-lg bg-navy-800/60 px-3 py-2">
+                {alerts.slice(0, 6).map((alert) => (
+                  <li key={alert.key} className="flex items-center justify-between rounded-lg bg-navy-800/60 px-3 py-2">
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-slate-200">{product.name}</div>
-                      <div className="text-[10px] text-slate-500">SKU {product.sku}</div>
+                      <div className="truncate text-xs font-medium text-slate-200">{alert.name}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {alert.kind === 'accessory' ? `SKU ${alert.detail}` : 'Serialized model'}
+                      </div>
                     </div>
                     <span
                       className={`badge ${
-                        product.quantity_on_hand === 0 ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'
+                        alert.status === 'out' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'
                       }`}
                     >
-                      {product.quantity_on_hand} left
+                      {alert.status === 'out' ? 'Out of stock' : `${alert.qty_on_hand} left`}
                     </span>
                   </li>
                 ))}

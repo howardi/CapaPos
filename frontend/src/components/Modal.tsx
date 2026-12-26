@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -10,6 +10,18 @@ interface ModalProps {
 }
 
 export function Modal({ open, onClose, title, children, wide }: ModalProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -19,9 +31,14 @@ export function Modal({ open, onClose, title, children, wide }: ModalProps) {
       >
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-navy-700 bg-navy-850 px-5 py-3.5">
           <h2 className="text-sm font-semibold text-slate-100">{title}</h2>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-3">
+            <kbd className="rounded border border-navy-500 bg-navy-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+              Esc
+            </kbd>
+            <button onClick={onClose} className="text-slate-500 hover:text-slate-200" aria-label="Close">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
         <div className="px-5 py-4">{children}</div>
       </div>

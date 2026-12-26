@@ -184,7 +184,7 @@ export function SyncPage() {
                     </span>
                   )}
                 </div>
-                <p className="mt-1.5 text-xs text-red-200/80">{event.server_message || 'Server rejected this event'}</p>
+                <p className="mt-1.5 text-xs text-red-300/90">{event.server_message || 'Server rejected this event'}</p>
               </div>
             ))}
           </div>
