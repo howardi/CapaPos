@@ -1,11 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Download, KeyRound, Printer, Save, Store, Upload, UserPlus, Users } from 'lucide-react';
-import { db, updateSettings } from '../db/dexie';
+import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useSyncState } from '../context/SyncContext';
+import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { PrintSettings, Role, Sale, StoreSettings } from '../lib/types';
@@ -184,39 +185,18 @@ function StoreSettingsForm() {
 }
 
 function BackupCard() {
+  const { user, refreshSettings } = useAuth();
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   async function downloadBackup() {
     setBusy(true);
     try {
-      const [products, serialized_units, sales, customers, stock_ledger, transfers, sync_queue, settings, meta] =
-        await Promise.all([
-          db.products.toArray(),
-          db.serialized_units.toArray(),
-          db.sales.toArray(),
-          db.customers.toArray(),
-          db.stock_ledger.toArray(),
-          db.transfers.toArray(),
-          db.sync_queue.toArray(),
-          db.settings.toArray(),
-          db.meta.toArray(),
-        ]);
-      const payload = {
-        app: 'CapaPOS',
-        format_version: 2,
-        exported_at: new Date().toISOString(),
-        products,
-        serialized_units,
-        sales,
-        customers,
-        stock_ledger,
-        transfers,
-        sync_queue,
-        settings,
-        meta,
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const backup = await exportBackup();
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
@@ -231,20 +211,90 @@ function BackupCard() {
     }
   }
 
+  async function confirmRestore() {
+    if (!pendingRestore) return;
+    setRestoring(true);
+    try {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(await pendingRestore.text());
+      } catch {
+        throw new Error('The selected file is not valid JSON');
+      }
+      await restoreBackup(parsed);
+      await refreshSettings();
+      await logAudit({
+        action: 'backup_restored',
+        entity_type: 'settings',
+        after: { exported_at: (parsed as { exported_at?: string }).exported_at ?? '' },
+        reason: 'Local data replaced from a CapaPOS backup file',
+        actorId: user?.id ?? 'unknown',
+        actorName: user?.display_name ?? 'Unknown',
+      });
+      toast('success', 'Backup restored — local data replaced. Pending events will sync automatically.');
+      setPendingRestore(null);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Restore failed');
+    } finally {
+      setRestoring(false);
+    }
+  }
+
   return (
-    <div className="card flex flex-wrap items-center gap-4 p-5">
-      <div className="min-w-0 flex-1">
-        <h3 className="text-sm font-semibold text-slate-200">Local Backup</h3>
-        <p className="text-xs text-slate-400">
-          Downloads this device&apos;s full offline database (products, devices, sales, customers, stock movements,
-          transfers and the sync queue) as a JSON file. Run this before clearing browser data or replacing this
-          machine.
-        </p>
+    <>
+      <div className="card flex flex-wrap items-center gap-4 p-5">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-slate-200">Backup &amp; Restore</h3>
+          <p className="text-xs text-slate-400">
+            Downloads this device&apos;s full offline database — products, devices, sales, customers, credit accounts,
+            payments, audit trail, stock movements, transfers, offline PIN profiles and the sync queue — as a JSON file.
+            Restoring replaces everything on this device with the backup contents.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button className="btn-secondary" onClick={() => void downloadBackup()} disabled={busy || restoring}>
+            <Download className="h-4 w-4" /> {busy ? 'Preparing…' : 'Backup'}
+          </button>
+          <button
+            className="btn-secondary"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={busy || restoring}
+          >
+            <Upload className="h-4 w-4" /> {restoring ? 'Restoring…' : 'Restore'}
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) setPendingRestore(file);
+              event.target.value = '';
+            }}
+          />
+        </div>
       </div>
-      <button className="btn-secondary" onClick={() => void downloadBackup()} disabled={busy}>
-        <Download className="h-4 w-4" /> {busy ? 'Preparing…' : 'Download Backup'}
-      </button>
-    </div>
+
+      <Modal open={pendingRestore !== null} onClose={() => setPendingRestore(null)} title="Restore backup?">
+        <p className="text-sm text-slate-300">
+          Restoring <span className="font-mono text-slate-100">{pendingRestore?.name}</span> will{' '}
+          <strong className="text-amber-300">replace all local data</strong> on this device — products, sales, credit,
+          audit history and the sync queue — with the contents of the backup. Your current sign-in session is kept.
+        </p>
+        <p className="mt-2 text-xs text-slate-500">
+          Pending (unsynced) events in the backup will sync to the server on the next sync. This cannot be undone.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button className="btn-ghost" onClick={() => setPendingRestore(null)} disabled={restoring}>
+            Cancel
+          </button>
+          <button className="btn-danger" onClick={() => void confirmRestore()} disabled={restoring}>
+            {restoring ? 'Restoring…' : 'Replace local data'}
+          </button>
+        </div>
+      </Modal>
+    </>
   );
 }
 

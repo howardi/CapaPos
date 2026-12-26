@@ -27,7 +27,7 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | Audit trail | Append-only, immutable audit log (IndexedDB + MongoDB, synced via the outbox). Auto-captures price overrides, manual discounts, returns/refunds, stock adjustments, IMEI status/trade-in changes, credit waivers/term edits, sync conflict resolutions, settings/user changes. Owner-only `/audit` screen with filters and XLSX export. Entries can never be edited or deleted — re-pushing a modified entry is rejected as a duplicate |
 | Sync Center | Live queue view, manual "Sync Now", conflict review and resolution (admin/manager) |
 | Offline login | 4–6 digit PIN unlock cached locally (salted SHA-256, same algorithm server & client) |
-| Hardening | Exponential backoff sync retries (30s → 10min cap), claim-first idempotency so re-pushed events can never double-deduct stock, downloadable JSON backup of the full local database |
+| Hardening | Exponential backoff sync retries (30s → 10min cap), claim-first idempotency so re-pushed events can never double-deduct stock, full local **backup & restore** — one-click JSON download of every table (incl. credit, payments, audit trail, offline PIN profiles, sync queue) and restore with confirmation that replaces local data and syncs pending events |
 | RBAC | `owner_admin`, `store_manager`, `cashier` — cost prices and profit hidden from cashiers, stock/return/settings gated by role (enforced in UI and on the server) |
 
 ## Project layout
@@ -135,7 +135,7 @@ MongoDB Atlas: allow the host's IP range, and note the sync engine uses pre-chec
 - **Bulk accessories:** quantities only ever change via `stock_ledger` deltas — the server ignores `quantity_on_hand` on product updates and refuses adjustments that would go negative.
 - **Serialized units:** events are processed in chronological order; the first terminal to sell an IMEI wins. A second sale of the same IMEI becomes a `conflict` for an admin/manager to resolve in the Sync Center.
 - Stale writes (older `updated_at` than the server copy) are rejected as conflicts rather than silently overwriting.
-- **Local backup:** Settings → Download Local Backup exports the full IndexedDB (products, units, sales, customers, ledger, transfers, queue) as a JSON file — keep it somewhere safe.
+- **Local backup & restore:** Settings → Backup & Restore. Backup downloads the full IndexedDB (products, units, sales, customers, ledger, transfers, credit accounts, payments, audit trail, offline PIN profiles, settings, meta and the sync queue) as a JSON file — keep it somewhere safe, e.g. before replacing a machine. Restore replaces all local data with a backup file (with a confirmation dialog); pending events in the backup sync automatically, and the restore itself is recorded in the audit trail.
 
 ## API reference
 

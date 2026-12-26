@@ -1076,3 +1076,137 @@ export async function applyPull(pull: PullPayload): Promise<void> {
     },
   );
 }
+
+/* ---------------------------------- backup & restore ---------------------------------- */
+
+export interface BackupFile {
+  app: string;
+  format_version: number;
+  exported_at: string;
+  products: Product[];
+  serialized_units: SerializedUnit[];
+  sales: Sale[];
+  customers: Customer[];
+  stock_ledger: StockLedgerEntry[];
+  transfers: Transfer[];
+  users_offline: OfflineUser[];
+  sync_queue: SyncEvent[];
+  settings: StoreSettings[];
+  meta: { key: string; value: string }[];
+  credit_accounts: CreditAccount[];
+  credit_payments: CreditPayment[];
+  audit_logs: AuditLogEntry[];
+}
+
+export async function exportBackup(): Promise<BackupFile> {
+  const [
+    products,
+    serialized_units,
+    sales,
+    customers,
+    stock_ledger,
+    transfers,
+    users_offline,
+    sync_queue,
+    settings,
+    meta,
+    credit_accounts,
+    credit_payments,
+    audit_logs,
+  ] = await Promise.all([
+    db.products.toArray(),
+    db.serialized_units.toArray(),
+    db.sales.toArray(),
+    db.customers.toArray(),
+    db.stock_ledger.toArray(),
+    db.transfers.toArray(),
+    db.users_offline.toArray(),
+    db.sync_queue.toArray(),
+    db.settings.toArray(),
+    db.meta.toArray(),
+    db.credit_accounts.toArray(),
+    db.credit_payments.toArray(),
+    db.audit_logs.toArray(),
+  ]);
+  return {
+    app: 'CapaPOS',
+    format_version: 3,
+    exported_at: new Date().toISOString(),
+    products,
+    serialized_units,
+    sales,
+    customers,
+    stock_ledger,
+    transfers,
+    users_offline,
+    sync_queue,
+    settings,
+    meta,
+    credit_accounts,
+    credit_payments,
+    audit_logs,
+  };
+}
+
+export async function restoreBackup(raw: unknown): Promise<void> {
+  const file = raw as Partial<BackupFile> | null;
+  if (!file || file.app !== 'CapaPOS') {
+    throw new CapaPosError('Not a CapaPOS backup file');
+  }
+  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 3) {
+    throw new CapaPosError('Unsupported backup format version');
+  }
+  const list = (key: keyof BackupFile): never[] =>
+    (Array.isArray(file[key]) ? (file[key] as never[]) : []) as never[];
+
+  await db.transaction(
+    'rw',
+    [
+      db.products,
+      db.serialized_units,
+      db.sales,
+      db.customers,
+      db.stock_ledger,
+      db.transfers,
+      db.users_offline,
+      db.sync_queue,
+      db.settings,
+      db.meta,
+      db.credit_accounts,
+      db.credit_payments,
+      db.audit_logs,
+    ],
+    async () => {
+      await Promise.all([
+        db.products.clear(),
+        db.serialized_units.clear(),
+        db.sales.clear(),
+        db.customers.clear(),
+        db.stock_ledger.clear(),
+        db.transfers.clear(),
+        db.users_offline.clear(),
+        db.sync_queue.clear(),
+        db.settings.clear(),
+        db.meta.clear(),
+        db.credit_accounts.clear(),
+        db.credit_payments.clear(),
+        db.audit_logs.clear(),
+      ]);
+      await Promise.all([
+        db.products.bulkAdd(list('products')),
+        db.serialized_units.bulkAdd(list('serialized_units')),
+        db.sales.bulkAdd(list('sales')),
+        db.customers.bulkAdd(list('customers')),
+        db.stock_ledger.bulkAdd(list('stock_ledger')),
+        db.transfers.bulkAdd(list('transfers')),
+        db.users_offline.bulkAdd(list('users_offline')),
+        db.sync_queue.bulkAdd(list('sync_queue')),
+        db.settings.bulkAdd(list('settings')),
+        db.meta.bulkAdd(list('meta')),
+        db.credit_accounts.bulkAdd(list('credit_accounts')),
+        db.credit_payments.bulkAdd(list('credit_payments')),
+        db.audit_logs.bulkAdd(list('audit_logs')),
+      ]);
+    },
+  );
+}
