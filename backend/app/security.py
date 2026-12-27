@@ -19,6 +19,16 @@ PIN_RE = re.compile(r"^\d{4,6}$")
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def settings_doc_id(tenant_id: str, branch_id: str | None) -> str:
+    """Server-side key for a store settings doc.
+
+    Clients keep 'MAIN' as the visible id because it is their IndexedDB primary
+    key, so the tenant has to be part of the Mongo _id or every store would
+    overwrite one shared settings document.
+    """
+    return f"{tenant_id}::{branch_id or 'MAIN'}"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 

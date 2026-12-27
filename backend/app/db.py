@@ -35,44 +35,57 @@ def get_db() -> AsyncIOMotorDatabase:
 
 
 _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
-    ("events", "client_event_id", {"unique": True}),
+    # Idempotency is per tenant: one store must not be able to swallow another
+    # store's event by reusing its client_event_id.
+    ("events", [("tenant_id", 1), ("client_event_id", 1)], {"unique": True}),
+    # Usernames stay global because /api/auth/login resolves a user by username alone.
     ("users", "username", {"unique": True}),
-    ("users", "updated_at", {}),
-    ("products", [("branch_id", 1), ("sku", 1)], {"unique": True}),
-    ("products", [("branch_id", 1), ("barcode", 1)], {"sparse": True}),
-    ("products", "updated_at", {}),
-    ("serialized_units", "imei_1", {"unique": True, "partialFilterExpression": {"imei_1": {"$type": "string"}}}),
-    ("serialized_units", "serial_number", {"unique": True, "partialFilterExpression": {"serial_number": {"$type": "string"}}}),
-    ("serialized_units", "updated_at", {}),
+    # Catalog codes are only unique inside a store — two shops may both stock "CHG-01".
+    ("products", [("tenant_id", 1), ("branch_id", 1), ("sku", 1)], {"unique": True}),
+    ("products", [("tenant_id", 1), ("branch_id", 1), ("barcode", 1)], {"sparse": True}),
+    ("serialized_units", [("tenant_id", 1), ("imei_1", 1)],
+     {"unique": True, "partialFilterExpression": {"tenant_id": {"$type": "string"}, "imei_1": {"$type": "string"}}}),
+    ("serialized_units", [("tenant_id", 1), ("serial_number", 1)],
+     {"unique": True, "partialFilterExpression": {"tenant_id": {"$type": "string"}, "serial_number": {"$type": "string"}}}),
+    ("repair_tickets", [("tenant_id", 1), ("ticket_number", 1)], {"unique": True}),
+    ("purchase_orders", [("tenant_id", 1), ("po_number", 1)], {"unique": True}),
+    # Every sync pull filters on tenant + watermark, so the delta indexes lead with tenant.
+    ("users", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("products", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("serialized_units", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("sales", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("credit_accounts", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("vendor_credits", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("vendor_credit_payments", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("audit_logs", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("repair_tickets", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("suppliers", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("purchase_orders", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("expenses", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("cash_drawer_shifts", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("customers", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("transfers", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("stock_ledger", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("settings", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("credit_payments", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("sales", "created_at", {}),
     # Public QR verification looks up one receipt at a time.
     ("sales", "receipt_no", {}),
-    ("sales", "updated_at", {}),
     ("credit_accounts", "sale_id", {"unique": True}),
     ("credit_accounts", "created_at", {}),
-    ("credit_accounts", "updated_at", {}),
     ("credit_payments", [("account_id", 1), ("created_at", 1)], {}),
     ("credit_payments", "created_at", {}),
-    ("vendor_credits", "updated_at", {}),
-    ("vendor_credits", "status", {}),
     ("vendor_credit_payments", [("vendor_credit_id", 1), ("created_at", 1)], {}),
     ("vendor_credit_payments", "created_at", {}),
+    ("vendor_credits", "status", {}),
     ("audit_logs", "created_at", {}),
     ("stock_ledger", [("product_id", 1), ("created_at", 1)], {}),
     ("stock_ledger", "created_at", {}),
     ("customers", "created_at", {}),
-    ("customers", "updated_at", {}),
-    ("customers", "customer_type", {}),
     ("customers", [("tenant_id", 1), ("customer_type", 1)], {"sparse": True}),
-    ("settings", "updated_at", {}),
-    ("repair_tickets", "ticket_number", {"unique": True}),
     ("repair_tickets", "status", {}),
-    ("repair_tickets", "updated_at", {}),
     ("suppliers", "name", {}),
-    ("suppliers", "updated_at", {}),
-    ("purchase_orders", "po_number", {"unique": True}),
     ("purchase_orders", "status", {}),
-    ("purchase_orders", "updated_at", {}),
     ("subscriptions", "tenant_id", {"unique": True}),
     ("subscriptions", "status", {}),
     ("subscriptions", "updated_at", {}),
@@ -81,21 +94,50 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("billing_transactions", "created_at", {}),
     ("expenses", "date", {}),
     ("expenses", "created_at", {}),
-    ("expenses", "updated_at", {}),
     ("cash_drawer_shifts", "staff_id", {}),
     ("cash_drawer_shifts", "status", {}),
     ("cash_drawer_shifts", "created_at", {}),
-    ("cash_drawer_shifts", "updated_at", {}),
 ]
+
+# Single-tenant uniques and bare watermarks from before tenant stamping. They are
+# dropped first because Mongo keeps an old index unless told otherwise, and a
+# leftover global unique (branch_id, sku) would reject a second store's identical SKU.
+_LEGACY_INDEXES: dict[str, list[str]] = {
+    "events": ["client_event_id_1"],
+    "users": ["updated_at_1"],
+    "products": ["branch_id_1_sku_1", "branch_id_1_barcode_1", "updated_at_1"],
+    "serialized_units": ["imei_1_1", "serial_number_1", "updated_at_1"],
+    "sales": ["updated_at_1"],
+    "credit_accounts": ["updated_at_1"],
+    "credit_payments": ["updated_at_1"],
+    "vendor_credits": ["updated_at_1"],
+    "vendor_credit_payments": ["updated_at_1"],
+    "audit_logs": ["updated_at_1"],
+    "repair_tickets": ["ticket_number_1", "updated_at_1"],
+    "suppliers": ["updated_at_1"],
+    "purchase_orders": ["po_number_1", "updated_at_1"],
+    "expenses": ["updated_at_1"],
+    "cash_drawer_shifts": ["updated_at_1"],
+    "customers": ["updated_at_1", "customer_type_1"],
+    "transfers": ["updated_at_1"],
+    "stock_ledger": ["updated_at_1"],
+    "settings": ["updated_at_1"],
+}
 
 
 async def ensure_indexes() -> None:
-    """Create every index, one at a time.
+    """Drop superseded indexes, then create every index, one at a time.
 
     A single pre-existing conflict (duplicate SKU, index with the same name and
     different options) must not stop the remaining indexes from being built.
     """
     db = get_db()
+    for collection, names in _LEGACY_INDEXES.items():
+        for name in names:
+            try:
+                await db[collection].drop_index(name)
+            except Exception:  # noqa: BLE001 - absent legacy index is the normal case
+                pass
     for collection, keys, kwargs in _INDEXES:
         try:
             await db[collection].create_index(keys, **kwargs)

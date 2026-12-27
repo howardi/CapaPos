@@ -1,0 +1,416 @@
+"""Two-tenant isolation test for the UchPOS beta backend.
+
+Proves the invariants that let unrelated shops share one MongoDB database:
+  * /api/auth/register creates a private tenant with its own settings + trial
+  * SKU / barcode / IMEI uniqueness is per tenant, so two shops may list "CHG-01"
+  * sync pull only ever returns the caller's records
+  * a store cannot overwrite another store's record by guessing its id
+  * login never returns another tenant's staff PIN hashes
+  * users / inventory lookup / reports / Google Sheets exports stay inside the tenant
+  * sync idempotency is per tenant, not global
+
+Runs the FastAPI app in-process over a real MongoDB. Always point it at a scratch
+database — never Atlas:
+    MONGO_URI=mongodb://127.0.0.1:27017 MONGO_DB=uchpos_isolation python tests/test_isolation.py
+"""
+
+import asyncio
+import os
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+os.environ.setdefault("MONGO_URI", "mongodb://127.0.0.1:27017")
+os.environ["MONGO_DB"] = os.environ.get("MONGO_DB", "uchpos_isolation")
+os.environ["ENVIRONMENT"] = "development"
+os.environ["JWT_SECRET"] = "isolation-test-secret-not-used-in-production"
+os.environ["SUPER_ADMIN_USERNAMES"] = ""
+
+# This suite wipes the database it runs against, so a hosted cluster must be unreachable
+# from here no matter what MONGO_URI was passed.
+if "mongodb+srv" in os.environ["MONGO_URI"] or "mongodb.net" in os.environ["MONGO_URI"]:
+    raise SystemExit("Refusing to run the isolation test against a hosted MongoDB. Use a local scratch DB.")
+
+sys.path.insert(0, ".")
+
+import httpx  # noqa: E402
+
+from app.db import connect, disconnect, ensure_indexes, get_db  # noqa: E402
+from app.main import app  # noqa: E402
+
+PASS = 0
+FAIL = 0
+
+SHARED_SKU = "ISO-CHG-01"
+SHARED_BARCODE = "8801234500012"
+SHARED_IMEI = "999999999999901"
+
+TENANTED_COLLECTIONS = (
+    "users", "products", "serialized_units", "sales", "customers", "stock_ledger",
+    "settings", "events", "audit_logs", "credit_accounts", "credit_payments",
+    "vendor_credits", "vendor_credit_payments", "repair_tickets", "suppliers",
+    "purchase_orders", "expenses", "cash_drawer_shifts", "transfers", "subscriptions",
+)
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    global PASS, FAIL
+    if condition:
+        PASS += 1
+        print(f"  PASS  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def ts(offset_seconds: float = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=offset_seconds)).isoformat(
+        timespec="milliseconds"
+    ).replace("+00:00", "Z")
+
+
+def uid(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:16]}"
+
+
+def product_doc(product_id: str, quantity: int = 10) -> dict[str, Any]:
+    return {
+        "id": product_id,
+        "sku": SHARED_SKU,
+        "barcode": SHARED_BARCODE,
+        "name": "Isolation Test Charger",
+        "category": "Chargers",
+        "compatible_models": [],
+        "cost_price": 4000,
+        "selling_price": 7500,
+        "quantity_on_hand": quantity,
+        "reorder_level": 1,
+        "branch_id": "MAIN",
+        "created_at": ts(),
+        "updated_at": ts(),
+    }
+
+
+def unit_doc(unit_id: str) -> dict[str, Any]:
+    return {
+        "id": unit_id,
+        "brand": "Apple",
+        "model": "iPhone 15",
+        "storage": "128GB",
+        "color": "Black",
+        "imei_1": SHARED_IMEI,
+        "imei_2": "",
+        "serial_number": "",
+        "condition": "Brand New",
+        "battery_health_pct": 100,
+        "carrier_lock_status": "Unlocked",
+        "cost_price": 500000,
+        "selling_price": 620000,
+        "warranty_months": 12,
+        "branch_id": "MAIN",
+        "status": "in_stock",
+        "created_at": ts(),
+        "updated_at": ts(),
+    }
+
+
+def event(entity_type: str, action: str, payload: dict[str, Any], event_id: str | None = None) -> dict:
+    return {
+        "client_event_id": event_id or uid("evt"),
+        "entity_type": entity_type,
+        "action": action,
+        "payload": payload,
+        "created_at": ts(),
+    }
+
+
+async def push(client: httpx.AsyncClient, events: list[dict]) -> dict[str, dict[str, str]]:
+    resp = await client.post("/api/sync/push", json={"events": events})
+    resp.raise_for_status()
+    body = resp.json()
+    return {r["client_event_id"]: r for r in body["results"]}
+
+
+async def pull(client: httpx.AsyncClient, since: str = "") -> dict[str, Any]:
+    resp = await client.get("/api/sync/pull", params={"since": since} if since else {})
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def register_store(client: httpx.AsyncClient, name: str, pin: str) -> dict[str, Any]:
+    password = f"Isolation!{uuid.uuid4().hex[:8]}"
+    resp = await client.post(
+        "/api/auth/register",
+        json={
+            "business_name": f"{name} Electronics",
+            "owner_name": f"{name} Owner",
+            "email": f"{name.lower()}@example.test",
+            "phone": "08030000000",
+            "username": f"iso-{name.lower()}-{uuid.uuid4().hex[:8]}",
+            "password": password,
+            "pin": pin,
+            "currency_code": "NGN",
+        },
+    )
+    resp.raise_for_status()
+    out = resp.json()
+    out["password"] = password
+    return out
+
+
+async def run() -> int:
+    await connect()
+    await ensure_indexes()
+    db = get_db()
+    for name in TENANTED_COLLECTIONS:
+        await db[name].delete_many({})
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver", timeout=30) as client:
+        health = await client.get("/api/health")
+        check("health reports a connected database", health.json().get("database") == "connected")
+
+        # ---------- registration ----------
+        a = await register_store(client, "Alpha", "1234")
+        b = await register_store(client, "Bravo", "2468")
+        check("register returns 201 for both stores", a["user"]["role"] == "owner_admin" and b["user"]["role"] == "owner_admin")
+        check("register hands back a token", bool(a["access_token"]) and bool(b["access_token"]))
+        check("register reports the founding beta trial", a.get("trial_days") == 90, str(a.get("trial_days")))
+        check("each store gets its own tenant", a["user"]["id"] != b["user"]["id"])
+        check(
+            "register seeds the store's own settings",
+            a["settings"]["store_name"] == "Alpha Electronics" and b["settings"]["store_name"] == "Bravo Electronics",
+            f"{a['settings']['store_name']} / {b['settings']['store_name']}",
+        )
+        check("new store starts onboarding", a["settings"]["onboarding_completed"] is False)
+
+        client_a = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {a['access_token']}"},
+        )
+        client_b = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {b['access_token']}"},
+        )
+
+        me_a = await client_a.get("/api/auth/me")
+        check("token authenticates as the right owner", me_a.json()["username"] == a["user"]["username"])
+
+        dup = await client.post("/api/auth/register", json={
+            "business_name": "Copycat", "owner_name": "", "email": "", "phone": "",
+            "username": a["user"]["username"], "password": "AnotherPass123", "pin": "9999",
+            "currency_code": "NGN",
+        })
+        check("taken username is rejected at register", dup.status_code == 409, str(dup.status_code))
+        bad_pin = await client.post("/api/auth/register", json={
+            "business_name": "Pinless", "owner_name": "", "email": "", "phone": "",
+            "username": uid("iso-pin"), "password": "AnotherPass123", "pin": "12",
+            "currency_code": "NGN",
+        })
+        check("short PIN is rejected at register", bad_pin.status_code == 422, str(bad_pin.status_code))
+
+        # ---------- same catalog codes in two stores ----------
+        prod_a, prod_b = uid("prd"), uid("prd")
+        unit_a, unit_b = uid("uni"), uid("uni")
+        res_a = await push(client_a, [
+            event("product", "create", product_doc(prod_a)),
+            event("serialized_unit", "create", unit_doc(unit_a)),
+        ])
+        res_b = await push(client_b, [
+            event("product", "create", product_doc(prod_b)),
+            event("serialized_unit", "create", unit_doc(unit_b)),
+        ])
+        check(
+            "store A creates the shared SKU/IMEI",
+            all(r["status"] == "applied" for r in res_a.values()),
+            str(list(res_a.values())),
+        )
+        check(
+            "store B creates the identical SKU/barcode/IMEI",
+            all(r["status"] == "applied" for r in res_b.values()),
+            str(list(res_b.values())),
+        )
+
+        tenant_a = (await db.users.find_one({"_id": a["user"]["id"]}))["tenant_id"]
+        tenant_b = (await db.users.find_one({"_id": b["user"]["id"]}))["tenant_id"]
+        settings_a = await db.settings.find_one({"_id": f"{tenant_a}::MAIN"})
+        check("tenants differ", tenant_a and tenant_b and tenant_a != tenant_b)
+        check("store A settings keyed by its tenant", settings_a is not None)
+        check(
+            "each store owns exactly one settings doc",
+            await db.settings.count_documents({"tenant_id": tenant_a}) == 1
+            and await db.settings.count_documents({"tenant_id": tenant_b}) == 1,
+        )
+
+        # ---------- pull scoping ----------
+        pull_a = await pull(client_a)
+        pull_b = await pull(client_b)
+        ids_a = {p["id"] for p in pull_a["products"]}
+        ids_b = {p["id"] for p in pull_b["products"]}
+        check("pull A returns only A's product", ids_a == {prod_a}, str(ids_a))
+        check("pull B returns only B's product", ids_b == {prod_b}, str(ids_b))
+        check("pull A never contains B's records", prod_b not in ids_a and unit_b not in {u["id"] for u in pull_a["serialized_units"]})
+        check("pull B never contains A's records", prod_a not in ids_b and unit_a not in {u["id"] for u in pull_b["serialized_units"]})
+        check(
+            "each pull carries its own settings only",
+            len(pull_a["settings"]) == 1 and pull_a["settings"][0]["store_name"] == "Alpha Electronics",
+            str(pull_a["settings"]),
+        )
+        check(
+            "pulled documents are tenant-stamped",
+            all(d.get("tenant_id") == tenant_a for d in pull_a["products"] + pull_a["serialized_units"] + pull_a["settings"]),
+        )
+
+        # ---------- cross-tenant write refusal ----------
+        hijack = product_doc(prod_a, quantity=999)
+        hijack["updated_at"] = ts(60)
+        res_hijack = await push(client_b, [event("product", "update", hijack)])
+        verdict = list(res_hijack.values())[0]
+        check(
+            "store B cannot overwrite store A's product",
+            verdict["status"] == "conflict" and "another store" in verdict["message"],
+            str(verdict),
+        )
+        server_product = await db.products.find_one({"_id": prod_a})
+        check("A's product is untouched by the attempt", int(server_product["quantity_on_hand"]) == 10)
+
+        # ---------- per-tenant idempotency ----------
+        shared_event_id = uid("evt")
+        res_dup_a = await push(client_a, [event("customer", "create", {"id": uid("cus"), "name": "Ada", "phone": "08011111111", "customer_type": "walk_in", "created_at": ts(), "updated_at": ts()}, shared_event_id)])
+        first = list(res_dup_a.values())[0]
+        check("first push of an event applies", first["status"] == "applied", str(first))
+        res_dup_a2 = await push(client_a, [event("customer", "create", {"id": uid("cus"), "name": "Ada", "phone": "08011111111", "customer_type": "walk_in", "created_at": ts(), "updated_at": ts()}, shared_event_id)])
+        check("re-pushing the same id is a duplicate, not an error", list(res_dup_a2.values())[0]["status"] == "duplicate")
+        res_dup_b = await push(client_b, [event("customer", "create", {"id": uid("cus"), "name": "Bode", "phone": "08022222222", "customer_type": "walk_in", "created_at": ts(), "updated_at": ts()}, shared_event_id)])
+        check(
+            "store B can reuse A's client_event_id without being swallowed",
+            list(res_dup_b.values())[0]["status"] == "applied",
+            str(list(res_dup_b.values())),
+        )
+        pull_b2 = await pull(client_b)
+        check("B's customer list holds only B's customer", [c["name"] for c in pull_b2["customers"]] == ["Bode"], str(pull_b2["customers"]))
+
+        # ---------- sales + reports ----------
+        sale_id_a = uid("sal")
+        sale_a = {
+            "sale": {
+                "id": sale_id_a,
+                "receipt_no": f"ISO-A-{uuid.uuid4().hex[:6].upper()}",
+                "branch_id": "MAIN",
+                "items": [{"type": "accessory", "entity_id": prod_a, "name": "Isolation Test Charger", "qty": 2, "unit_price": 7500, "line_total": 15000, "cost_price": 4000}],
+                "subtotal": 15000, "discount": 0, "total": 15000,
+                "payments": [{"method": "Cash", "amount": 15000}],
+                "payment_status": "paid",
+                "created_at": ts(-60), "updated_at": ts(),
+            }
+        }
+        res_sale = await push(client_a, [event("sale", "create", sale_a)])
+        check("A's sale applies", list(res_sale.values())[0]["status"] == "applied", str(list(res_sale.values())))
+
+        window = {"from": ts(-3600), "to": ts(3600)}
+        sum_a = (await client_a.get("/api/reports/summary", params=window)).json()
+        sum_b = (await client_b.get("/api/reports/summary", params=window)).json()
+        check("A's summary counts its own sale", sum_a["sale_count"] == 1, str(sum_a))
+        check("B's summary sees no sales from A", sum_b["sale_count"] == 0, str(sum_b))
+        check("B's summary reports no revenue from A", float(sum_b["total_sales"]) == 0, str(sum_b["total_sales"]))
+        check("A's summary revenue matches its sale", float(sum_a["total_sales"]) == 15000, str(sum_a["total_sales"]))
+        pull_b3 = await pull(client_b)
+        check("B's pulled sales exclude A's receipt", all(s["id"] != sale_id_a for s in pull_b3["sales"]))
+        pull_a3 = await pull(client_a)
+        check("A's pulled sales include its receipt", any(s["id"] == sale_id_a for s in pull_a3["sales"]))
+        stock_after = await db.products.find_one({"_id": prod_a})
+        check("stock decremented for the owner only", int(stock_after["quantity_on_hand"]) == 8)
+
+        # ---------- inventory lookup ----------
+        look_a = (await client_a.get("/api/inventory/lookup", params={"q": SHARED_SKU})).json()
+        look_b = (await client_b.get("/api/inventory/lookup", params={"q": SHARED_SKU})).json()
+        check("A's lookup finds A's product", [p["id"] for p in look_a["products"]] == [prod_a], str(look_a["products"]))
+        check("B's lookup finds B's product", [p["id"] for p in look_b["products"]] == [prod_b], str(look_b["products"]))
+        imei_a = (await client_a.get("/api/inventory/lookup", params={"q": SHARED_IMEI})).json()
+        imei_b = (await client_b.get("/api/inventory/lookup", params={"q": SHARED_IMEI})).json()
+        check("IMEI lookup stays in tenant A", [u["id"] for u in imei_a["serialized_units"]] == [unit_a], str(imei_a["serialized_units"]))
+        check("IMEI lookup stays in tenant B", [u["id"] for u in imei_b["serialized_units"]] == [unit_b], str(imei_b["serialized_units"]))
+
+        # ---------- users & PIN hash leakage ----------
+        users_a = (await client_a.get("/api/auth/users")).json()
+        users_b = (await client_b.get("/api/auth/users")).json()
+        check("A sees only its own staff", {u["username"] for u in users_a} == {a["user"]["username"]}, str(users_a))
+        check("B sees only its own staff", {u["username"] for u in users_b} == {b["user"]["username"]}, str(users_b))
+        new_staff = await client_a.post("/api/auth/users", json={
+            "username": f"iso-alpha-cashier-{uuid.uuid4().hex[:8]}",
+            "display_name": "Alpha Cashier", "role": "cashier",
+            "password": "StaffPass123", "pin": "1357",
+        })
+        check("owner can add staff to their own store", new_staff.status_code == 201, str(new_staff.status_code))
+        staff_a = await db.users.find({"tenant_id": tenant_a}).to_list(50)
+        check("the new staff doc is stamped with A's tenant", all(u["tenant_id"] == tenant_a for u in staff_a))
+        users_b2 = (await client_b.get("/api/auth/users")).json()
+        check("B's staff list is still just B's owner", len(users_b2) == 1, str(users_b2))
+        check("A now lists two staff", len((await client_a.get("/api/auth/users")).json()) == 2)
+
+        login_b = await client.post("/api/auth/login", json={"username": b["user"]["username"], "password": b["password"]})
+        check("B can log in again", login_b.status_code == 200, str(login_b.status_code))
+        offline_b = login_b.json()["offline_users"]
+        offline_names = {u["username"] for u in offline_b}
+        check("login's offline profiles stay in tenant", offline_names == {b["user"]["username"]}, str(offline_names))
+        a_staff = (await db.users.find({"tenant_id": tenant_a}).to_list(50))
+        check("no foreign PIN hash is exposed at login", all(u["username"] not in offline_names for u in a_staff))
+        check("login returns B's settings, not A's", login_b.json()["settings"]["store_name"] == "Bravo Electronics")
+
+        # ---------- settings push isolation ----------
+        doc_a = await db.settings.find_one({"_id": f"{tenant_a}::MAIN"})
+        doc_a["store_name"] = "Alpha Renamed"
+        doc_a["updated_at"] = ts(30)
+        doc_a.pop("_id")
+        res_set = await push(client_a, [event("settings", "update", doc_a)])
+        check("A can rename its own store", list(res_set.values())[0]["status"] == "applied", str(list(res_set.values())))
+        other_settings = await db.settings.find_one({"_id": f"{tenant_b}::MAIN"})
+        check("B's settings doc is untouched", other_settings["store_name"] == "Bravo Electronics", other_settings["store_name"])
+        check("A's settings doc was actually renamed", (await db.settings.find_one({"_id": f"{tenant_a}::MAIN"}))["store_name"] == "Alpha Renamed")
+
+        # ---------- public receipt verification ----------
+        if sale_a["sale"]["receipt_no"]:
+            verify = await client.get(f"/api/verify/{sale_a['sale']['receipt_no']}")
+            check("public verify finds the receipt", verify.status_code == 200, str(verify.status_code))
+            if verify.status_code == 200:
+                vbody = verify.json()
+                check("verify shows the owning store", vbody["store"]["name"] == "Alpha Renamed", str(vbody["store"]))
+                check("verify hides cost prices", "cost_price" not in str(vbody))
+                check("verify hides customer contacts", "customer" not in vbody or not vbody.get("customer"))
+            missing = await client.get("/api/verify/NO-SUCH-RECEIPT")
+            check("unknown receipt is a 404", missing.status_code == 404, str(missing.status_code))
+
+        # ---------- auth walls ----------
+        anon = await client.get("/api/sync/pull")
+        check("pull without a token is refused", anon.status_code in (401, 403), str(anon.status_code))
+        anon_push = await client.post("/api/sync/push", json={"events": []})
+        check("push without a token is refused", anon_push.status_code in (401, 403), str(anon_push.status_code))
+        forged = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": "Bearer not-a-real-jwt"},
+        )
+        forged_resp = await forged.get("/api/sync/pull")
+        check("a forged token is refused", forged_resp.status_code == 401, str(forged_resp.status_code))
+
+        # ---------- no tenant-less documents ----------
+        untagged = []
+        for name in TENANTED_COLLECTIONS:
+            if name in ("subscriptions",):
+                continue
+            count = await db[name].count_documents({"tenant_id": {"$exists": False}})
+            if count:
+                untagged.append(f"{name}:{count}")
+        check("every written document carries a tenant_id", not untagged, str(untagged))
+
+        await client_a.aclose()
+        await client_b.aclose()
+        await forged.aclose()
+
+    print(f"\n{PASS} passed, {FAIL} failed")
+    await disconnect()
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(run()))

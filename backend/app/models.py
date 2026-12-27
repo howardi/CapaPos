@@ -30,6 +30,17 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class RegisterRequest(BaseModel):
+    business_name: str = Field(min_length=2, max_length=120)
+    owner_name: str = Field(default="", max_length=120)
+    email: str = Field(default="", max_length=160)
+    phone: str = Field(default="", max_length=40)
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+    pin: str = Field(min_length=4, max_length=6)
+    currency_code: str = Field(default="NGN", max_length=8)
+
+
 class SyncEventIn(BaseModel):
     client_event_id: str = Field(min_length=8, max_length=64)
     entity_type: EntityType

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..db import get_db
 from ..security import current_user
+from .billing import resolve_tenant_id
 
 router = APIRouter(prefix="/api/inventory", tags=["inventory"])
 
@@ -14,8 +15,10 @@ async def lookup(
     user: dict = Depends(current_user),
 ) -> dict:
     db = get_db()
+    tenant_id = await resolve_tenant_id(db, user)
     pattern = re.compile(re.escape(q.strip()), re.IGNORECASE)
-    or_query = {"$or": [
+    scoped = {"tenant_id": tenant_id}
+    or_query = {**scoped, "$or": [
         {"sku": pattern},
         {"barcode": pattern},
         {"name": pattern},

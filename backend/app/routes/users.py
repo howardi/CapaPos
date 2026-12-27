@@ -17,6 +17,7 @@ from ..security import (
     verify_pin,
     current_user,
 )
+from .billing import resolve_tenant_id
 
 router = APIRouter(prefix="/api/auth", tags=["users"])
 
@@ -38,8 +39,9 @@ def _user_out(user: dict[str, Any]) -> dict[str, Any]:
 @router.get("/users")
 async def list_users(user: dict = Depends(require_roles("owner_admin"))) -> list[dict[str, Any]]:
     db = get_db()
+    tenant_id = await resolve_tenant_id(db, user)
     users = []
-    async for u in db.users.find({}):
+    async for u in db.users.find({"tenant_id": tenant_id}):
         users.append(_user_out(u))
     return users
 
@@ -49,12 +51,18 @@ async def create_user(
     body: UserCreate, user: dict = Depends(require_roles("owner_admin"))
 ) -> dict[str, Any]:
     db = get_db()
+    tenant_id = await resolve_tenant_id(db, user)
     if body.role not in ROLES:
         raise HTTPException(status_code=422, detail=f"Role must be one of {sorted(ROLES)}")
     if not is_valid_pin(body.pin):
         raise HTTPException(status_code=422, detail="PIN must be 4-6 digits")
+    # Usernames stay globally unique because /api/auth/login resolves a user by
+    # username alone; a store code would be needed to scope them per tenant.
     if await db.users.find_one({"username": body.username}):
-        raise HTTPException(status_code=409, detail="Username already exists")
+        raise HTTPException(
+            status_code=409,
+            detail="That username is already used on UchPOS — add your store initial, e.g. 'ace-cashier1'",
+        )
 
     ts = now_iso()
     uid = new_id()
@@ -62,6 +70,7 @@ async def create_user(
     doc = {
         "_id": uid,
         "id": uid,
+        "tenant_id": tenant_id,
         "username": body.username,
         "display_name": body.display_name,
         "role": body.role,
@@ -87,7 +96,8 @@ async def update_user(
     user: dict = Depends(require_roles("owner_admin")),
 ) -> dict[str, Any]:
     db = get_db()
-    target = await db.users.find_one({"_id": user_id})
+    tenant_id = await resolve_tenant_id(db, user)
+    target = await db.users.find_one({"_id": user_id, "tenant_id": tenant_id})
     if target is None:
         raise HTTPException(status_code=404, detail="User not found")
     before = _user_out(target)
@@ -114,8 +124,8 @@ async def update_user(
             raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
         updates["active"] = body.active
 
-    await db.users.update_one({"_id": user_id}, {"$set": updates})
-    updated = await db.users.find_one({"_id": user_id})
+    await db.users.update_one({"_id": user_id, "tenant_id": tenant_id}, {"$set": updates})
+    updated = await db.users.find_one({"_id": user_id, "tenant_id": tenant_id})
     await log_audit(db, user, "user_updated", "user", user_id, before=before, after=_user_out(updated))
     return _user_out(updated)
 

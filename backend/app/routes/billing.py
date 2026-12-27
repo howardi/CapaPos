@@ -28,26 +28,29 @@ def _period_end(now: datetime, billing_cycle: str) -> datetime:
 
 
 async def resolve_tenant_id(db, user: dict[str, Any]) -> str:
-    """Tenant identity comes from the authenticated user or the settings doc.
+    """Tenant identity comes from the authenticated user only, never from request input.
 
-    A deployment that predates tenant IDs gets one lazily assigned — the
-    tenant_id is then written to the settings docs and the user record so
-    future requests are stable.
+    A user record predating tenant IDs is adopted into the deployment's single
+    legacy tenant on first use. That adoption only happens while no tenant owns a
+    settings doc yet, so a shared multi-tenant database can never hand one store
+    another store's tenant.
     """
     tenant_id = user.get("tenant_id") or ""
     if tenant_id:
         return tenant_id
-    settings_doc = await db.settings.find_one(sort=[("updated_at", -1)])
-    tenant_id = (settings_doc or {}).get("tenant_id") or ""
-    if tenant_id:
-        return tenant_id
+
     tenant_id = new_id()
-    await db.settings.update_many({"tenant_id": {"$exists": False}}, {"$set": {"tenant_id": tenant_id}})
+    owned = await db.settings.count_documents({"tenant_id": {"$type": "string"}})
+    if owned == 0:
+        await db.settings.update_many(
+            {"tenant_id": {"$exists": False}}, {"$set": {"tenant_id": tenant_id}}
+        )
     await db.users.update_one({"_id": user["id"]}, {"$set": {"tenant_id": tenant_id}})
+    user["tenant_id"] = tenant_id
     return tenant_id
 
 
-async def _ensure_subscription(db, tenant_id: str) -> dict[str, Any]:
+async def _ensure_subscription(db, tenant_id: str, trial_days: int = TRIAL_DAYS) -> dict[str, Any]:
     existing = await db.subscriptions.find_one({"_id": tenant_id})
     if existing is not None:
         return existing
@@ -59,7 +62,7 @@ async def _ensure_subscription(db, tenant_id: str) -> dict[str, Any]:
         "plan_id": DEFAULT_PLAN_ID,
         "status": "trialing",
         "billing_cycle": "monthly",
-        "trial_ends_at": (now + timedelta(days=TRIAL_DAYS)).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "trial_ends_at": (now + timedelta(days=trial_days)).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "current_period_start": None,
         "current_period_end": None,
         "grace_period_ends_at": None,
@@ -75,10 +78,12 @@ async def _ensure_subscription(db, tenant_id: str) -> dict[str, Any]:
     return doc
 
 
-async def _usage_counts(db) -> dict[str, int]:
+async def _usage_counts(db, tenant_id: str) -> dict[str, int]:
+    """Plan-limit usage for one tenant only — otherwise another store's staff count
+    would consume this store's seats."""
     return {
-        "branches": await db.settings.count_documents({}),
-        "users": await db.users.count_documents({}),
+        "branches": await db.settings.count_documents({"tenant_id": tenant_id}),
+        "users": await db.users.count_documents({"tenant_id": tenant_id}),
     }
 
 
@@ -96,7 +101,7 @@ async def get_plans(user: dict[str, Any] = Depends(current_user)) -> dict[str, A
     return {
         "plans": public_plans(),
         "subscription": _subscription_out(sub),
-        "usage": await _usage_counts(db),
+        "usage": await _usage_counts(db, tenant_id),
         "server_time": now_iso(),
     }
 
@@ -108,7 +113,7 @@ async def get_subscription(user: dict[str, Any] = Depends(current_user)) -> dict
     sub = await _ensure_subscription(db, tenant_id)
     return {
         "subscription": _subscription_out(sub),
-        "usage": await _usage_counts(db),
+        "usage": await _usage_counts(db, tenant_id),
         "server_time": now_iso(),
     }
 
@@ -144,7 +149,7 @@ async def change_plan(
     await db.subscriptions.update_one({"_id": tenant_id}, {"$set": updates})
     updated = await db.subscriptions.find_one({"_id": tenant_id})
     await log_audit(db, user, "subscription_plan_changed", "subscription", tenant_id, before=before, after=_subscription_out(updated))
-    return {"subscription": _subscription_out(updated), "usage": await _usage_counts(db)}
+    return {"subscription": _subscription_out(updated), "usage": await _usage_counts(db, tenant_id)}
 
 
 @router.post("/checkout")
@@ -167,7 +172,7 @@ async def checkout(
     db = get_db()
     tenant_id = await resolve_tenant_id(db, user)
     await _ensure_subscription(db, tenant_id)
-    store = await db.settings.find_one(sort=[("updated_at", -1)]) or {}
+    store = await db.settings.find_one({"tenant_id": tenant_id}) or {}
     email = store.get("email") or f"{tenant_id[:8]}@uchpos.local"
 
     reference = f"uch-{tenant_id[:8]}-{uuid.uuid4().hex[:10]}"

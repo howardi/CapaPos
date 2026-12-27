@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { CloudOff, KeyRound, Lock, LogIn, User, Wifi } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -193,6 +194,12 @@ export function LoginPage() {
 
         <p className="mt-4 text-center text-xs text-slate-600">
           Works fully offline — sales sync automatically when back online.
+        </p>
+        <p className="mt-2 text-center text-sm text-slate-400">
+          New here?{' '}
+          <Link to="/register" className="font-medium text-emerald-300 hover:text-emerald-200">
+            Create a store account
+          </Link>
         </p>
       </div>
     </div>

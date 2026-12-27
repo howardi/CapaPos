@@ -18,9 +18,15 @@ class Settings(BaseSettings):
     # Vercel preview URLs get random hostnames, so they are matched by pattern.
     cors_origin_regex: str = r"^https://[a-z0-9-]+\.vercel\.app$"
 
+    # Bootstrap owner for a private single-store install (see app/seed.py). Left blank
+    # on purpose: a shared beta database must not gain a guessable owner account.
     admin_username: str = "admin"
-    admin_password: str = "ChangeMe123!"
-    admin_pin: str = "1234"
+    admin_password: str = ""
+    admin_pin: str = ""
+
+    # Each create_index is a round trip; on a serverless cold start that dominates
+    # latency, so index builds run once from a shell instead of on every boot.
+    ensure_indexes_on_boot: bool = True
 
     google_client_id: str = ""
     google_client_secret: str = ""

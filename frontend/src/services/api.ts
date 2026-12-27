@@ -5,6 +5,8 @@ import type {
   PlanId,
   PullPayload,
   PushResponse,
+  RegisterRequest,
+  RegisterResponse,
   SubscriptionSnapshot,
   SuperAdminKpis,
   SuperAdminTenant,
@@ -96,6 +98,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
+  },
+
+  register(body: RegisterRequest): Promise<RegisterResponse> {
+    return request<RegisterResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }, 20000);
   },
 
   health(): Promise<{ status: string; database: string; time: string }> {

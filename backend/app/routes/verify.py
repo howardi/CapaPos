@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from ..db import get_db
+from ..security import settings_doc_id
 
 router = APIRouter(prefix="/api/verify", tags=["verify"])
 
@@ -62,11 +63,21 @@ async def verify_receipt(receipt_code: str) -> dict[str, Any]:
     if sale is None:
         raise HTTPException(status_code=404, detail="Receipt not found")
 
-    settings_doc = (
-        await db.settings.find_one({"_id": sale.get("branch_id") or "MAIN"})
-        or await db.settings.find_one(sort=[("updated_at", -1)])
-        or {}
-    )
+    tenant_id = sale.get("tenant_id") or ""
+    if tenant_id:
+        settings_doc = (
+            await db.settings.find_one({"_id": settings_doc_id(tenant_id, sale.get("branch_id"))})
+            or await db.settings.find_one({"tenant_id": tenant_id})
+            or {}
+        )
+    else:
+        # Pre-tenant single-store sales still verify against the one settings doc;
+        # a stamped sale can never reach this branch.
+        settings_doc = (
+            await db.settings.find_one({"_id": sale.get("branch_id") or "MAIN"})
+            or await db.settings.find_one(sort=[("updated_at", -1)])
+            or {}
+        )
 
     unit_ids = [
         item.get("entity_id")
@@ -75,7 +86,10 @@ async def verify_receipt(receipt_code: str) -> dict[str, Any]:
     ]
     units: dict[str, dict[str, Any]] = {}
     if unit_ids:
-        cursor = db.serialized_units.find({"_id": {"$in": unit_ids}})
+        unit_query = {"_id": {"$in": unit_ids}}
+        if tenant_id:
+            unit_query["tenant_id"] = tenant_id
+        cursor = db.serialized_units.find(unit_query)
         units = {u["_id"]: u async for u in cursor}
 
     items = []

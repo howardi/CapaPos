@@ -9,6 +9,9 @@ PlanId = str  # "trial" | "starter" | "pro" | "enterprise"
 BillingCycle = str  # "monthly" | "annual"
 
 TRIAL_DAYS = 14
+# The homepage advertises "Founding Beta Offer: Free for 3 months", so stores created
+# through /api/auth/register get this longer window instead of the standard trial.
+FOUNDING_BETA_TRIAL_DAYS = 90
 GRACE_PERIOD_DAYS = 7
 
 PLAN_IDS = ["trial", "starter", "pro", "enterprise"]

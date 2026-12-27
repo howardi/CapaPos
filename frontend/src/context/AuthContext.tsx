@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AuthUser, OfflineUser, StoreSettings } from '../lib/types';
+import type { AuthUser, LoginResponse, OfflineUser, RegisterRequest, StoreSettings } from '../lib/types';
 import { pinHashMatches } from '../lib/utils';
 import { db, ensureSettings, saveOfflineUsers } from '../db/dexie';
 import { api, setAuthToken, setUnauthorizedHandler } from '../services/api';
@@ -17,6 +17,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   offline: boolean;
   login: (username: string, password: string) => Promise<void>;
+  register: (body: RegisterRequest) => Promise<void>;
   offlineLogin: (userId: string, pin: string) => Promise<void>;
   lock: () => void;
   logout: () => void;
@@ -78,9 +79,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => syncEngine.stop();
   }, [session.token, session.user, persist]);
 
-  const login = useCallback(
-    async (username: string, password: string) => {
-      const response = await api.login(username.trim(), password);
+  const adoptSession = useCallback(
+    async (response: LoginResponse) => {
       setAuthToken(response.access_token);
       if (response.settings) {
         const existing = await db.settings.get(response.settings.id);
@@ -90,15 +90,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       await saveOfflineUsers(response.offline_users as OfflineUser[]);
       await db.meta.put({ key: 'last_synced_at', value: response.server_time });
-      persist({
-        token: response.access_token,
-        user: response.user,
-        offline: false,
-      });
+      persist({ token: response.access_token, user: response.user, offline: false });
       await refreshSettings();
       void syncEngine.syncNow();
     },
     [persist, refreshSettings],
+  );
+
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const response = await api.login(username.trim(), password);
+      await adoptSession(response);
+    },
+    [adoptSession],
+  );
+
+  const register = useCallback(
+    async (body: RegisterRequest) => {
+      const response = await api.register(body);
+      await adoptSession(response);
+    },
+    [adoptSession],
   );
 
   const offlineLogin = useCallback(
@@ -141,6 +153,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             user: session.user,
             offline: session.offline,
             login,
+            register,
             offlineLogin,
             lock,
             logout,
@@ -148,7 +161,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             refreshSettings,
           }
         : null,
-    [settings, session, login, offlineLogin, lock, logout, refreshSettings],
+    [settings, session, login, register, offlineLogin, lock, logout, refreshSettings],
   );
 
   if (!value) {

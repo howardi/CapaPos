@@ -730,6 +730,21 @@ export interface LoginResponse {
   server_time: string;
 }
 
+export interface RegisterRequest {
+  business_name: string;
+  owner_name: string;
+  email: string;
+  phone: string;
+  username: string;
+  password: string;
+  pin: string;
+  currency_code: string;
+}
+
+export interface RegisterResponse extends LoginResponse {
+  trial_days: number;
+}
+
 export interface PullPayload {
   server_time: string;
   products: Product[];

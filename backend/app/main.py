@@ -17,7 +17,8 @@ logger = logging.getLogger("capapos")
 async def lifespan(app: FastAPI):
     try:
         await connect()
-        await ensure_indexes()
+        if settings.ensure_indexes_on_boot:
+            await ensure_indexes()
     except Exception:  # noqa: BLE001 - boot without DB so /api/health can report status
         logger.exception("MongoDB unavailable at startup; /api/health will report database status")
     yield

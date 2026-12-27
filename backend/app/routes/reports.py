@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..db import get_db
 from ..security import current_user, now_iso
+from .billing import resolve_tenant_id
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -23,10 +24,15 @@ async def summary(
     user: dict = Depends(current_user),
 ) -> dict[str, Any]:
     db = get_db()
+    tenant_id = await resolve_tenant_id(db, user)
     from_ts = _parse_ts(from_, "from")
     to_ts = _parse_ts(to, "to") if to else now_iso()
 
-    query = {"created_at": {"$gte": from_ts, "$lte": to_ts}, "status": {"$ne": "returned"}}
+    query = {
+        "tenant_id": tenant_id,
+        "created_at": {"$gte": from_ts, "$lte": to_ts},
+        "status": {"$ne": "returned"},
+    }
     cursor = db.sales.find(query)
     total_sales = 0
     total_items = 0
@@ -47,7 +53,13 @@ async def summary(
     sale_count = await db.sales.count_documents(query)
 
     expense_total = 0.0
-    async for expense in db.expenses.find({"date": {"$gte": from_ts, "$lte": to_ts}, "deleted": {"$ne": True}}):
+    async for expense in db.expenses.find(
+        {
+            "tenant_id": tenant_id,
+            "date": {"$gte": from_ts, "$lte": to_ts},
+            "deleted": {"$ne": True},
+        }
+    ):
         expense_total += float(expense.get("amount") or 0)
 
     # Repair parts COGS is tied to the ticket creation date (parts are pulled
@@ -55,7 +67,9 @@ async def summary(
     # received inside the window, mirroring the Z-Report.
     repair_parts_cogs = 0.0
     repair_revenue = 0.0
-    async for ticket in db.repair_tickets.find({"status": {"$ne": "cancelled"}}):
+    async for ticket in db.repair_tickets.find(
+        {"tenant_id": tenant_id, "status": {"$ne": "cancelled"}}
+    ):
         if from_ts <= (ticket.get("created_at") or "") <= to_ts:
             for part in ticket.get("parts_used") or []:
                 repair_parts_cogs += float(part.get("unit_cost") or 0) * int(part.get("quantity") or 0)
