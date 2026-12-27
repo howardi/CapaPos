@@ -8,7 +8,7 @@ import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { checkoutSale, createCustomer, db, logAudit, round2, wholesalePrice } from '../db/dexie';
-import { CUSTOMER_TYPES, behaviorFor, customerTypeBadge, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
+import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
@@ -359,13 +359,19 @@ export function PosPage() {
     [customerId],
     undefined as Customer | undefined,
   );
-  const walkInType = posTypeOverride || 'walk_in';
-  const activeType: CustomerType = activeCustomer?.customer_type ?? walkInType;
+  // The cashier's pick in the Customer type dropdown wins; otherwise the attached customer's
+  // saved type describes the buyer.
+  const activeType: CustomerType = posTypeOverride || activeCustomer?.customer_type || 'walk_in';
   const customerBehavior = behaviorFor(activeType);
-  const priceTier: PriceTier = activeCustomer
-    ? activeCustomer.default_price_tier ?? 'retail'
-    : customerTypeDef(walkInType)?.price_tier ?? 'retail';
+  const typePriceTier = customerTypeDef(activeType)?.price_tier ?? 'retail';
+  const priceTier: PriceTier = posTypeOverride ? typePriceTier : activeCustomer?.default_price_tier ?? typePriceTier;
   const wholesaleMargin = settings.wholesale_margin_pct ?? 15;
+
+  const visibleCustomerTypes = posVisibleCustomerTypes(settings);
+  // A customer tagged with a type the owner has since switched off still has to show truthfully.
+  const customerTypeOptions = CUSTOMER_TYPES.filter(
+    (def) => visibleCustomerTypes.includes(def.value) || def.value === activeType,
+  );
 
   const outstandingCredit = useLiveQuery(
     async () => {
@@ -385,10 +391,11 @@ export function PosPage() {
     return priceTier === 'wholesale' ? wholesalePrice(costPrice, catalogPrice, wholesaleMargin) : catalogPrice;
   }
 
-  // Running-account buyers get the installment toggle pre-armed; the cashier can still turn it off.
+  // Running-account buyers get the installment toggle pre-armed; a type that forbids credit clears it.
   useEffect(() => {
-    if (activeType === 'credit' || activeType === 'sub_dealer') setCreditMode(true);
-  }, [customerId, activeType]);
+    if (!customerBehavior.credit_allowed) setCreditMode(false);
+    else if (activeType === 'credit' || activeType === 'sub_dealer') setCreditMode(true);
+  }, [customerId, activeType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (customerBehavior.delivery_required && dispatchFee === '') {
@@ -717,15 +724,15 @@ export function PosPage() {
   }
 
   const cartCardNode = (
-    <div className="card p-4">
-      <h2 className="mb-3 text-sm font-semibold text-slate-200">Cart ({cart.length})</h2>
+    <div className="card p-3.5 lg:flex lg:min-h-0 lg:flex-col">
+      <h2 className="mb-2.5 text-sm font-semibold text-slate-200">Cart ({cart.length})</h2>
       {cart.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-navy-600 px-4 py-8 text-center text-xs text-slate-500">
+        <p className="rounded-lg border border-dashed border-navy-600 px-4 py-6 text-center text-xs text-slate-500">
           Cart is empty — scan an item or search above.
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full" style={{ minWidth: '400px' }}>
+        <div className="max-h-44 overflow-auto [@media(min-height:840px)]:max-h-64 lg:max-h-none lg:min-h-0 lg:flex-1">
+          <table className="w-full [&_td]:px-2 [&_td]:py-1 [&_th]:px-2 [&_th]:py-1" style={{ minWidth: '400px' }}>
             <thead>
               <tr>
                 <th className="th">Item</th>
@@ -822,23 +829,53 @@ export function PosPage() {
         </div>
       )}
 
-      <div className="mt-4 grid gap-4 border-t border-navy-700 pt-4 sm:grid-cols-3">
-        <div>
-          <label className="label">Discount type</label>
-          <select className="input" value={discountType} onChange={(e) => setDiscountType(e.target.value as typeof discountType)}>
-            <option value="none">None</option>
-            <option value="fixed">Fixed ({symbol})</option>
-            <option value="percent">Percent (%)</option>
-          </select>
+      <div className="mt-3 space-y-2 border-t border-navy-700 pt-3">
+        <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="min-w-0">
+            <label className="label" htmlFor="pos-discount-type">
+              Discount type
+            </label>
+            <select
+              id="pos-discount-type"
+              className="input"
+              value={discountType}
+              onChange={(e) => setDiscountType(e.target.value as typeof discountType)}
+            >
+              <option value="none">None</option>
+              <option value="fixed">Fixed ({symbol})</option>
+              <option value="percent">Percent (%)</option>
+            </select>
+          </div>
+          <div className="min-w-0">
+            <label className="label" htmlFor="pos-customer-type">
+              Customer type
+            </label>
+            <select
+              id="pos-customer-type"
+              className="input"
+              value={activeType}
+              title={customerTypeDef(activeType)?.hint}
+              onChange={(e) => setPosTypeOverride(e.target.value as CustomerType)}
+            >
+              {customerTypeOptions.map((def) => (
+                <option key={def.value} value={def.value}>
+                  {def.pos_label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
         {discountType !== 'none' && (
-          <div>
-            <label className="label">{discountType === 'fixed' ? 'Amount' : 'Percent'}</label>
+          <div className="flex items-center gap-2">
+            <label className="label !mb-0 whitespace-nowrap" htmlFor="pos-discount-value">
+              {discountType === 'fixed' ? `Amount (${symbol})` : 'Percent (%)'}
+            </label>
             <input
+              id="pos-discount-value"
               type="number"
               min={0}
               step={discountType === 'percent' ? 1 : 0.01}
-              className="input"
+              className="input !w-28"
               value={discountValue}
               onChange={(e) => setDiscountValue(e.target.value)}
             />
@@ -846,127 +883,96 @@ export function PosPage() {
         )}
         <div>
           <label className="label">Customer</label>
-          <div className="flex gap-2">
-            <CustomerPicker
-              value={customerId}
-              name={customerName}
-              types={posVisibleCustomerTypes(settings)}
-              onChange={(id, name, phone) => {
-                setCustomerId(id);
-                setCustomerName(name);
-                setCustomerPhone(phone);
-                setPosTypeOverride('');
-              }}
-            />
+          <div className="flex w-full items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <CustomerPicker
+                value={customerId}
+                name={customerName}
+                types={visibleCustomerTypes}
+                onChange={(id, name, phone) => {
+                  setCustomerId(id);
+                  setCustomerName(name);
+                  setCustomerPhone(phone);
+                  setPosTypeOverride('');
+                }}
+              />
+            </div>
             <button
-              className="btn-secondary !px-3"
+              className="btn-secondary shrink-0 !px-3"
               title="New customer"
               onClick={() => {
-                setNewCustomerType(posTypeOverride || 'walk_in');
+                setNewCustomerType(activeType);
                 setShowCustomerModal(true);
               }}
             >
               <UserIcon className="h-4 w-4" />
             </button>
           </div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {posVisibleCustomerTypes(settings).map((type) => {
-              const active = activeType === type;
-              const def = CUSTOMER_TYPES.find((t) => t.value === type)!;
-              return (
-                <button
-                  key={type}
-                  onClick={() => setPosTypeOverride(active && customerId ? '' : type)}
-                  title={def.hint}
-                  className={`badge min-h-[40px] border px-2.5 text-[11px] transition-colors ${
-                    active ? `border-emerald-500 ${def.badge}` : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {def.label}
-                </button>
-              );
-            })}
-          </div>
-          {activeType !== 'walk_in' && (
-            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-              <span className={`badge ${customerTypeBadge(activeType)}`}>{customerTypeLabel(activeType)}</span>
+        </div>
+        {customerBehavior.invoice_required ? (
+          <p className="flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-1.5 py-0.5 text-[10px] leading-snug text-violet-300">
+            <Building2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 truncate" title={customerTypeDef(activeType)?.hint}>
+              A4 invoice with tax + bank details
+              {activeCustomer?.company_name ? ` · billed to ${activeCustomer.company_name}` : ''}
+            </span>
+          </p>
+        ) : (
+          activeType !== 'walk_in' &&
+          !customerBehavior.delivery_required &&
+          !creditMode && (
+            <p className="truncate text-[10px] leading-snug text-slate-500" title={customerTypeDef(activeType)?.hint}>
               {customerTypeDef(activeType)?.hint}
             </p>
-          )}
-          {customerBehavior.invoice_required && (
-            <p className="mt-2 flex items-start gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 p-2 text-[11px] text-violet-300">
-              <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                Corporate sale — the receipt opens as an A4 invoice with company and tax details plus store bank
-                details.
-                {activeCustomer?.company_name ? ` Billed to ${activeCustomer.company_name}.` : ''}
+          )
+        )}
+        {customerBehavior.delivery_required && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-1.5 py-1 text-[11px]">
+            <span
+              className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-sky-300"
+              title={activeCustomer?.delivery_address || 'No saved delivery address — add it on the customer.'}
+            >
+              <Truck className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 truncate font-normal text-slate-300">
+                {activeCustomer?.delivery_address || 'No saved delivery address'}
               </span>
-            </p>
-          )}
-          {customerBehavior.delivery_required && (
-            <div className="mt-2 rounded-lg border border-sky-500/40 bg-sky-500/10 p-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-300">
-                <Truck className="h-3.5 w-3.5" /> Delivery
-              </div>
-              {activeCustomer?.delivery_address ? (
-                <p className="mt-1 text-[11px] text-slate-300">{activeCustomer.delivery_address}</p>
-              ) : (
-                <p className="mt-1 text-[11px] text-slate-500">No saved delivery address — add it on the customer.</p>
-              )}
-              <label className="label mt-2 !text-[10px]">Dispatch fee</label>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              <span className="text-[10px] uppercase tracking-wide text-slate-400">Dispatch</span>
               <input
-                className="input !py-1.5 text-sm"
+                className="input !w-20 !py-1 text-right text-sm"
                 type="number"
                 min={0}
                 step={0.01}
                 value={dispatchFee}
                 onChange={(e) => setDispatchFee(e.target.value)}
                 placeholder="0"
+                aria-label="Dispatch fee"
               />
-            </div>
-          )}
-          {creditMode && (
-            <input
-              className="input mt-2"
-              placeholder="Customer phone (required for credit)"
-              value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
-            />
-          )}
-          {creditMode && creditLimit > 0 && (
-            <p
-              className={`mt-2 text-[11px] ${
-                overCreditLimit ? 'font-semibold text-red-300' : 'text-slate-500'
-              }`}
-            >
-              Credit limit {formatCurrency(creditLimit, settings)} · outstanding{' '}
-              {formatCurrency(outstandingCredit, settings)} · available{' '}
-              {formatCurrency(Math.max(creditHeadroom, 0), settings)}
-              {overCreditLimit && ` — this sale exceeds it by ${formatCurrency(remaining - creditHeadroom, settings)}`}
-            </p>
-          )}
-        </div>
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );
 
   const paymentCardNode = (
-    <div className="card p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-slate-200">Payment</h2>
-        <div className="flex items-center gap-2">
+    <div className="card p-3.5">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-[13px] font-semibold text-slate-200">Payment</h2>
+        <div className="flex items-center gap-1.5">
           <button
-            className={`btn-secondary !px-3 !py-1.5 text-xs ${creditMode ? '!border-emerald-600 !bg-emerald-600/30 !text-emerald-300' : ''}`}
+            className={`btn-secondary !px-2.5 !py-1 text-[11px] ${creditMode ? '!border-emerald-600 !bg-emerald-600/30 !text-emerald-300' : ''}`}
             onClick={() => setCreditMode((v) => !v)}
           >
             <CreditCard className="h-3.5 w-3.5" /> Credit / Installment
           </button>
-          <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowTradeIn(true)}>
+          <button className="btn-secondary !px-2.5 !py-1 text-[11px]" onClick={() => setShowTradeIn(true)}>
             <Repeat className="h-3.5 w-3.5" /> Trade-In / Swap <Kbd>F4</Kbd>
           </button>
         </div>
       </div>
-      <div className="space-y-1.5 text-sm">
+      <div className="space-y-1 text-[13px]">
         <div className="flex justify-between text-slate-400">
           <span>Subtotal</span>
           <span>{formatCurrency(subtotal, settings)}</span>
@@ -998,53 +1004,69 @@ export function PosPage() {
       </div>
 
       {creditMode && (
-        <div className="mt-4 space-y-2 rounded-lg border border-emerald-700/50 bg-emerald-900/20 p-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Installment terms</h3>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="label">Plan</label>
-              <select
-                className="input"
-                value={installmentPlan}
-                onChange={(e) => setInstallmentPlan(e.target.value as InstallmentPlan)}
-              >
-                <option value="Custom">Custom</option>
-                <option value="Weekly">Weekly</option>
-                <option value="Bi-Weekly">Bi-Weekly</option>
-                <option value="Monthly">Monthly</option>
-              </select>
-            </div>
-            <div>
-              <label className="label">Due date</label>
-              <input type="date" className="input" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-            </div>
-          </div>
-          <p className="text-[11px] text-slate-400">
-            Payments below are the down payment; the balance ({formatCurrency(remaining, settings)}) is financed.
-          </p>
+        <div
+          className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-700/50 bg-emerald-900/20 p-1"
+          title="Installment terms — payments added below are the down payment"
+        >
+          <select
+            aria-label="Installment plan"
+            className="input min-w-[86px] flex-1 !py-1.5 text-sm"
+            value={installmentPlan}
+            onChange={(e) => setInstallmentPlan(e.target.value as InstallmentPlan)}
+          >
+            <option value="Custom">Custom</option>
+            <option value="Weekly">Weekly</option>
+            <option value="Bi-Weekly">Bi-weekly</option>
+            <option value="Monthly">Monthly</option>
+          </select>
+          <input
+            aria-label="First due date"
+            type="date"
+            className="input min-w-[112px] flex-[1.2] !py-1.5 text-sm"
+            value={dueDate}
+            onChange={(e) => setDueDate(e.target.value)}
+          />
+          {!activeCustomer?.phone?.trim() && (
+            <input
+              className="input min-w-[96px] flex-1 !py-1.5 text-sm"
+              placeholder="Phone req."
+              aria-label="Customer phone (required for credit)"
+              value={customerPhone}
+              onChange={(e) => setCustomerPhone(e.target.value)}
+            />
+          )}
+          {creditLimit > 0 && (
+            <p className={`basis-full text-[10px] leading-snug ${overCreditLimit ? 'font-semibold text-red-300' : 'text-slate-500'}`}>
+              Limit {formatCurrency(creditLimit, settings)} · outstanding {formatCurrency(outstandingCredit, settings)} ·
+              available {formatCurrency(Math.max(creditHeadroom, 0), settings)}
+              {overCreditLimit && ` — this sale exceeds it by ${formatCurrency(remaining - creditHeadroom, settings)}`}
+            </p>
+          )}
         </div>
       )}
 
-      <div className="mt-4 space-y-2">
-        {payments.map((payment, index) => (
-          <div key={index} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
-            <span className="text-slate-300">{payment.method}</span>
-            <span className="font-semibold">{formatCurrency(payment.amount, settings)}</span>
-            <button
-              className="btn-ghost !p-1 text-red-400"
-              onClick={() => setPayments((current) => current.filter((_, i) => i !== index))}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))}
-      </div>
+      {payments.length > 0 && (
+        <div className="mt-2 space-y-1.5">
+          {payments.map((payment, index) => (
+            <div key={index} className="flex items-center justify-between rounded-lg bg-navy-800 px-2.5 py-1.5 text-[13px]">
+              <span className="text-slate-300">{payment.method}</span>
+              <span className="font-semibold">{formatCurrency(payment.amount, settings)}</span>
+              <button
+                className="btn-ghost !p-1 text-red-400"
+                onClick={() => setPayments((current) => current.filter((_, i) => i !== index))}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {tradeIns.length > 0 && (
-        <div className="mt-4 space-y-2">
+        <div className="mt-2.5 space-y-1.5">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Traded-in devices</h3>
           {tradeIns.map((t) => (
-            <div key={t.unit_id} className="flex items-center justify-between rounded-lg bg-navy-800 px-3 py-2 text-sm">
+            <div key={t.unit_id} className="flex items-center justify-between rounded-lg bg-navy-800 px-2.5 py-1.5 text-[13px]">
               <span className="text-slate-300">
                 {t.brand} {t.model}
                 <span className="ml-1.5 font-mono text-[10px] text-emerald-400">{t.imei_1}</span>
@@ -1061,7 +1083,7 @@ export function PosPage() {
         </div>
       )}
 
-      <div className="mt-3 flex gap-2">
+      <div className="mt-2 flex gap-2">
         <select className="input w-28 shrink-0 sm:w-40" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}>
           <option value="Cash">Cash</option>
           <option value="Bank Transfer">Bank Transfer</option>
@@ -1082,7 +1104,7 @@ export function PosPage() {
       </div>
       {remaining > 0 && !creditMode && (
         <button
-          className="btn-ghost mt-2 w-full text-xs text-emerald-400"
+          className="btn-ghost mt-1.5 w-full text-[11px] text-emerald-400"
           onClick={() => setPayments((c) => [...c, { method: paymentMethod, amount: Math.round(remaining * 100) / 100 }])}
         >
           Fill remaining with {paymentMethod}
@@ -1093,7 +1115,7 @@ export function PosPage() {
 
   const completeButton = (
     <button
-      className="btn-primary w-full py-3 text-base"
+      className="btn-primary w-full py-2.5 text-[15px]"
       disabled={cart.length === 0}
       onClick={() => {
         setShowCartSheet(false);
@@ -1106,27 +1128,26 @@ export function PosPage() {
   );
 
   const tipsCardNode = (
-    <div className="card p-4 text-[11px] leading-relaxed text-slate-500">
-      <p>
-        <span className="font-semibold text-slate-400">Scanner tip:</span> USB/Bluetooth barcode scanners act as
-        keyboards — just scan into the search box. Exact barcode, IMEI or serial matches are added instantly.
-      </p>
-      <p className="mt-1">Works fully offline. Sales queue locally and sync automatically when online.</p>
-      <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-semibold text-slate-400">Shortcuts:</span>
+    <div className="card flex items-center gap-2 p-2 text-[10px] leading-none text-slate-500">
+      <ScanBarcode className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      <span
+        className="min-w-0 flex-1 truncate"
+        title="Scanners type straight into the search box. Works offline, syncs online."
+      >
+        Scanner → search box · offline-first
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
         <span className="inline-flex items-center gap-1">
           <Kbd>F2</Kbd> search
         </span>
         <span className="inline-flex items-center gap-1">
-          <Kbd>F4</Kbd> trade-in
+          <Kbd>F4</Kbd> swap
         </span>
         <span className="inline-flex items-center gap-1">
-          <Kbd>F8</Kbd> complete sale
+          <Kbd>F8</Kbd> sale
         </span>
-        <span className="inline-flex items-center gap-1">
-          <Kbd>Esc</Kbd> close dialogs
-        </span>
-      </p>
+        <Kbd>Esc</Kbd>
+      </span>
     </div>
   );
 
@@ -1358,11 +1379,11 @@ export function PosPage() {
         )}
       </div>
 
-      <div className="sticky top-[57px] hidden max-h-[calc(100dvh-93px)] w-96 shrink-0 space-y-4 overflow-y-auto lg:block xl:w-[420px]">
+      <div className="sticky top-[65px] hidden max-h-[calc(100dvh-89px)] w-96 shrink-0 flex-col gap-2.5 overflow-y-auto lg:flex xl:w-[420px]">
         {cartCardNode}
         {paymentCardNode}
-        {completeButton}
-        {tipsCardNode}
+        <div className="shrink-0">{completeButton}</div>
+        <div className="shrink-0">{tipsCardNode}</div>
       </div>
     </div>
 
@@ -1392,7 +1413,7 @@ export function PosPage() {
               <X className="h-5 w-5" />
             </button>
           </div>
-          <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          <div className="flex-1 flex flex-col gap-2.5 overflow-y-auto p-3 [&>*]:shrink-0">
             {cartCardNode}
             {paymentCardNode}
           </div>
@@ -1820,7 +1841,7 @@ function CustomerModal({ open, name, phone, type, onName, onPhone, onType, onClo
             <select className="input" value={type} onChange={(e) => onType(e.target.value as CustomerType)}>
               {CUSTOMER_TYPES.map((def) => (
                 <option key={def.value} value={def.value}>
-                  {def.label}
+                  {def.pos_label}
                 </option>
               ))}
             </select>

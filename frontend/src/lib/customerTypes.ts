@@ -16,6 +16,8 @@ export interface CustomerTypeBehavior {
 export interface CustomerTypeDef {
   value: CustomerType;
   label: string;
+  /** Who the cashier is selling to, spelled out for the POS picker. */
+  pos_label: string;
   /** Text + subtle background tones that stay legible in both themes. */
   badge: string;
   hint: string;
@@ -35,6 +37,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'walk_in',
     label: 'Walk-in',
+    pos_label: 'Walk-in Customer',
     badge: 'text-slate-300 bg-slate-500/15',
     hint: 'Counter sale, no customer capture needed',
     price_tier: 'retail',
@@ -43,6 +46,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'regular',
     label: 'Regular',
+    pos_label: 'Regular Customer',
     badge: 'text-sky-300 bg-sky-500/15',
     hint: 'Repeat retail customer on shop price',
     price_tier: 'retail',
@@ -51,6 +55,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'dealer',
     label: 'Dealer',
+    pos_label: 'Dealer / Reseller',
     badge: 'text-emerald-300 bg-emerald-500/15',
     hint: 'Buys at wholesale — price suggestion on',
     price_tier: 'wholesale',
@@ -59,6 +64,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'sub_dealer',
     label: 'Sub-dealer',
+    pos_label: 'Sub-dealer / Runner',
     badge: 'text-emerald-300 bg-emerald-500/15',
     hint: 'Wholesale plus running-account payments',
     price_tier: 'wholesale',
@@ -67,6 +73,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'corporate',
     label: 'Corporate',
+    pos_label: 'Corporate / B2B',
     badge: 'text-violet-300 bg-violet-500/15',
     hint: 'Auto A4 invoice with company and tax details',
     price_tier: 'retail',
@@ -75,6 +82,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'credit',
     label: 'Credit',
+    pos_label: 'Credit / Installment',
     badge: 'text-amber-300 bg-amber-500/15',
     hint: 'Layaway / installments against a credit limit',
     price_tier: 'retail',
@@ -83,6 +91,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'repair_tech',
     label: 'Repair Tech',
+    pos_label: 'Repair Shop / Tech',
     badge: 'text-purple-300 bg-purple-500/15',
     hint: 'Buys spare parts at trade price',
     price_tier: 'wholesale',
@@ -91,6 +100,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'online_order',
     label: 'Online Order',
+    pos_label: 'Online / Waybill Order',
     badge: 'text-sky-300 bg-sky-500/15',
     hint: 'Shows delivery address and dispatch fee',
     price_tier: 'retail',
@@ -99,6 +109,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'vip',
     label: 'VIP',
+    pos_label: 'VIP Customer',
     badge: 'text-amber-300 bg-amber-500/15',
     hint: 'Priority service with wider discount leeway',
     price_tier: 'retail',
@@ -107,6 +118,7 @@ export const CUSTOMER_TYPES: CustomerTypeDef[] = [
   {
     value: 'staff',
     label: 'Staff',
+    pos_label: 'Staff / Internal',
     badge: 'text-slate-300 bg-slate-500/15',
     hint: 'Internal purchase on staff terms',
     price_tier: 'wholesale',
