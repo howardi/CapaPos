@@ -24,6 +24,7 @@ import { SuperAdminPage } from './pages/SuperAdminPage';
 import { SubscriptionPage } from './pages/SubscriptionPage';
 import { VerifyPage } from './pages/VerifyPage';
 import { ExpensesPage } from './pages/ExpensesPage';
+import { Homepage } from './pages/Homepage';
 
 function Forbidden({ message }: { message: string }) {
   return (
@@ -51,7 +52,15 @@ export default function App() {
   }
 
   if (!user) {
-    return <LoginPage />;
+    // Deep links (and a session that expired mid-shift) still land on sign-in.
+    return (
+      <Routes>
+        <Route path="/" element={<Homepage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<LoginPage />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
   }
 
   if (
