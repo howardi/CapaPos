@@ -582,6 +582,8 @@ export interface SyncEvent {
   attempts: number;
   last_attempt_at?: string;
   server_message?: string;
+  server_doc?: Record<string, unknown> | null;
+  resolved_note?: string;
 }
 
 export interface OfflineUser {
@@ -828,6 +830,18 @@ export interface PushResultItem {
   client_event_id: string;
   status: 'applied' | 'duplicate' | 'conflict';
   message: string;
+  /** The server's copy of the record, sent with a conflict so the diff can be shown. */
+  server_doc?: Record<string, unknown> | null;
+}
+
+export interface SyncRecordResponse {
+  found: boolean;
+  entity_type: SyncEntityType;
+  collection: string;
+  record_id: string;
+  doc: Record<string, unknown> | null;
+  reason?: string;
+  server_time: string;
 }
 
 export interface PushResponse {

@@ -12,6 +12,8 @@ import type {
   SuperAdminTenant,
   SuperAdminTenantDetail,
   SyncEvent,
+  SyncEntityType,
+  SyncRecordResponse,
   VerifiedReceipt,
 } from '../lib/types';
 
@@ -157,6 +159,12 @@ export const api = {
   pull(since: string): Promise<PullPayload> {
     const query = since ? `?since=${encodeURIComponent(since)}` : '';
     return request<PullPayload>(`/api/sync/pull${query}`, {}, 30000);
+  },
+
+  /** One tenant-scoped server copy, for diffing a conflict the push response did not carry. */
+  syncRecord(entityType: SyncEntityType, recordId: string): Promise<SyncRecordResponse> {
+    const query = new URLSearchParams({ entity_type: entityType, record_id: recordId });
+    return request<SyncRecordResponse>(`/api/sync/record?${query.toString()}`, {}, 15000);
   },
 
   verifyReceipt(receiptCode: string): Promise<VerifiedReceipt> {

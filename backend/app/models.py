@@ -64,6 +64,9 @@ class SyncPushResult(BaseModel):
     client_event_id: str
     status: Literal["applied", "duplicate", "conflict"]
     message: str = ""
+    # The server's own copy of the record, so a terminal can show the difference
+    # instead of asking a human to guess what it conflicted with.
+    server_doc: dict[str, Any] | None = None
 
 
 class SyncPushOut(BaseModel):

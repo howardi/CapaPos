@@ -1,13 +1,32 @@
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { AlertTriangle, CheckCircle2, CloudOff, RefreshCw, RotateCcw, Trash2, Wifi } from 'lucide-react';
-import { db, discardConflict, logAudit, retryConflict } from '../db/dexie';
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  CheckCircle2,
+  CloudOff,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
+import {
+  db,
+  discardConflict,
+  logAudit,
+  resolveConflictKeepLocal,
+  resolveConflictKeepServer,
+  retryConflict,
+} from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import { SyncConflictsModal } from '../components/SyncConflictsModal';
+import { describeSyncEvent, fetchServerDoc } from '../lib/syncConflicts';
 import { formatDateTime } from '../lib/utils';
 import type { SyncEvent } from '../lib/types';
 
@@ -18,63 +37,6 @@ const STATUS_STYLES: Record<SyncEvent['status'], string> = {
   conflict: 'bg-red-500/15 text-red-300',
 };
 
-function eventSummary(event: SyncEvent): string {
-  const payload = event.payload as {
-    sale?: { receipt_no?: string; id?: string };
-    name?: string;
-    id?: string;
-    sku?: string;
-    brand?: string;
-    model?: string;
-    imei_1?: string;
-    reference?: string;
-    customer_name?: string;
-    account_id?: string;
-    amount?: number;
-    action?: string;
-  };
-  switch (event.entity_type) {
-    case 'sale':
-      return event.action === 'create' ? `Sale ${payload.sale?.receipt_no ?? payload.sale?.id ?? ''}` : `Return on ${payload.sale?.receipt_no ?? payload.sale?.id ?? ''}`;
-    case 'serialized_unit': {
-      const label = payload.imei_1 ?? payload.id ?? '';
-      return `Device ${payload.brand ?? ''} ${payload.model ?? ''} (${label})`;
-    }
-    case 'product':
-      return `Product ${payload.name ?? payload.sku ?? payload.id ?? ''}`;
-    case 'stock_ledger':
-      return `Stock ${Number((payload as { change?: number }).change) >= 0 ? '+' : ''}${(payload as { change?: number }).change ?? 0}`;
-    case 'customer':
-      return `Customer ${payload.name ?? payload.id ?? ''}`;
-    case 'settings':
-      return 'Store settings';
-    case 'transfer':
-      return `Transfer ${payload.reference ?? payload.id ?? ''}`;
-    case 'credit_account':
-      return `Credit terms ${payload.id ?? ''}`;
-    case 'credit_payment':
-      return `Credit payment ${payload.amount ?? ''} (${payload.account_id ?? ''})`;
-    case 'vendor_credit':
-      return `Vendor credit ${(payload as { vendor_name?: string }).vendor_name ?? payload.id ?? ''}`;
-    case 'vendor_credit_payment':
-      return `Vendor payment ${payload.amount ?? ''} (${(payload as { vendor_credit_id?: string }).vendor_credit_id ?? ''})`;
-    case 'creditor_payment':
-      return `Paid creditor ${payload.amount ?? ''} (${(payload as { po_number?: string }).po_number ?? ''})`;
-    case 'audit_log':
-      return `Audit entry ${payload.action ?? payload.id ?? ''}`;
-    case 'repair_ticket':
-      return `Repair ${(payload as { ticket_number?: string }).ticket_number ?? payload.id ?? ''}`;
-    case 'supplier':
-      return `Supplier ${payload.name ?? payload.id ?? ''}`;
-    case 'purchase_order':
-      return `Purchase order ${(payload as { po_number?: string }).po_number ?? payload.id ?? ''}`;
-    case 'expense':
-      return `Expense ${(payload as { category?: string }).category ?? ''} ${payload.amount ?? ''}`;
-    case 'cash_drawer_shift':
-      return `Cash drawer ${payload.id ?? ''}`;
-  }
-}
-
 export function SyncPage() {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -82,6 +44,7 @@ export function SyncPage() {
   const counts = useSyncCounts();
   const canResolve = user!.role !== 'cashier';
   const [discarding, setDiscarding] = useState<SyncEvent | null>(null);
+  const [reviewing, setReviewing] = useState(false);
 
   async function handleRetry(event: SyncEvent) {
     await retryConflict(event.client_event_id);
@@ -110,12 +73,52 @@ export function SyncPage() {
     toast('success', 'Event discarded');
   }
 
+  async function handleKeepLocal(event: SyncEvent) {
+    await resolveConflictKeepLocal(event.client_event_id);
+    await logAudit({
+      action: 'sync_conflict_keep_local',
+      entity_type: event.entity_type,
+      entity_id: event.client_event_id,
+      reason: event.server_message ?? '',
+      actorId: user!.id,
+      actorName: user!.display_name,
+    });
+    toast('info', 'Kept this terminal’s version — pushing it to the server');
+    void syncEngine.syncNow();
+  }
+
+  async function handleKeepServer(event: SyncEvent) {
+    const doc = await fetchServerDoc(event);
+    if (doc === undefined) {
+      toast('error', 'Could not read the server copy — check the connection and try again');
+      return;
+    }
+    await resolveConflictKeepServer(event.client_event_id, doc);
+    await logAudit({
+      action: 'sync_conflict_keep_server',
+      entity_type: event.entity_type,
+      entity_id: event.client_event_id,
+      reason: event.server_message ?? '',
+      actorId: user!.id,
+      actorName: user!.display_name,
+    });
+    toast(
+      doc ? 'success' : 'info',
+      doc ? 'Local copy replaced with the server version' : 'Conflict cleared — the server has no copy of this record'
+    );
+    void syncEngine.syncNow();
+  }
+
   const events = useLiveQuery(() => db.sync_queue.orderBy('created_at').reverse().limit(200).toArray(), [], []);
 
   const conflicts = useMemo(() => (events ?? []).filter((e) => e.status === 'conflict'), [events]);
 
   const queueColumns: Column<SyncEvent>[] = [
-    { key: 'event', header: 'Event', render: (event) => <span className="text-xs text-slate-200">{eventSummary(event)}</span> },
+    {
+      key: 'event',
+      header: 'Event',
+      render: (event) => <span className="text-xs text-slate-200">{describeSyncEvent(event)}</span>,
+    },
     {
       key: 'entity',
       header: 'Entity',
@@ -136,11 +139,14 @@ export function SyncPage() {
     {
       key: 'message',
       header: 'Server message',
-      render: (event) => (
-        <span className="block max-w-72 truncate text-xs text-slate-500" title={event.server_message}>
-          {event.server_message ?? '—'}
-        </span>
-      ),
+      render: (event) => {
+        const note = event.server_message ?? event.resolved_note;
+        return (
+          <span className="block max-w-72 truncate text-xs text-slate-500" title={note}>
+            {note ?? '—'}
+          </span>
+        );
+      },
     },
   ];
 
@@ -165,7 +171,15 @@ export function SyncPage() {
             <div className="text-sm font-semibold text-slate-200">{counts.pending}</div>
           </div>
         </div>
-        <div className="card flex items-center gap-3 p-4">
+        <button
+          type="button"
+          onClick={() => counts.conflicts > 0 && setReviewing(true)}
+          disabled={counts.conflicts === 0}
+          title={counts.conflicts > 0 ? 'Review and resolve these conflicts' : undefined}
+          className={`card flex items-center gap-3 p-4 text-left transition ${
+            counts.conflicts > 0 ? 'cursor-pointer hover:border-red-500/50' : ''
+          }`}
+        >
           {counts.conflicts > 0 ? (
             <AlertTriangle className="h-5 w-5 text-red-400" />
           ) : (
@@ -174,8 +188,9 @@ export function SyncPage() {
           <div>
             <div className="text-[11px] uppercase tracking-wide text-slate-500">Conflicts</div>
             <div className="text-sm font-semibold text-slate-200">{counts.conflicts}</div>
+            {counts.conflicts > 0 && <div className="text-[11px] text-red-300/80">Click to review &amp; resolve</div>}
           </div>
-        </div>
+        </button>
       </div>
 
       <div className="card flex flex-wrap items-center gap-3 p-4">
@@ -197,9 +212,20 @@ export function SyncPage() {
 
       {conflicts.length > 0 && (
         <div className="card border-red-500/30 p-5">
-          <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-red-300">
-            <AlertTriangle className="h-4 w-4" /> Conflicts need review ({conflicts.length})
-          </h2>
+          <div className="mb-1 flex items-start justify-between gap-3">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-red-300">
+              <AlertTriangle className="h-4 w-4" /> Conflicts need review ({conflicts.length})
+            </h2>
+            {canResolve && (
+              <button
+                className="btn-ghost !py-0.5 text-xs text-sky-400"
+                onClick={() => setReviewing(true)}
+                title="Compare each record with the server copy and resolve in bulk"
+              >
+                Review &amp; Resolve
+              </button>
+            )}
+          </div>
           <p className="mb-4 text-xs text-slate-400">
             {canResolve
               ? 'A conflict means the server rejected this event — usually an IMEI already sold by another terminal, a stale write, or insufficient stock. Resolve each one below.'
@@ -209,15 +235,29 @@ export function SyncPage() {
             {conflicts.map((event) => (
               <div key={event.client_event_id} className="rounded-lg border border-red-500/20 bg-red-950/30 p-3">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-semibold text-red-300">{eventSummary(event)}</span>
+                  <span className="font-semibold text-red-300">{describeSyncEvent(event)}</span>
                   <span className="badge bg-navy-700 text-slate-300">
                     {event.entity_type}/{event.action}
                   </span>
                   <span className="text-slate-500">{formatDateTime(event.created_at)}</span>
                   {canResolve && (
-                    <span className="ml-auto flex gap-2">
+                    <span className="ml-auto flex flex-wrap gap-1">
+                      <button
+                        className="btn-ghost !py-0.5 text-xs text-amber-400"
+                        onClick={() => void handleKeepLocal(event)}
+                        title="Push this terminal’s version to MongoDB"
+                      >
+                        <ArrowUpFromLine className="h-3 w-3" /> Keep Local
+                      </button>
                       <button
                         className="btn-ghost !py-0.5 text-xs text-sky-400"
+                        onClick={() => void handleKeepServer(event)}
+                        title="Replace this terminal’s copy with MongoDB’s"
+                      >
+                        <ArrowDownToLine className="h-3 w-3" /> Keep Server
+                      </button>
+                      <button
+                        className="btn-ghost !py-0.5 text-xs text-slate-400"
                         onClick={() => void handleRetry(event)}
                       >
                         <RotateCcw className="h-3 w-3" /> Retry
@@ -254,7 +294,7 @@ export function SyncPage() {
           mobileCard={(event) => (
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-2">
-                <div className="text-sm font-medium text-slate-200">{eventSummary(event)}</div>
+                <div className="text-sm font-medium text-slate-200">{describeSyncEvent(event)}</div>
                 <span className={`badge shrink-0 ${STATUS_STYLES[event.status]}`}>{event.status}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -263,7 +303,9 @@ export function SyncPage() {
                 </span>
                 <span className="text-slate-500">{formatDateTime(event.created_at)}</span>
               </div>
-              {event.server_message && <p className="break-words text-xs text-slate-500">{event.server_message}</p>}
+              {(event.server_message || event.resolved_note) && (
+                <p className="break-words text-xs text-slate-500">{event.server_message ?? event.resolved_note}</p>
+              )}
             </div>
           )}
         />
@@ -280,12 +322,14 @@ export function SyncPage() {
         title="Discard conflicting event?"
         message={
           discarding
-            ? `"${eventSummary(discarding)}" will be dropped permanently. Make sure the item state on the server is what you want — for example, mark the device as returned or damaged locally if it was double-sold.`
+            ? `"${describeSyncEvent(discarding)}" will be dropped permanently. Make sure the item state on the server is what you want — for example, mark the device as returned or damaged locally if it was double-sold.`
             : ''
         }
         confirmLabel="Discard"
         danger
       />
+
+      <SyncConflictsModal open={reviewing} onClose={() => setReviewing(false)} />
     </div>
   );
 }

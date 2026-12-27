@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -74,8 +75,75 @@ class _StampedDB:
         return _StampedCollection(self._db[name], self._stamp)
 
 
-def _conflict(event_id: str, message: str) -> SyncPushResult:
-    return SyncPushResult(client_event_id=event_id, status="conflict", message=message)
+VOLATILE_FIELDS = {"updated_at", "created_at", "synced_at", "_id", "tenant_id", "device_id"}
+
+NO_OP_MESSAGE = "No-op skipped: the server already holds these values"
+
+
+def _conflict(event_id: str, message: str, server_doc: dict[str, Any] | None = None) -> SyncPushResult:
+    return SyncPushResult(
+        client_event_id=event_id, status="conflict", message=message, server_doc=_outward(server_doc)
+    )
+
+
+def _outward(doc: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Turn a Mongo document into the shape the client stores: no _id, plain JSON values."""
+    if doc is None:
+        return None
+    out = {**doc}
+    key = out.pop("_id", None)
+    out.setdefault("id", key if isinstance(key, str) else "")
+    return json.loads(json.dumps(out, default=str))
+
+
+def _comparable(value: Any) -> Any:
+    """Normalise a field so a re-pushed identical value compares equal across transports.
+
+    Terminals write through JSON, so 5 and 5.0 are the same number, and keys the server
+    stamps on its own must never be part of the comparison.
+    """
+    if isinstance(value, dict):
+        return {k: _comparable(v) for k, v in sorted(value.items()) if k not in VOLATILE_FIELDS}
+    if isinstance(value, (list, tuple)):
+        return [_comparable(v) for v in value]
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return round(float(value), 6)
+    return value
+
+
+def _changed_fields(existing: dict[str, Any] | None, payload: dict[str, Any]) -> list[str]:
+    """Names of the payload fields that would actually change the stored document."""
+    if existing is None:
+        return sorted(k for k in payload if k not in VOLATILE_FIELDS)
+    return sorted(
+        key
+        for key, value in payload.items()
+        if key not in VOLATILE_FIELDS and _comparable(existing.get(key)) != _comparable(value)
+    )
+
+
+def _staleness_verdict(existing: dict[str, Any] | None, payload: dict[str, Any]) -> tuple[str, str]:
+    """Decide a write against the stored doc: 'ok', 'noop' or 'stale'.
+
+    A backdated write of values the server already has is a no-op, not a conflict: the
+    terminal is replaying a change another terminal already landed, and surfacing it for
+    a human to resolve is noise that hides the real conflicts.
+    """
+    if existing is None:
+        return "ok", ""
+    incoming_updated = payload.get("updated_at") or ""
+    existing_updated = existing.get("updated_at") or ""
+    if existing_updated <= incoming_updated:
+        return "ok", ""
+    if not _changed_fields(existing, payload):
+        return "noop", NO_OP_MESSAGE
+    return (
+        "stale",
+        f"Stale write rejected: the server copy is newer ({existing_updated}) than this "
+        f"terminal's ({incoming_updated or 'unknown'})",
+    )
 
 
 async def _claim_event(db, event: SyncEventIn, tenant_id: str) -> bool:
@@ -115,33 +183,65 @@ async def _finalize_event(db, event: SyncEventIn, tenant_id: str, result_status:
 
 
 async def _upsert_with_staleness(
-    db, collection: str, payload: dict[str, Any], tenant_id: str, doc_id: str | None = None
-) -> tuple[bool, str]:
+    db, collection: str, payload: dict[str, Any], tenant_id: str, doc_id: str | None = None,
+    preserve: tuple[str, ...] = (),
+) -> tuple[str, str, dict[str, Any] | None]:
     """Insert or replace a doc inside the caller's tenant; refuse to overwrite newer server state.
+
+    Returns ('applied' | 'noop' | 'conflict', message, server_doc). The server document
+    travels back on a conflict so the terminal can show what it is fighting against.
+
+    `preserve` names fields a caller deliberately stripped from the payload; the replace
+    carries the stored values over so "the client may not set this" never means "delete it".
 
     tenant_id is always taken from the authenticated user, never from the payload,
     so a client cannot write itself into another store's partition.
     """
     key = doc_id or payload.get("id")
     if not key:
-        return False, "Payload is missing 'id'"
-    incoming_updated = payload.get("updated_at") or ""
+        return "conflict", "Payload is missing 'id'", None
     existing = await db[collection].find_one({"_id": key})
     if existing and existing.get("tenant_id") != tenant_id:
-        return False, "Refused: that record belongs to another store"
-    if existing and (existing.get("updated_at") or "") > incoming_updated:
-        return False, "Stale write rejected: a newer version exists on the server"
+        return "conflict", "Refused: that record belongs to another store", None
+    verdict, message = _staleness_verdict(existing, payload)
+    if verdict == "noop":
+        return "noop", message, existing
+    if verdict == "stale":
+        return "conflict", message, existing
+    incoming_updated = payload.get("updated_at") or ""
     doc = {
         **payload,
         "_id": key,
         "tenant_id": tenant_id,
         "updated_at": incoming_updated or now_iso(),
     }
+    for field in preserve:
+        if existing and field in existing:
+            doc[field] = existing[field]
     try:
         await db[collection].replace_one({"_id": key}, doc, upsert=True)
     except DuplicateKeyError:
-        return False, "Duplicate unique field (SKU, barcode, IMEI or serial number)"
-    return True, ""
+        return "conflict", "Duplicate unique field (SKU, barcode, IMEI or serial number)", existing
+    return "applied", "", None
+
+
+async def _apply_staleness_upsert(
+    db, event: SyncEventIn, payload: dict[str, Any], tenant_id: str, collection: str,
+    doc_id: str | None = None, preserve: tuple[str, ...] = (),
+) -> tuple[SyncPushResult, bool]:
+    """Run a guarded upsert and translate the verdict into a push result.
+
+    The bool says whether the write landed, so callers that audit on success (settings)
+    can stay silent on a no-op instead of logging a change that never happened.
+    """
+    outcome, message, server_doc = await _upsert_with_staleness(
+        db, collection, payload, tenant_id, doc_id, preserve
+    )
+    if outcome == "noop":
+        return SyncPushResult(client_event_id=event.client_event_id, status="duplicate", message=message), False
+    if outcome == "conflict":
+        return _conflict(event.client_event_id, message, server_doc), False
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied"), True
 
 
 async def _apply_sale(
@@ -342,7 +442,7 @@ async def _apply_sale_update(
     if existing.get("tenant_id") != tenant_id:
         return _conflict(event.client_event_id, "Refused: that sale belongs to another store")
     if existing.get("status") == "returned":
-        return _conflict(event.client_event_id, "Sale was already returned on the server")
+        return _conflict(event.client_event_id, "Sale was already returned on the server", existing)
 
     ts = now_iso()
     restock_units = payload.get("restock_units") or []
@@ -489,8 +589,11 @@ async def _apply_credit_account_update(
     if existing is None:
         return _conflict(event.client_event_id, "Credit account not found on the server")
     incoming_updated = payload.get("updated_at") or ""
-    if (existing.get("updated_at") or "") > incoming_updated:
-        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+    verdict, staleness_message = _staleness_verdict(existing, payload)
+    if verdict == "noop":
+        return SyncPushResult(client_event_id=event.client_event_id, status="duplicate", message=staleness_message)
+    if verdict == "stale":
+        return _conflict(event.client_event_id, staleness_message, existing)
 
     # Balances are always recomputed server-side; terms and waivers come from the payload.
     waived = float(
@@ -566,8 +669,11 @@ async def _apply_vendor_credit(
     if existing is not None and existing.get("tenant_id") != tenant_id:
         return _conflict(event.client_event_id, "Refused: that vendor record belongs to another store")
     incoming_updated = payload.get("updated_at") or ""
-    if existing and (existing.get("updated_at") or "") > incoming_updated:
-        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+    verdict, staleness_message = _staleness_verdict(existing, payload)
+    if verdict == "noop":
+        return SyncPushResult(client_event_id=event.client_event_id, status="duplicate", message=staleness_message)
+    if verdict == "stale":
+        return _conflict(event.client_event_id, staleness_message, existing)
 
     # Balances are always recomputed server-side from the payments log.
     paid, net = await _vendor_balance_recompute(db, record_id, existing if existing else payload, tenant_id)
@@ -715,8 +821,11 @@ async def _apply_repair_ticket(
     if existing is not None and existing.get("tenant_id") != tenant_id:
         return _conflict(event.client_event_id, "Refused: that ticket belongs to another store")
     incoming_updated = payload.get("updated_at") or ""
-    if existing and (existing.get("updated_at") or "") > incoming_updated:
-        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+    verdict, staleness_message = _staleness_verdict(existing, payload)
+    if verdict == "noop":
+        return SyncPushResult(client_event_id=event.client_event_id, status="duplicate", message=staleness_message)
+    if verdict == "stale":
+        return _conflict(event.client_event_id, staleness_message, existing)
 
     # Balances are always recomputed server-side from the payments list.
     payments = payload.get("payments") or []
@@ -753,14 +862,10 @@ async def _apply_repair_ticket(
 async def _apply_supplier(
     db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
 ) -> SyncPushResult:
-    ok, message = await _upsert_with_staleness(
-        db, "suppliers", payload, await resolve_tenant_id(db, user)
+    result, _ = await _apply_staleness_upsert(
+        db, event, payload, await resolve_tenant_id(db, user), "suppliers"
     )
-    return (
-        SyncPushResult(client_event_id=event.client_event_id, status="applied")
-        if ok
-        else _conflict(event.client_event_id, message)
-    )
+    return result
 
 
 async def _apply_purchase_order(
@@ -774,8 +879,11 @@ async def _apply_purchase_order(
     if existing is not None and existing.get("tenant_id") != tenant_id:
         return _conflict(event.client_event_id, "Refused: that purchase order belongs to another store")
     incoming_updated = payload.get("updated_at") or ""
-    if existing and (existing.get("updated_at") or "") > incoming_updated:
-        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+    verdict, staleness_message = _staleness_verdict(existing, payload)
+    if verdict == "noop":
+        return SyncPushResult(client_event_id=event.client_event_id, status="duplicate", message=staleness_message)
+    if verdict == "stale":
+        return _conflict(event.client_event_id, staleness_message, existing)
 
     # Totals are always recomputed server-side from the line items.
     items = payload.get("items") or []
@@ -843,12 +951,8 @@ async def _apply_customer(
         "credit_limit": max(credit_limit, 0.0),
         "tenant_id": tenant_id,
     }
-    ok, message = await _upsert_with_staleness(db, "customers", payload, tenant_id)
-    return (
-        SyncPushResult(client_event_id=event.client_event_id, status="applied")
-        if ok
-        else _conflict(event.client_event_id, message)
-    )
+    result, _ = await _apply_staleness_upsert(db, event, payload, tenant_id, "customers")
+    return result
 
 
 async def _apply_expense(
@@ -864,14 +968,10 @@ async def _apply_expense(
             return _conflict(event.client_event_id, "Expense amount must be positive")
         if not (payload.get("category") or "").strip():
             return _conflict(event.client_event_id, "Expense category is required")
-    ok, message = await _upsert_with_staleness(
-        db, "expenses", payload, await resolve_tenant_id(db, user)
+    result, _ = await _apply_staleness_upsert(
+        db, event, payload, await resolve_tenant_id(db, user), "expenses"
     )
-    return (
-        SyncPushResult(client_event_id=event.client_event_id, status="applied")
-        if ok
-        else _conflict(event.client_event_id, message)
-    )
+    return result
 
 
 async def _apply_cash_drawer_shift(
@@ -885,8 +985,11 @@ async def _apply_cash_drawer_shift(
     if existing is not None and existing.get("tenant_id") != tenant_id:
         return _conflict(event.client_event_id, "Refused: that shift belongs to another store")
     incoming_updated = payload.get("updated_at") or ""
-    if existing and (existing.get("updated_at") or "") > incoming_updated:
-        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+    verdict, staleness_message = _staleness_verdict(existing, payload)
+    if verdict == "noop":
+        return SyncPushResult(client_event_id=event.client_event_id, status="duplicate", message=staleness_message)
+    if verdict == "stale":
+        return _conflict(event.client_event_id, staleness_message, existing)
 
     # Money numbers are recomputed server-side; the client-supplied variance is ignored.
     opening_float = round(float(payload.get("opening_float") or 0), 2)
@@ -980,31 +1083,22 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
             elif event.entity_type == "cash_drawer_shift" and event.action in ("create", "update"):
                 result = await _apply_cash_drawer_shift(db, event, payload, user)
             elif event.entity_type == "product":
+                preserve: tuple[str, ...] = ()
                 if event.action == "update":
+                    # Quantities only change via ledger deltas — carry the stored count
+                    # across the replace so stripping it cannot delete it.
                     payload = {**payload}
-                    payload.pop("quantity_on_hand", None)  # quantities only change via ledger deltas
-                ok, message = await _upsert_with_staleness(db, "products", payload, tenant_id)
-                result = (
-                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
-                    if ok
-                    else _conflict(event.client_event_id, message)
+                    payload.pop("quantity_on_hand", None)
+                    preserve = ("quantity_on_hand",)
+                result, _ = await _apply_staleness_upsert(
+                    db, event, payload, tenant_id, "products", preserve=preserve
                 )
             elif event.entity_type == "serialized_unit":
-                ok, message = await _upsert_with_staleness(db, "serialized_units", payload, tenant_id)
-                result = (
-                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
-                    if ok
-                    else _conflict(event.client_event_id, message)
-                )
+                result, _ = await _apply_staleness_upsert(db, event, payload, tenant_id, "serialized_units")
             elif event.entity_type == "customer":
                 result = await _apply_customer(db, event, payload, user)
             elif event.entity_type == "transfer":
-                ok, message = await _upsert_with_staleness(db, "transfers", payload, tenant_id)
-                result = (
-                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
-                    if ok
-                    else _conflict(event.client_event_id, message)
-                )
+                result, _ = await _apply_staleness_upsert(db, event, payload, tenant_id, "transfers")
             elif event.entity_type == "settings":
                 # Clients key settings by branch ('MAIN'), so the server adds the
                 # tenant to the Mongo _id — otherwise every store shares one doc.
@@ -1013,19 +1107,15 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                     "tenant_id": tenant_id,
                     "customer_types": payload.get("customer_types") or default_customer_types(),
                 }
-                ok, message = await _upsert_with_staleness(
+                result, wrote = await _apply_staleness_upsert(
                     db,
-                    "settings",
+                    event,
                     payload,
                     tenant_id,
+                    "settings",
                     doc_id=settings_doc_id(tenant_id, payload.get("branch_id")),
                 )
-                result = (
-                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
-                    if ok
-                    else _conflict(event.client_event_id, message)
-                )
-                if ok:
+                if wrote:
                     await log_audit(
                         db, user, "settings_updated", "settings", payload.get("id") or "",
                         after={"branch_name": payload.get("branch_name"), "store_name": payload.get("store_name")},
@@ -1251,4 +1341,75 @@ async def sync_pull(
         "purchase_orders": purchase_orders,
         "expenses": expenses,
         "cash_drawer_shifts": cash_drawer_shifts,
+    }
+
+
+RECORD_COLLECTIONS: dict[str, str] = {
+    "sale": "sales",
+    "serialized_unit": "serialized_units",
+    "stock_ledger": "stock_ledger",
+    "product": "products",
+    "customer": "customers",
+    "settings": "settings",
+    "transfer": "transfers",
+    "credit_account": "credit_accounts",
+    "credit_payment": "credit_payments",
+    "vendor_credit": "vendor_credits",
+    "vendor_credit_payment": "vendor_credit_payments",
+    "creditor_payment": "creditor_payments",
+    "audit_log": "audit_logs",
+    "repair_ticket": "repair_tickets",
+    "supplier": "suppliers",
+    "purchase_order": "purchase_orders",
+    "expense": "expenses",
+    "cash_drawer_shift": "cash_drawer_shifts",
+}
+
+# Recorded conflicts can be older than the snapshot shipping, and a terminal may have
+# resolved a record while offline, so the server copy is fetched on demand for the diff view.
+@router.get("/record")
+async def sync_record(
+    entity_type: str = Query(..., description="Sync entity type"),
+    record_id: str = Query(..., max_length=128),
+    user: dict = Depends(current_user),
+) -> dict[str, Any]:
+    collection = RECORD_COLLECTIONS.get(entity_type)
+    if collection is None:
+        raise HTTPException(status_code=422, detail=f"Unknown entity type '{entity_type}'")
+    if user["role"] == "cashier" and entity_type in ("expense", "cash_drawer_shift"):
+        return {
+            "found": False,
+            "entity_type": entity_type,
+            "collection": collection,
+            "record_id": record_id,
+            "doc": None,
+            "reason": "Cashiers cannot read expense or drawer records",
+            "server_time": now_iso(),
+        }
+
+    db = get_db()
+    tenant_id = await resolve_tenant_id(db, user)
+    # Clients key settings by branch while the server stores '<tenant>::<branch>',
+    # so the plain id field is the fallback for every collection.
+    doc = await db[collection].find_one({"_id": record_id, "tenant_id": tenant_id})
+    if doc is None:
+        doc = await db[collection].find_one({"id": record_id, "tenant_id": tenant_id})
+
+    if doc is not None and user["role"] == "cashier":
+        if entity_type in ("product", "serialized_unit", "sale", "stock_ledger"):
+            doc = _strip_for_cashier(doc)
+        elif entity_type == "vendor_credit":
+            doc = _strip_vendor_costs(doc)
+        elif entity_type == "repair_ticket":
+            doc = _strip_repair_costs(doc)
+        elif entity_type == "purchase_order":
+            doc = _strip_po_costs(doc)
+
+    return {
+        "found": doc is not None,
+        "entity_type": entity_type,
+        "collection": collection,
+        "record_id": record_id,
+        "doc": _outward(doc),
+        "server_time": now_iso(),
     }

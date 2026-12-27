@@ -448,6 +448,110 @@ async def run() -> int:
             str([c["name"] for c in delta["customers"]]),
         )
 
+        # ---------- no-op updates and conflict snapshots ----------
+        # A till replays a change another till already landed. The values match, only the
+        # clocks differ, so the server must skip it instead of asking a human to resolve it.
+        newer = product_doc(prod_a, quantity=8)
+        newer["name"] = "Isolation Test Charger (revised)"
+        newer["updated_at"] = ts(300)
+        res_newer = await push(client_a, [event("product", "update", newer)])
+        check("an ordinary update still applies", list(res_newer.values())[0]["status"] == "applied", str(list(res_newer.values())))
+
+        no_op = dict(newer, updated_at=ts(60))
+        res_no_op = await push(client_a, [event("product", "update", no_op)])
+        no_op_verdict = list(res_no_op.values())[0]
+        check(
+            "a backdated write of the same values is skipped, not a conflict",
+            no_op_verdict["status"] == "duplicate",
+            str(no_op_verdict),
+        )
+        check("the skip says so", "No-op" in (no_op_verdict["message"] or ""), str(no_op_verdict))
+        check(
+            "the skipped write leaves the server copy alone",
+            (await db.products.find_one({"_id": prod_a}))["name"] == "Isolation Test Charger (revised)",
+        )
+
+        stale = dict(newer, selling_price=9900, updated_at=ts(60))
+        res_stale = await push(client_a, [event("product", "update", stale)])
+        stale_verdict = list(res_stale.values())[0]
+        check(
+            "a backdated write of real changes still conflicts",
+            stale_verdict["status"] == "conflict",
+            str(stale_verdict),
+        )
+        snapshot = stale_verdict.get("server_doc") or {}
+        check("the conflict ships the server copy to diff against", bool(snapshot), str(stale_verdict))
+        check(
+            "the snapshot is the record the terminal asked about",
+            snapshot.get("id") == prod_a and float(snapshot.get("selling_price", -1)) == 7500,
+            str(snapshot)[:200],
+        )
+        check("the snapshot leaks no Mongo internals", "_id" not in snapshot, str(list(snapshot)))
+        preserved = await db.products.find_one({"_id": prod_a})
+        check(
+            "the refused write never reached the server price",
+            float(preserved["selling_price"]) == 7500,
+            str(preserved["selling_price"]),
+        )
+        check(
+            "a product update cannot wipe the server's stock count",
+            int(preserved.get("quantity_on_hand", -1)) == 8,
+            str(preserved.get("quantity_on_hand")),
+        )
+
+        # ---------- single-record fetch ----------
+        rec = (await client_a.get("/api/sync/record", params={"entity_type": "product", "record_id": prod_a})).json()
+        check(
+            "the record endpoint finds the caller's own product",
+            rec["found"] and rec["collection"] == "products" and rec["doc"]["id"] == prod_a,
+            str(rec)[:200],
+        )
+        check("the record endpoint strips _id", "_id" not in rec["doc"], str(list(rec["doc"])))
+        foreign = (await client_b.get("/api/sync/record", params={"entity_type": "product", "record_id": prod_a})).json()
+        check(
+            "store B cannot read store A's record by id",
+            foreign["found"] is False and foreign["doc"] is None,
+            str(foreign)[:200],
+        )
+        own_settings = (await client_b.get("/api/sync/record", params={"entity_type": "settings", "record_id": "MAIN"})).json()
+        check(
+            "a shared record id resolves inside each tenant only",
+            own_settings["found"] and own_settings["doc"]["store_name"] == "Bravo Electronics",
+            str(own_settings)[:200],
+        )
+        missing = (await client_a.get("/api/sync/record", params={"entity_type": "product", "record_id": uid("prd")})).json()
+        check("an unknown id answers found=false, not an error", missing["found"] is False)
+        bogus = await client_a.get("/api/sync/record", params={"entity_type": "not_an_entity", "record_id": prod_a})
+        check("an unknown entity type is rejected", bogus.status_code == 422, str(bogus.status_code))
+        anon_rec = await client.get("/api/sync/record", params={"entity_type": "product", "record_id": prod_a})
+        check("the record endpoint needs a token", anon_rec.status_code in (401, 403), str(anon_rec.status_code))
+
+        owner_sale = (await client_a.get("/api/sync/record", params={"entity_type": "sale", "record_id": sale_id_a})).json()
+        check("an owner reads the costs on its own sale", "cost_price" in str(owner_sale["doc"]), str(owner_sale)[:160])
+        cashier = await db.users.find_one({"tenant_id": tenant_a, "role": "cashier"})
+        cashier_login = await client.post(
+            "/api/auth/login", json={"username": cashier["username"], "password": "StaffPass123"}
+        )
+        check("the test cashier can log in", cashier_login.status_code == 200, str(cashier_login.status_code))
+        client_cashier = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {cashier_login.json()['access_token']}"},
+        )
+        cashier_sale = (await client_cashier.get("/api/sync/record", params={"entity_type": "sale", "record_id": sale_id_a})).json()
+        check("a cashier may read the conflicting sale", cashier_sale["found"] is True, str(cashier_sale)[:160])
+        check(
+            "the record endpoint keeps costs hidden from cashiers",
+            "cost_price" not in str(cashier_sale["doc"]),
+            str(cashier_sale["doc"])[:200],
+        )
+        cashier_expense = (await client_cashier.get("/api/sync/record", params={"entity_type": "expense", "record_id": uid("exp")})).json()
+        check(
+            "a cashier is told why an expense record is unreadable",
+            cashier_expense["found"] is False and bool(cashier_expense.get("reason")),
+            str(cashier_expense),
+        )
+        await client_cashier.aclose()
+
         # ---------- creditor payments (payables) ----------
         po_id, settle_id = uid("po"), uid("cre")
         res_po = await push(client_a, [event("purchase_order", "create", {

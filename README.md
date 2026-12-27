@@ -33,7 +33,7 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | Creditors & payables | Two extra tabs on `/credit` for managers: **Creditors / Payables** lists every open bill the shop owes — unsettled purchase orders plus vendor item records where the dealer holds the balance — with search, branch filter and a **Pay Creditor** settlement (Cash / Bank Transfer / POS, reference, date, note) that writes offline and queues to the outbox. **Two-Way Ledger** nets each dealer across both directions so one line shows who really owes whom. Manager-only KPI cards above the tabs: Total Receivable, Total Payable and Net Position (`Receivable − Payable`) |
 | WhatsApp receipts | "Send on WhatsApp" on every receipt (POS, sales history, statements) plus payment reminders for overdue/upcoming installments. Nigerian phone normalization (080… → 23480…); message includes store, receipt no, itemized devices with IMEI/serial, totals, trade-in credit, balance, due date and warranty expiry |
 | Audit trail | Append-only, immutable audit log (IndexedDB + MongoDB, synced via the outbox). Auto-captures price overrides, manual discounts, returns/refunds, stock adjustments, IMEI status/trade-in changes, credit waivers/term edits, repair cancellations/price changes/part removals, PO stock receipts, sync conflict resolutions, settings/user changes. Owner-only `/audit` screen with filters and XLSX export. Entries can never be edited or deleted — re-pushing a modified entry is rejected as a duplicate |
-| Sync Center | Live queue view, manual "Sync Now", conflict review and resolution (admin/manager) |
+| Sync Center | Live queue view, manual "Sync Now", conflict review and resolution (admin/manager): every rejected event shows its collection, record id, both `updated_at` stamps and a field-by-field diff, with per-record and bulk **Keep Local** / **Keep Server** |
 | Offline login | 4–6 digit PIN unlock cached locally (salted SHA-256, same algorithm server & client) |
 | Hardening | Exponential backoff sync retries (30s → 10min cap), claim-first idempotency so re-pushed events can never double-deduct stock, full local **backup & restore** — one-click JSON download of every table (incl. credit, payments, audit trail, offline PIN profiles, sync queue) and restore with confirmation that replaces local data and syncs pending events |
 | RBAC | `owner_admin`, `store_manager`, `cashier` — cost prices and profit hidden from cashiers, stock/return/settings gated by role (enforced in UI and on the server) |
@@ -59,7 +59,7 @@ backend/            FastAPI app
     routes/
       auth.py       POST /api/auth/login, GET /api/auth/me
       users.py      user management (admin only), PIN verify
-      sync.py       POST /api/sync/push (claim-first idempotent), GET /api/sync/pull?since=
+      sync.py       POST /api/sync/push (claim-first idempotent), GET /api/sync/pull?since=, GET /api/sync/record
       inventory.py  GET /api/inventory/lookup?q=
       reports.py    GET /api/reports/summary?from=&to=
       integrations.py  Google Sheets OAuth + export/import (server-side token storage)
@@ -178,12 +178,13 @@ Before opening, print each template from a real device and check:
 ## Sync & conflict model
 
 - Every local mutation writes to IndexedDB **and** appends an event to `sync_queue` in one transaction.
-- The sync worker pushes pending events (`POST /api/sync/push`) then pulls deltas (`GET /api/sync/pull?since=`), on `online` events and every 30s. The navbar badge shows `Online • Synced`, `Syncing…`, `Offline • N pending`, or `Conflict Alert`.
+- The sync worker pushes pending events (`POST /api/sync/push`) then pulls deltas (`GET /api/sync/pull?since=`), on `online` events and every 30s. The navbar badge shows `Online • Synced`, `Syncing…`, `Offline • N pending`, or `Conflict Alert (N)`.
 - **Exponential backoff:** consecutive failures back the retry off from 30s up to a 10-minute cap; any success or reconnect resets it.
 - **Idempotency:** each `client_event_id` is claimed atomically (unique insert, `processing` status) **before** it is applied. A replay returns `duplicate` — an offline checkout re-pushed after reconnect can never double-deduct stock. If a claim is stuck in `processing` (server died mid-apply), the Sync Center Retry confirms server state first.
 - **Bulk accessories:** quantities only ever change via `stock_ledger` deltas — the server ignores `quantity_on_hand` on product updates and refuses adjustments that would go negative.
 - **Serialized units:** events are processed in chronological order; the first terminal to sell an IMEI wins. A second sale of the same IMEI becomes a `conflict` for an admin/manager to resolve in the Sync Center.
-- Stale writes (older `updated_at` than the server copy) are rejected as conflicts rather than silently overwriting.
+- **Stale writes** (older `updated_at` than the server copy) are rejected as conflicts rather than silently overwriting — but only when the values actually differ. A backdated replay of fields the server already holds is answered `duplicate` with a "No-op skipped" note, so timestamp churn between terminals never fills the conflict list with noise.
+- **Conflict review:** the navbar badge and the Sync Center's Conflicts card both open a Sync Conflicts modal listing, per rejected event, the Mongo collection, the record id, this terminal's `updated_at` against the server's, and a field-by-field diff of what actually changed. **Keep Local** re-pushes the terminal's version under a fresh `client_event_id` stamped ahead of the server copy (a till whose clock ran ahead used to be unwinnable); **Keep Server** writes MongoDB's copy over the local row and retires every queued event for that record. Both are available in bulk behind a confirmation, and each resolution is written to the immutable audit trail. Cashiers can read conflicts; only a manager or admin can resolve them. The server's copy arrives with the rejection and `GET /api/sync/record` fills it in for older events, so the diff works offline too.
 - **Local backup & restore:** Settings → Backup & Restore. Backup downloads the full IndexedDB (products, units, sales, customers, ledger, transfers, credit accounts, payments, repair tickets, suppliers, purchase orders, audit trail, offline PIN profiles, settings, meta and the sync queue) as a JSON file — keep it somewhere safe, e.g. before replacing a machine. Restore replaces all local data with a backup file (with a confirmation dialog); pending events in the backup sync automatically, and the restore itself is recorded in the audit trail.
 
 ## API reference
@@ -192,8 +193,9 @@ Before opening, print each template from a real device and check:
 | --- | --- | --- |
 | `POST /api/auth/login` | — | username/password → JWT + cached offline users (PIN hashes) + settings |
 | `POST /api/auth/users` / `PATCH /api/auth/users/{id}` | admin | create / edit staff (password, PIN, role, active) |
-| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings / credit_account / credit_payment / repair_ticket / supplier / purchase_order / expense / cash_drawer_shift / vendor_credit / vendor_credit_payment / audit_log); cashier limited to sale + customer + credit_payment + vendor_credit_payment + audit_log + cash_drawer_shift, with costs stripped from repair/PO pulls |
+| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings / credit_account / credit_payment / repair_ticket / supplier / purchase_order / expense / cash_drawer_shift / vendor_credit / vendor_credit_payment / creditor_payment / audit_log); cashier limited to sale + customer + credit_payment + vendor_credit_payment + audit_log + cash_drawer_shift, with costs stripped from repair/PO pulls. A stale write whose values the server already holds answers `duplicate` ("No-op skipped") instead of `conflict` |
 | `GET /api/sync/pull?since=<iso>` | any | delta fetch for all collections since last sync |
+| `GET /api/sync/record?entity_type=&record_id=` | any | one tenant-scoped record as the server holds it — the conflict modal's fallback for events rejected before the server copy was returned |
 | `GET /api/inventory/lookup?q=` | any | product/IMEI/barcode search |
 | `GET /api/reports/summary?from=&to=` | any | totals, payment breakdown; gross profit manager+ only |
 | `GET /api/integrations/google-sheets/status` | any | OAuth configured/authorized/linked status (always 200) |

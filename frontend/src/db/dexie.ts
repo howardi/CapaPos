@@ -45,6 +45,7 @@ import type {
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { builtInTemplates } from '../lib/receiptTemplates';
 import { defaultPosCustomerTypes } from '../lib/customerTypes';
+import { diffRecords, docUpdatedAt, recordIdFor, SYNC_COLLECTIONS as SYNC_TABLE_NAMES } from '../lib/syncConflicts';
 import { localDateKey, nowIso, receiptNo, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
@@ -317,6 +318,20 @@ export async function ensureSettings(): Promise<StoreSettings> {
 }
 
 async function enqueue(entityType: SyncEntityType, action: SyncAction, payload: Record<string, unknown>): Promise<SyncEvent> {
+  // A queued-but-unsent update carrying the same values as this one already expresses the
+  // same intent, so adding a second event only risks a second conflict over nothing.
+  const recordId = recordIdFor(entityType, payload);
+  if (recordId) {
+    const queued = await db.sync_queue
+      .where('entity_type')
+      .equals(entityType)
+      .filter((event) => event.status !== 'synced' && event.action === action)
+      .toArray();
+    for (const event of queued) {
+      if (recordIdFor(event.entity_type, event.payload) !== recordId) continue;
+      if (diffRecords(payload, event.payload).length === 0) return event;
+    }
+  }
   const event: SyncEvent = {
     client_event_id: uuid(),
     entity_type: entityType,
@@ -2715,9 +2730,14 @@ export async function applyPushResults(response: PushResponse): Promise<void> {
       const event = await db.sync_queue.get(result.client_event_id);
       if (!event) continue;
       if (result.status === 'conflict') {
-        await db.sync_queue.put({ ...event, status: 'conflict', server_message: result.message });
+        await db.sync_queue.put({
+          ...event,
+          status: 'conflict',
+          server_message: result.message,
+          server_doc: result.server_doc ?? null,
+        });
       } else {
-        await db.sync_queue.put({ ...event, status: 'synced', server_message: '' });
+        await db.sync_queue.put({ ...event, status: 'synced', server_message: '', server_doc: null });
       }
     }
   });
@@ -2727,12 +2747,146 @@ export async function discardConflict(eventId: string): Promise<void> {
   await db.sync_queue.delete(eventId);
 }
 
-export async function retryConflict(eventId: string): Promise<void> {
+/**
+ * A stamp the server's staleness check accepts.
+ *
+ * "Now" is not enough on its own: a till whose clock runs ahead can date its copy past real
+ * time, and every honest retry from then on would lose to a stamp no one can reach. Outdating
+ * the server copy we were shown is what lets Keep Local mean what the operator clicked.
+ */
+function stampAheadOfServer(serverDoc: Record<string, unknown> | null | undefined): string {
+  const shown = Date.parse(docUpdatedAt(serverDoc));
+  const now = Date.now();
+  return new Date(Number.isFinite(shown) && shown >= now ? shown + 1000 : now).toISOString();
+}
+
+/**
+ * Re-send a rejected event under a fresh id.
+ *
+ * The server claims every client_event_id once and never replays it, so re-pushing the same
+ * id after a conflict can only ever answer "previously conflicted". A new id carrying the
+ * same payload is what a retry has to mean; `bumpTimestamp` makes this terminal's version the
+ * newest one so the server accepts it instead of deferring to the copy that beat it.
+ */
+async function reissueEvent(
+  event: SyncEvent,
+  note: string,
+  options: { bumpTimestamp: boolean }
+): Promise<SyncEvent> {
+  const payload = { ...event.payload };
+  if (options.bumpTimestamp) {
+    const ts = stampAheadOfServer(event.server_doc);
+    payload.updated_at = ts;
+    const sale = payload.sale;
+    if (sale && typeof sale === 'object' && !Array.isArray(sale)) {
+      payload.sale = { ...(sale as Record<string, unknown>), updated_at: ts };
+    }
+  }
+  const replacement: SyncEvent = {
+    client_event_id: uuid(),
+    entity_type: event.entity_type,
+    action: event.action,
+    payload,
+    created_at: nowIso(),
+    status: 'pending',
+    attempts: 0,
+  };
+  await db.sync_queue.bulkPut([
+    replacement,
+    { ...event, status: 'synced' as const, server_message: '', server_doc: null, resolved_note: note },
+  ]);
+  return replacement;
+}
+
+/** Everything still queued for this record, so keeping the server version drops them all. */
+async function supersedeQueuedEvents(event: SyncEvent, note: string): Promise<number> {
+  const recordId = recordIdFor(event.entity_type, event.payload);
+  const siblings = await db.sync_queue
+    .where('entity_type')
+    .equals(event.entity_type)
+    .filter(
+      (row) =>
+        row.status !== 'synced' &&
+        row.client_event_id !== event.client_event_id &&
+        (!recordId || recordIdFor(row.entity_type, row.payload) === recordId)
+    )
+    .toArray();
+  if (siblings.length > 0) {
+    await db.sync_queue.bulkPut(
+      siblings.map((row) => ({
+        ...row,
+        status: 'synced' as const,
+        server_message: '',
+        server_doc: null,
+        resolved_note: note,
+      }))
+    );
+  }
+  return siblings.length;
+}
+
+/**
+ * Keep this terminal's version: supersede the rejected event with a fresh push of the same
+ * payload, dated now so the server stops deferring to whichever copy arrived first.
+ */
+export async function resolveConflictKeepLocal(eventId: string): Promise<boolean> {
+  let reissued = false;
   await db.transaction('rw', db.sync_queue, async () => {
     const event = await db.sync_queue.get(eventId);
     if (!event || event.status !== 'conflict') return;
-    await db.sync_queue.put({ ...event, status: 'pending', server_message: '' });
+    await reissueEvent(event, 'Resolved: kept this terminal’s version', { bumpTimestamp: true });
+    reissued = true;
   });
+  return reissued;
+}
+
+/**
+ * Keep the server's version: write MongoDB's copy over the local row, then retire the
+ * rejected event and anything else still queued for that record so the pull can take over.
+ */
+export async function resolveConflictKeepServer(
+  eventId: string,
+  serverDoc: Record<string, unknown> | null
+): Promise<'written' | 'dropped'> {
+  const event = await db.sync_queue.get(eventId);
+  if (!event || event.status !== 'conflict') return 'dropped';
+  await db.transaction('rw', db.tables, async () => {
+    if (serverDoc) {
+      const id = typeof serverDoc.id === 'string' ? serverDoc.id : recordIdFor(event.entity_type, event.payload);
+      if (id) await db.table(SYNC_TABLE_NAMES[event.entity_type]).put({ ...serverDoc, id });
+    }
+    await db.sync_queue.put({
+      ...event,
+      status: 'synced',
+      server_message: '',
+      server_doc: null,
+      resolved_note: serverDoc
+        ? 'Resolved: kept the server version'
+        : 'Resolved: this record does not exist on the server',
+    });
+    await supersedeQueuedEvents(
+      event,
+      serverDoc ? 'Superseded by the server version' : 'Discarded while resolving a conflict'
+    );
+  });
+  return serverDoc ? 'written' : 'dropped';
+}
+
+/** Re-queue a rejected event unchanged — for conflicts caused by something fixed elsewhere. */
+export async function retryConflict(eventId: string): Promise<boolean> {
+  let queued = false;
+  await db.transaction('rw', db.sync_queue, async () => {
+    const event = await db.sync_queue.get(eventId);
+    if (!event || event.status !== 'conflict') return;
+    await reissueEvent(event, 'Retried as a new event', { bumpTimestamp: false });
+    queued = true;
+  });
+  return queued;
+}
+
+export async function listConflicts(): Promise<SyncEvent[]> {
+  const events = await db.sync_queue.where('status').equals('conflict').toArray();
+  return events.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
 }
 
 export async function countsByStatus(): Promise<{ pending: number; conflict: number; synced: number }> {
