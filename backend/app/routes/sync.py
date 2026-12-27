@@ -24,6 +24,55 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "vendor_credit_payment", "audit_log", "cash_drawer_shift"}
 
 
+class _StampedCollection:
+    """Pass-through collection that stamps server receipt time onto every write.
+
+    A terminal records a sale offline with its own clock, so the document can arrive
+    days later carrying an `updated_at` that is already behind the watermark its peers
+    pulled. Replication therefore keys on `synced_at`, which only this server writes.
+    """
+
+    def __init__(self, collection: Any, stamp: str) -> None:
+        self._collection = collection
+        self._stamp = stamp
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "replace_one":
+            return self._replace_one
+        if name == "update_one":
+            return self._update_one
+        if name == "insert_one":
+            return self._insert_one
+        return getattr(self._collection, name)
+
+    async def _replace_one(self, spec: dict, doc: dict, *args: Any, **kwargs: Any) -> Any:
+        return await self._collection.replace_one(spec, {**doc, "synced_at": self._stamp}, *args, **kwargs)
+
+    async def _update_one(self, spec: dict, update: dict, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(update, dict):
+            set_clause = dict(update.get("$set") or {})
+            set_clause["synced_at"] = self._stamp
+            update = {**update, "$set": set_clause}
+        return await self._collection.update_one(spec, update, *args, **kwargs)
+
+    async def _insert_one(self, doc: dict, *args: Any, **kwargs: Any) -> Any:
+        return await self._collection.insert_one({**doc, "synced_at": self._stamp}, *args, **kwargs)
+
+
+class _StampedDB:
+    """Every document written during one push batch shares one receipt stamp."""
+
+    def __init__(self, db: Any, stamp: str) -> None:
+        self._db = db
+        self._stamp = stamp
+
+    def __getattr__(self, name: str) -> Any:
+        return _StampedCollection(getattr(self._db, name), self._stamp)
+
+    def __getitem__(self, name: str) -> _StampedCollection:
+        return _StampedCollection(self._db[name], self._stamp)
+
+
 def _conflict(event_id: str, message: str) -> SyncPushResult:
     return SyncPushResult(client_event_id=event_id, status="conflict", message=message)
 
@@ -959,7 +1008,7 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
 
 @router.post("/push", response_model=SyncPushOut)
 async def sync_push(body: SyncPushIn, user: dict = Depends(current_user)) -> SyncPushOut:
-    db = get_db()
+    db = _StampedDB(get_db(), now_iso())
     results: list[SyncPushResult] = []
     # Earlier timestamps win: process in chronological order so the first
     # terminal to sell an IMEI is the one the server accepts.
@@ -1037,6 +1086,9 @@ async def sync_pull(
     user: dict = Depends(current_user),
 ) -> dict[str, Any]:
     db = get_db()
+    # Taken before any read: a write that lands mid-pull must still be ahead of the
+    # watermark we hand back, otherwise it is skipped by this client forever.
+    pulled_at = now_iso()
     since = _parse_since(since)
 
     # Every collection is read strictly inside the caller's tenant. Records written
@@ -1048,7 +1100,13 @@ async def sync_pull(
     ) -> list[dict[str, Any]]:
         query: dict[str, Any] = {"tenant_id": tenant_id, **(extra or {})}
         if since:
-            query[ts_field] = {"$gt": since}
+            # Client clocks can run behind, so a backdated write is only ever found by
+            # the server's own receipt stamp. Documents predating that field keep the
+            # old comparison instead of vanishing from replication.
+            query["$or"] = [
+                {"synced_at": {"$gt": since}},
+                {"synced_at": {"$exists": False}, ts_field: {"$gt": since}},
+            ]
         docs = []
         cursor = db[collection].find(query)
         async for doc in cursor:
@@ -1103,7 +1161,7 @@ async def sync_pull(
         audit_out = await _fetch("audit_logs")
 
     return {
-        "server_time": now_iso(),
+        "server_time": pulled_at,
         "products": products,
         "serialized_units": serialized_units,
         "sales": sales,

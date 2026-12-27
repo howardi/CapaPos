@@ -381,6 +381,33 @@ async def run() -> int:
             missing = await client.get("/api/verify/NO-SUCH-RECEIPT")
             check("unknown receipt is a 404", missing.status_code == 404, str(missing.status_code))
 
+        # ---------- backdated writes still replicate ----------
+        # A till that records a sale offline stamps its own (possibly slow) clock on the
+        # document. If the delta cursor trusted that clock, a peer whose watermark had
+        # already passed it would never receive the record.
+        watermark = (await pull(client_a))["server_time"]
+        backdated_id = uid("cus")
+        res_back = await push(client_a, [
+            event("customer", "create", {
+                "id": backdated_id, "name": "Offline Till Customer", "phone": "",
+                "created_at": ts(-259200), "updated_at": ts(-259200),
+            })
+        ])
+        check("a backdated write still applies", list(res_back.values())[0]["status"] == "applied", str(list(res_back.values())))
+        stamped = await db.customers.find_one({"_id": backdated_id})
+        check("the server stamps its own receipt time", bool(stamped and stamped.get("synced_at")), str(stamped))
+        check(
+            "the receipt stamp clears the watermark it arrived after",
+            bool(stamped) and stamped["synced_at"] > watermark,
+            f"synced_at={stamped and stamped.get('synced_at')} watermark={watermark}",
+        )
+        delta = await pull(client_a, since=watermark)
+        check(
+            "the next delta pull still carries the backdated record",
+            any(c["id"] == backdated_id for c in delta["customers"]),
+            str([c["name"] for c in delta["customers"]]),
+        )
+
         # ---------- auth walls ----------
         anon = await client.get("/api/sync/pull")
         check("pull without a token is refused", anon.status_code in (401, 403), str(anon.status_code))

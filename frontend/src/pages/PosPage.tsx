@@ -1207,7 +1207,7 @@ export function PosPage() {
             </div>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto whitespace-nowrap no-scrollbar">
+            <div className="flex min-w-0 flex-1 flex-wrap gap-2 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap sm:no-scrollbar">
               {browseTabs.map((tab) => {
                 const count = inStockOnly ? tab.in_stock : tab.total;
                 const active = browseCategory === tab.key;

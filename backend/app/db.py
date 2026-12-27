@@ -117,6 +117,18 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("cash_drawer_shifts", "created_at", {}),
 ]
 
+# Sync pulls filter every tenant collection on the server's own receipt stamp, so the
+# replication cursor needs an index beside the legacy client-clock one above.
+_INDEXES += [
+    (collection, [("tenant_id", 1), ("synced_at", 1)], {})
+    for collection in (
+        "users", "products", "serialized_units", "sales", "credit_accounts",
+        "vendor_credits", "vendor_credit_payments", "audit_logs", "repair_tickets",
+        "suppliers", "purchase_orders", "expenses", "cash_drawer_shifts", "customers",
+        "transfers", "stock_ledger", "settings", "credit_payments",
+    )
+]
+
 # Single-tenant uniques and bare watermarks from before tenant stamping. They are
 # dropped first because Mongo keeps an old index unless told otherwise, and a
 # leftover global unique (branch_id, sku) would reject a second store's identical SKU.

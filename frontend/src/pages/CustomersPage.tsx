@@ -267,7 +267,7 @@ export function CustomerTypeChips({
 }) {
   const chips = CUSTOMER_TYPES.filter((type) => (counts.get(type.value) ?? 0) > 0);
   return (
-    <div className="flex gap-2 overflow-x-auto whitespace-nowrap no-scrollbar pb-1">
+    <div className="flex flex-wrap gap-2 pb-1 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap sm:no-scrollbar">
       <button
         onClick={() => onChange('all')}
         className={`badge min-h-[40px] shrink-0 border px-3 text-xs transition-colors ${

@@ -73,21 +73,29 @@ export function InventoryPage() {
     setSearchParams(params, { replace: true });
   }
 
-  const tabButton = (id: typeof tab, label: string, Icon: typeof Smartphone) => (
+  const tabButton = (id: typeof tab, label: string, Icon: typeof Smartphone, short?: string) => (
     <button
       onClick={() => setTab(id)}
       className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors ${
         tab === id ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
       }`}
     >
-      <Icon className="h-4 w-4" /> {label}
+      <Icon className="h-4 w-4 shrink-0" />
+      {short ? (
+        <>
+          <span className="sm:hidden">{short}</span>
+          <span className="hidden sm:inline">{label}</span>
+        </>
+      ) : (
+        label
+      )}
     </button>
   );
 
   return (
     <div className="space-y-4">
       <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto rounded-lg bg-navy-800 p-1 sm:w-[46rem]">
-        {tabButton('serialized', 'Serialized Devices', Smartphone)}
+        {tabButton('serialized', 'Serialized Devices', Smartphone, 'Devices')}
         {tabButton('accessories', 'Accessories', Boxes)}
         <button
           onClick={() => setTab('lowstock')}
@@ -95,7 +103,9 @@ export function InventoryPage() {
             tab === 'lowstock' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <AlertTriangle className="h-4 w-4" /> Low Stock & Restock
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="sm:hidden">Low Stock</span>
+          <span className="hidden sm:inline">Low Stock & Restock</span>
           {alerts.length > 0 && (
             <span className={`badge ${alerts.some((a) => a.status === 'out') ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}>
               {alerts.length}
