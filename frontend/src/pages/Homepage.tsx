@@ -20,7 +20,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { BrandLogo, UchPOSMark } from '../components/BrandLogo';
+import { BrandLogo } from '../components/BrandLogo';
 import { useTheme } from '../context/ThemeContext';
 
 const NAV_LINKS = [
@@ -174,26 +174,14 @@ function Barcode({ className = '' }: { className?: string }) {
 
 /* These glass cards overlay a photograph, so they stay dark in both themes. */
 function HeroPanel() {
-  const [photoFailed, setPhotoFailed] = useState(false);
-
   return (
     <div className="relative mx-auto w-full max-w-xl lg:max-w-none">
-      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-white/10 shadow-2xl lg:aspect-[16/11]">
-        {photoFailed ? (
-          <div className="absolute inset-0 bg-gradient-to-br from-[#0B1120] via-[#123049] to-[#06231d]">
-            <div className="absolute inset-0 opacity-30 [background-image:radial-gradient(circle_at_30%_25%,rgba(16,185,129,0.55),transparent_55%)]" />
-            <div className="absolute inset-0 flex items-center justify-center">
-              <UchPOSMark size={132} className="text-emerald-400/25" />
-            </div>
-          </div>
-        ) : (
-          <img
-            src="/branding/hero-shop.jpg"
-            alt="Shop owner assisting a customer with a new smartphone in an electronics store"
-            className="h-full w-full object-cover object-center"
-            onError={() => setPhotoFailed(true)}
-          />
-        )}
+      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-[#0B1120] via-[#123049] to-[#06231d] shadow-2xl lg:aspect-[16/11]">
+        <img
+          src="/branding/hero-shop.jpg"
+          alt="Shop owner assisting a customer with a new smartphone in an electronics store"
+          className="h-full w-full object-cover object-center"
+        />
 
         <div className="absolute left-3 top-3 w-[9.5rem] rounded-xl border border-white/10 bg-[#111A2E]/85 p-2.5 shadow-xl backdrop-blur-md sm:left-4 sm:top-4 sm:w-[13rem] sm:p-3">
           <div className="flex items-center gap-1.5 text-[9px] font-semibold uppercase tracking-wider text-white/60 sm:text-[10px]">
