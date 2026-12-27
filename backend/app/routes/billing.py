@@ -27,7 +27,7 @@ def _period_end(now: datetime, billing_cycle: str) -> datetime:
     return now + timedelta(days=365 if billing_cycle == "annual" else 30)
 
 
-async def _resolve_tenant_id(db, user: dict[str, Any]) -> str:
+async def resolve_tenant_id(db, user: dict[str, Any]) -> str:
     """Tenant identity comes from the authenticated user or the settings doc.
 
     A deployment that predates tenant IDs gets one lazily assigned — the
@@ -91,7 +91,7 @@ def _subscription_out(sub: dict[str, Any]) -> dict[str, Any]:
 @router.get("/plans")
 async def get_plans(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     db = get_db()
-    tenant_id = await _resolve_tenant_id(db, user)
+    tenant_id = await resolve_tenant_id(db, user)
     sub = await _ensure_subscription(db, tenant_id)
     return {
         "plans": public_plans(),
@@ -104,7 +104,7 @@ async def get_plans(user: dict[str, Any] = Depends(current_user)) -> dict[str, A
 @router.get("/subscription")
 async def get_subscription(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     db = get_db()
-    tenant_id = await _resolve_tenant_id(db, user)
+    tenant_id = await resolve_tenant_id(db, user)
     sub = await _ensure_subscription(db, tenant_id)
     return {
         "subscription": _subscription_out(sub),
@@ -116,7 +116,7 @@ async def get_subscription(user: dict[str, Any] = Depends(current_user)) -> dict
 @router.get("/transactions")
 async def list_transactions(user: dict[str, Any] = Depends(require_roles("owner_admin"))) -> dict[str, Any]:
     db = get_db()
-    tenant_id = await _resolve_tenant_id(db, user)
+    tenant_id = await resolve_tenant_id(db, user)
     rows = []
     async for tx in db.billing_transactions.find({"tenant_id": tenant_id}).sort("created_at", -1):
         rows.append({k: v for k, v in tx.items() if k != "_id"})
@@ -129,7 +129,7 @@ async def change_plan(
 ) -> dict[str, Any]:
     """Switch plan without a payment (free plan or manual billing)."""
     db = get_db()
-    tenant_id = await _resolve_tenant_id(db, user)
+    tenant_id = await resolve_tenant_id(db, user)
     sub = await _ensure_subscription(db, tenant_id)
     if plan_price(body.plan_id, body.billing_cycle) > 0:
         raise HTTPException(status_code=400, detail="Paid plans require checkout — use the payment flow.")
@@ -165,7 +165,7 @@ async def checkout(
         raise HTTPException(status_code=400, detail="This plan is free — no checkout needed.")
 
     db = get_db()
-    tenant_id = await _resolve_tenant_id(db, user)
+    tenant_id = await resolve_tenant_id(db, user)
     await _ensure_subscription(db, tenant_id)
     store = await db.settings.find_one(sort=[("updated_at", -1)]) or {}
     email = store.get("email") or f"{tenant_id[:8]}@uchpos.local"
@@ -304,7 +304,7 @@ async def verify_payment(
     applied = False
     if data.get("status") and tx_data.get("status") == "success":
         metadata = tx_data.get("metadata") or {}
-        tenant_id = metadata.get("tenant_id") or await _resolve_tenant_id(get_db(), user)
+        tenant_id = metadata.get("tenant_id") or await resolve_tenant_id(get_db(), user)
         applied = await _apply_paid_plan(
             get_db(),
             tenant_id,
@@ -315,7 +315,7 @@ async def verify_payment(
             tx_data.get("currency") or "NGN",
         )
     db = get_db()
-    tenant_id = await _resolve_tenant_id(db, user)
+    tenant_id = await resolve_tenant_id(db, user)
     sub = await db.subscriptions.find_one({"_id": tenant_id})
     return {
         "paid": bool(data.get("status") and tx_data.get("status") == "success"),
@@ -377,7 +377,7 @@ async def paystack_webhook(request: Request) -> dict[str, Any]:
 @router.post("/cancel")
 async def cancel_subscription(user: dict[str, Any] = Depends(require_roles("owner_admin"))) -> dict[str, Any]:
     db = get_db()
-    tenant_id = await _resolve_tenant_id(db, user)
+    tenant_id = await resolve_tenant_id(db, user)
     sub = await _ensure_subscription(db, tenant_id)
     before = _subscription_out(sub)
     await db.subscriptions.update_one(

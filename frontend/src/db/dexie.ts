@@ -6,10 +6,12 @@ import type {
   CreditAccount,
   CreditPayment,
   Customer,
+  CustomerType,
   Expense,
   InstallmentPlan,
   OfflineUser,
   Payment,
+  PriceTier,
   Product,
   PullPayload,
   PurchaseOrder,
@@ -40,6 +42,7 @@ import type {
 } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { builtInTemplates } from '../lib/receiptTemplates';
+import { defaultPosCustomerTypes } from '../lib/customerTypes';
 import { nowIso, receiptNo, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
@@ -69,6 +72,9 @@ export interface CheckoutInput {
   soldByName: string;
   branchId: string;
   credit?: CreditCheckoutInput;
+  dispatchFee?: number;
+  customerType?: CustomerType;
+  priceTier?: PriceTier;
 }
 
 export class CapaPosError extends Error {}
@@ -186,6 +192,11 @@ export class CapaPosDB extends Dexie {
       expenses: 'id, branch_id, date, created_at, updated_at',
       cash_drawer_shifts: 'id, branch_id, staff_id, status, opened_at, updated_at',
     });
+
+    // v11: customers gain a structured type (walk_in / dealer / corporate / ...).
+    this.version(11).stores({
+      customers: 'id, name, phone, customer_type, created_at, updated_at',
+    });
   }
 }
 
@@ -195,7 +206,12 @@ export function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-export function computeTotals(items: SaleItem[], discountType: 'none' | 'fixed' | 'percent', discountValue: number) {
+export function computeTotals(
+  items: SaleItem[],
+  discountType: 'none' | 'fixed' | 'percent',
+  discountValue: number,
+  dispatchFee = 0,
+) {
   const subtotal = round2(items.reduce((sum, item) => sum + item.unit_price * item.qty, 0));
   const discountAmount =
     discountType === 'fixed'
@@ -203,8 +219,19 @@ export function computeTotals(items: SaleItem[], discountType: 'none' | 'fixed' 
       : discountType === 'percent'
         ? round2((subtotal * Math.min(discountValue, 100)) / 100)
         : 0;
-  const total = round2(subtotal - discountAmount);
-  return { subtotal, discountAmount, total };
+  const fee = round2(Math.max(dispatchFee, 0));
+  const total = round2(subtotal - discountAmount + fee);
+  return { subtotal, discountAmount, dispatchFee: fee, total };
+}
+
+/**
+ * Trade price for a customer tier. Derived from cost plus the shop's wholesale
+ * margin and capped at the retail price, so a dealer line can never exceed list.
+ */
+export function wholesalePrice(costPrice: number, sellingPrice: number, marginPct: number): number {
+  if (costPrice <= 0) return round2(sellingPrice * 0.9);
+  const margin = Math.max(Math.min(marginPct, 100), 0);
+  return round2(Math.min(costPrice * (1 + margin / 100), sellingPrice));
 }
 
 export async function ensureSettings(): Promise<StoreSettings> {
@@ -242,6 +269,9 @@ export async function ensureSettings(): Promise<StoreSettings> {
       max_cashier_discount_pct: null,
       min_model_stock: 2,
       model_stock_thresholds: {},
+      customer_types: defaultPosCustomerTypes(),
+      wholesale_margin_pct: 15,
+      dispatch_fee_default: 0,
       // Fresh stores start onboarding; existing stores are treated as complete.
       tenant_id: uuid(),
       onboarding_completed: false,
@@ -258,6 +288,9 @@ export async function ensureSettings(): Promise<StoreSettings> {
     if (settings.vendor_credit_cashier_visible == null) missing.vendor_credit_cashier_visible = true;
     if (settings.vendor_credit_hide_financials == null) missing.vendor_credit_hide_financials = true;
     if (settings.repair_default_warranty_days == null) missing.repair_default_warranty_days = 30;
+    if (!settings.customer_types) missing.customer_types = defaultPosCustomerTypes();
+    if (settings.wholesale_margin_pct == null) missing.wholesale_margin_pct = 15;
+    if (settings.dispatch_fee_default == null) missing.dispatch_fee_default = 0;
     if (!settings.tenant_id) missing.tenant_id = uuid();
     if (settings.onboarding_completed == null) missing.onboarding_completed = true;
     if (Object.keys(missing).length > 0) {
@@ -631,7 +664,14 @@ export async function receiveTransfer(transferId: string, actorId: string, toBra
 
 export async function createCustomer(input: NewCustomer): Promise<Customer> {
   const ts = nowIso();
-  const customer: Customer = { ...input, id: uuid(), created_at: ts, updated_at: ts };
+  const customer: Customer = {
+    ...input,
+    customer_type: input.customer_type ?? 'walk_in',
+    credit_limit: round2(input.credit_limit ?? 0),
+    id: uuid(),
+    created_at: ts,
+    updated_at: ts,
+  };
   await db.transaction('rw', [db.customers, db.sync_queue], async () => {
     await db.customers.put(customer);
     await enqueue('customer', 'create', { ...customer });
@@ -653,7 +693,13 @@ export async function updateCustomer(id: string, patch: Partial<Customer>): Prom
 
 export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   if (input.items.length === 0) throw new CapaPosError('Cart is empty');
-  const { subtotal, discountAmount, total } = computeTotals(input.items, input.discountType, input.discountValue);
+  const customer = input.customerId ? await db.customers.get(input.customerId) : undefined;
+  const { subtotal, discountAmount, dispatchFee, total } = computeTotals(
+    input.items,
+    input.discountType,
+    input.discountValue,
+    input.dispatchFee,
+  );
   const tradeIns = input.tradeIns ?? [];
   const tradeInValue = round2(tradeIns.reduce((sum, t) => sum + t.agreed_value, 0));
   const paid = round2(input.payments.reduce((sum, p) => sum + p.amount, 0));
@@ -716,6 +762,16 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     ],
     customer_id: input.customerId,
     customer_name: input.customerName,
+    ...(input.customerType || customer?.customer_type
+      ? { customer_type: input.customerType ?? customer?.customer_type }
+      : {}),
+    ...(input.priceTier || customer?.default_price_tier
+      ? { price_tier: input.priceTier ?? customer?.default_price_tier }
+      : {}),
+    ...(customer?.company_name ? { company_name: customer.company_name } : {}),
+    ...(customer?.tax_reg_no ? { customer_tax_reg_no: customer.tax_reg_no } : {}),
+    ...(customer?.delivery_address ? { delivery_address: customer.delivery_address } : {}),
+    ...(dispatchFee > 0 ? { dispatch_fee: dispatchFee } : {}),
     sold_by: input.soldBy,
     sold_by_name: input.soldByName,
     branch_id: input.branchId,

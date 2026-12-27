@@ -145,6 +145,12 @@ export interface Sale {
   returned_by?: string;
   trade_ins?: TradeInDetail[];
   credit_account_id?: string;
+  customer_type?: CustomerType;
+  price_tier?: PriceTier;
+  company_name?: string;
+  customer_tax_reg_no?: string;
+  delivery_address?: string;
+  dispatch_fee?: number;
   currency_code?: string;
   currency_symbol?: string;
   currency_decimal_places?: number;
@@ -193,12 +199,33 @@ export interface Transfer {
   updated_at: string;
 }
 
+export type CustomerType =
+  | 'walk_in'
+  | 'regular'
+  | 'dealer'
+  | 'sub_dealer'
+  | 'corporate'
+  | 'credit'
+  | 'repair_tech'
+  | 'online_order'
+  | 'vip'
+  | 'staff';
+
+export type PriceTier = 'retail' | 'wholesale';
+
 export interface Customer {
   id: string;
   name: string;
   phone?: string;
   email?: string;
   address?: string;
+  customer_type?: CustomerType;
+  company_name?: string;
+  tax_reg_no?: string;
+  delivery_address?: string;
+  default_price_tier?: PriceTier;
+  credit_limit?: number;
+  notes?: string;
   created_at: string;
   updated_at: string;
 }
@@ -582,6 +609,9 @@ export interface StoreSettings {
   bank_accounts: BankAccount[];
   receipt_templates: ReceiptTemplate[];
   commission_rules?: CommissionRule[];
+  customer_types?: Partial<Record<CustomerType, boolean>>;
+  wholesale_margin_pct?: number;
+  dispatch_fee_default?: number;
   tenant_id?: string;
   onboarding_completed?: boolean;
   created_at: string;

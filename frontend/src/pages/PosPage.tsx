@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard, ChevronUp } from 'lucide-react';
+import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard, ChevronUp, Package, Truck, Building2 } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { CreditAccount, InstallmentPlan, Payment, PaymentMethod, Product, ReceiptFormat, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
+import type { CreditAccount, Customer, CustomerType, InstallmentPlan, Payment, PaymentMethod, PriceTier, Product, ReceiptFormat, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
 import { pinHashMatches, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { checkoutSale, createCustomer, db, logAudit, round2 } from '../db/dexie';
+import { checkoutSale, createCustomer, db, logAudit, round2, wholesalePrice } from '../db/dexie';
+import { CUSTOMER_TYPES, behaviorFor, customerTypeBadge, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
@@ -29,7 +30,10 @@ const FORMAT_LABELS: Array<{ value: ReceiptFormat; label: string }> = [
 export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: ReceiptModalProps) {
   const { settings } = useAuth();
   const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
-  const [format, setFormat] = useState<ReceiptFormat>(print.format);
+  // Corporate buyers get the A4 invoice by default; the cashier can still switch back.
+  const [format, setFormat] = useState<ReceiptFormat>(
+    behaviorFor(sale.customer_type).invoice_required ? 'invoice_a4' : print.format,
+  );
   const [printCopies, setPrintCopies] = useState(1);
   const defaultTemplate = (settings.receipt_templates ?? []).find((template) => template.is_default);
 
@@ -117,6 +121,15 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
 interface CartRow extends SaleItem {
   cart_key: string;
   catalog_price: number;
+  /** True while the line price comes from the customer's wholesale tier. */
+  tier_priced?: boolean;
+}
+
+interface BrowseTab {
+  key: string;
+  label: string;
+  total: number;
+  in_stock: number;
 }
 
 const CART_SNAPSHOT_KEY = 'capapos_pos_cart';
@@ -135,6 +148,7 @@ interface PosSnapshot {
   creditMode: boolean;
   installmentPlan: InstallmentPlan;
   dueDate: string;
+  dispatchFee: string;
 }
 
 function readCartSnapshot(): PosSnapshot | null {
@@ -176,6 +190,7 @@ export function PosPage() {
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [newCustomerName, setNewCustomerName] = useState('');
   const [newCustomerPhone, setNewCustomerPhone] = useState('');
+  const [newCustomerType, setNewCustomerType] = useState<CustomerType>('walk_in');
   const [showTradeIn, setShowTradeIn] = useState(false);
   const [tradeIns, setTradeIns] = useState<TradeInDetail[]>(() => restored?.tradeIns ?? []);
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
@@ -186,6 +201,9 @@ export function PosPage() {
   const [customerPhone, setCustomerPhone] = useState(() => restored?.customerPhone ?? '');
   const [overrideReason, setOverrideReason] = useState<string | null>(null);
   const [browseCategory, setBrowseCategory] = useState('All');
+  const [inStockOnly, setInStockOnly] = useState(true);
+  const [dispatchFee, setDispatchFee] = useState(() => restored?.dispatchFee ?? '');
+  const [posTypeOverride, setPosTypeOverride] = useState<CustomerType | ''>('');
   const [showCartSheet, setShowCartSheet] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -198,8 +216,8 @@ export function PosPage() {
   }, []);
 
   // Idle auto-lock: snapshot the cart so nothing is lost, then require a PIN to resume.
-  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate });
-  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate };
+  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee });
+  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee };
 
   useEffect(() => {
     if (!user) return;
@@ -255,46 +273,145 @@ export function PosPage() {
     return units.slice(0, 8);
   }, [q]);
 
-  const inStockProducts = useLiveQuery(
-    () => db.products.filter((p) => p.quantity_on_hand > 0).toArray(),
+  const productStock = useLiveQuery(
+    async () =>
+      (await db.products.toArray()).map((p) => ({
+        id: p.id,
+        category: p.category?.trim() || 'Uncategorised',
+        qty: p.quantity_on_hand,
+      })),
     [],
-    [],
+    [] as Array<{ id: string; category: string; qty: number }>,
   );
 
-  const categories = useMemo(
-    () =>
-      Array.from(
-        new Set((inStockProducts ?? []).map((p) => p.category).filter((c) => c && c.trim() !== '')),
-      ).sort(),
-    [inStockProducts],
+  const unitCounts = useLiveQuery(
+    async () => ({
+      total: await db.serialized_units.count(),
+      in_stock: await db.serialized_units.where('status').equals('in_stock').count(),
+    }),
+    [],
+    { total: 0, in_stock: 0 },
   );
+
+  // Tabs come from what this store actually stocks — no hardcoded category list.
+  const browseTabs = useMemo<BrowseTab[]>(() => {
+    const byCategory = new Map<string, { total: number; in_stock: number }>();
+    for (const product of productStock ?? []) {
+      const entry = byCategory.get(product.category) ?? { total: 0, in_stock: 0 };
+      entry.total += 1;
+      if (product.qty > 0) entry.in_stock += 1;
+      byCategory.set(product.category, entry);
+    }
+    const accessoryTotals = { total: 0, in_stock: 0 };
+    for (const entry of byCategory.values()) {
+      accessoryTotals.total += entry.total;
+      accessoryTotals.in_stock += entry.in_stock;
+    }
+    const tabs: BrowseTab[] = [
+      {
+        key: 'All',
+        label: 'All',
+        total: accessoryTotals.total + unitCounts.total,
+        in_stock: accessoryTotals.in_stock + unitCounts.in_stock,
+      },
+      { key: 'Devices', label: 'Devices', total: unitCounts.total, in_stock: unitCounts.in_stock },
+    ];
+    for (const [category, entry] of [...byCategory.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      tabs.push({ key: category, label: category, total: entry.total, in_stock: entry.in_stock });
+    }
+    return tabs;
+  }, [productStock, unitCounts]);
 
   const browseCells = useLiveQuery(
     async () => {
       const empty = { products: [] as Product[], units: [] as SerializedUnit[], totalUnits: 0 };
       if (q.length >= 2) return empty;
       if (browseCategory === 'Devices') {
-        const units = (await db.serialized_units.where('status').equals('in_stock').toArray()).sort((a, b) =>
-          b.updated_at.localeCompare(a.updated_at),
-        );
+        let units = await db.serialized_units.where('status').equals('in_stock').toArray();
+        if (!inStockOnly) units = await db.serialized_units.toArray();
+        units = units.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
         return { products: [] as Product[], units: units.slice(0, 36), totalUnits: units.length };
       }
       const products = (
         await db.products
-          .filter((p) => p.quantity_on_hand > 0 && (browseCategory === 'All' || p.category === browseCategory))
+          .filter(
+            (p) =>
+              (inStockOnly ? p.quantity_on_hand > 0 : true) &&
+              (browseCategory === 'All' || (p.category?.trim() || 'Uncategorised') === browseCategory),
+          )
           .toArray()
       )
         .sort((a, b) => a.name.localeCompare(b.name))
         .slice(0, 120);
       return { products, units: [] as SerializedUnit[], totalUnits: 0 };
     },
-    [browseCategory, q],
+    [browseCategory, inStockOnly, q],
     { products: [] as Product[], units: [] as SerializedUnit[], totalUnits: 0 },
   );
 
   useEffect(() => {
     searchRef.current?.focus();
   }, []);
+
+  const activeCustomer = useLiveQuery(
+    async (): Promise<Customer | undefined> =>
+      customerId ? db.customers.get(customerId) : undefined,
+    [customerId],
+    undefined as Customer | undefined,
+  );
+  const walkInType = posTypeOverride || 'walk_in';
+  const activeType: CustomerType = activeCustomer?.customer_type ?? walkInType;
+  const customerBehavior = behaviorFor(activeType);
+  const priceTier: PriceTier = activeCustomer
+    ? activeCustomer.default_price_tier ?? 'retail'
+    : customerTypeDef(walkInType)?.price_tier ?? 'retail';
+  const wholesaleMargin = settings.wholesale_margin_pct ?? 15;
+
+  const outstandingCredit = useLiveQuery(
+    async () => {
+      if (!customerId) return 0;
+      const accounts = await db.credit_accounts.toArray();
+      return accounts
+        .filter((account) => account.customer_id === customerId && account.payment_status !== 'paid_off')
+        .reduce((sum, account) => sum + account.remaining_balance, 0);
+    },
+    [customerId],
+    0,
+  );
+  const creditLimit = activeCustomer?.credit_limit ?? 0;
+  const creditHeadroom = round2(creditLimit - outstandingCredit);
+
+  function suggestedUnitPrice(costPrice: number, catalogPrice: number): number {
+    return priceTier === 'wholesale' ? wholesalePrice(costPrice, catalogPrice, wholesaleMargin) : catalogPrice;
+  }
+
+  // Running-account buyers get the installment toggle pre-armed; the cashier can still turn it off.
+  useEffect(() => {
+    if (activeType === 'credit' || activeType === 'sub_dealer') setCreditMode(true);
+  }, [customerId, activeType]);
+
+  useEffect(() => {
+    if (customerBehavior.delivery_required && dispatchFee === '') {
+      setDispatchFee(String(settings.dispatch_fee_default ?? 0));
+    }
+  }, [customerId, posTypeOverride]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Re-price untouched cart lines when the attached customer changes the expected tier.
+  useEffect(() => {
+    setCart((current) => {
+      let changed = false;
+      const next = current.map((row) => {
+        if (!row.tier_priced && row.unit_price !== row.catalog_price) return row;
+        const target = priceTier === 'wholesale'
+          ? wholesalePrice(row.cost_price, row.catalog_price, wholesaleMargin)
+          : row.catalog_price;
+        if (target === row.unit_price && !row.tier_priced) return row;
+        changed = true;
+        return { ...row, unit_price: target, tier_priced: target !== row.catalog_price };
+      });
+      return changed ? next : current;
+    });
+  }, [priceTier, wholesaleMargin]);
 
   const subtotal = useMemo(() => cart.reduce((sum, item) => sum + item.unit_price * item.qty, 0), [cart]);
   const discountAmount = useMemo(() => {
@@ -303,10 +420,12 @@ export function PosPage() {
     if (discountType === 'percent') return (subtotal * Math.min(value, 100)) / 100;
     return 0;
   }, [subtotal, discountType, discountValue]);
-  const total = subtotal - discountAmount;
+  const dispatchFeeValue = customerBehavior.delivery_required ? round2(Number(dispatchFee) || 0) : 0;
+  const total = subtotal - discountAmount + dispatchFeeValue;
   const paid = payments.reduce((sum, p) => sum + p.amount, 0);
   const tradeInValue = tradeIns.reduce((sum, t) => sum + t.agreed_value, 0);
   const remaining = Math.max(total - paid - tradeInValue, 0);
+  const overCreditLimit = creditMode && creditLimit > 0 && remaining > creditHeadroom;
 
   function addToCart(item: Omit<CartRow, 'cart_key'>) {
     const duplicate = cart.some((c) => c.type === 'serialized' && c.entity_id === item.entity_id);
@@ -314,14 +433,20 @@ export function PosPage() {
       toast('error', 'This device is already in the cart');
       return;
     }
+    const suggested = suggestedUnitPrice(item.cost_price, item.catalog_price);
+    const priced: Omit<CartRow, 'cart_key'> = {
+      ...item,
+      unit_price: suggested,
+      tier_priced: suggested !== item.catalog_price,
+    };
     setCart((current) => {
-      if (item.type === 'accessory') {
-        const existing = current.find((c) => c.entity_id === item.entity_id && c.type === 'accessory');
+      if (priced.type === 'accessory') {
+        const existing = current.find((c) => c.entity_id === priced.entity_id && c.type === 'accessory');
         if (existing) {
-          return current.map((c) => (c.entity_id === item.entity_id ? { ...c, qty: c.qty + 1 } : c));
+          return current.map((c) => (c.entity_id === priced.entity_id ? { ...c, qty: c.qty + 1 } : c));
         }
       }
-      return [...current, { ...item, cart_key: `${item.type}:${item.entity_id}` }];
+      return [...current, { ...priced, cart_key: `${priced.type}:${priced.entity_id}` }];
     });
     setQuery('');
     searchRef.current?.focus();
@@ -451,6 +576,16 @@ export function PosPage() {
       alert(`Payment is short by ${formatCurrency(remaining, settings)}`);
       return;
     }
+    if (overCreditLimit) {
+      const overBy = round2(remaining - creditHeadroom);
+      const proceed = window.confirm(
+        `${customerName || 'This customer'} exceeds their ${formatCurrency(
+          creditLimit,
+          settings,
+        )} credit limit by ${formatCurrency(overBy, settings)}. Continue with this credit sale?`,
+      );
+      if (!proceed) return;
+    }
     if (!approval) {
       const discountPct =
         discountType === 'percent'
@@ -478,7 +613,7 @@ export function PosPage() {
     }
     try {
       const sale = await checkoutSale({
-        items: cart.map(({ cart_key: _cartKey, catalog_price: _catalogPrice, ...item }) => item),
+        items: cart.map(({ cart_key: _cartKey, catalog_price: _catalogPrice, tier_priced: _tierPriced, ...item }) => item),
         discountType,
         discountValue: Number(discountValue) || 0,
         payments: payments.map((p) => ({ ...p })),
@@ -489,6 +624,9 @@ export function PosPage() {
         soldBy: user!.id,
         soldByName: user!.display_name,
         branchId: settings.branch_id,
+        customerType: activeType,
+        priceTier,
+        dispatchFee: dispatchFeeValue,
         ...(creditMode ? { credit: { installmentPlan, dueDate } } : {}),
       });
       setReceiptSale(sale);
@@ -567,10 +705,12 @@ export function PosPage() {
       setCustomerId('');
       setCustomerName('');
       setCustomerPhone('');
+      setPosTypeOverride('');
       setPayments([]);
       setPaymentAmount('');
       setTradeIns([]);
       setCreditMode(false);
+      setDispatchFee('');
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not complete sale');
     }
@@ -600,6 +740,14 @@ export function PosPage() {
                 <tr key={item.cart_key}>
                   <td className="td">
                     <div className="max-w-[150px] truncate font-medium text-slate-200">{item.name}</div>
+                    {item.tier_priced && (
+                      <div className="mt-0.5 flex items-center gap-1">
+                        <span className="badge bg-emerald-500/15 text-emerald-300">Wholesale</span>
+                        <span className="text-[10px] text-slate-500 line-through">
+                          {formatCurrency(item.catalog_price, settings)}
+                        </span>
+                      </div>
+                    )}
                     <div className="max-w-[150px] truncate font-mono text-[10px] text-slate-500">
                       {item.type === 'serialized' ? `IMEI/SN ${item.serial_or_sku}` : `SKU ${item.serial_or_sku}`}
                     </div>
@@ -699,15 +847,84 @@ export function PosPage() {
         <div>
           <label className="label">Customer</label>
           <div className="flex gap-2">
-            <CustomerPicker value={customerId} name={customerName} onChange={(id, name, phone) => {
-              setCustomerId(id);
-              setCustomerName(name);
-              setCustomerPhone(phone);
-            }} />
-            <button className="btn-secondary !px-3" title="New customer" onClick={() => setShowCustomerModal(true)}>
+            <CustomerPicker
+              value={customerId}
+              name={customerName}
+              types={posVisibleCustomerTypes(settings)}
+              onChange={(id, name, phone) => {
+                setCustomerId(id);
+                setCustomerName(name);
+                setCustomerPhone(phone);
+                setPosTypeOverride('');
+              }}
+            />
+            <button
+              className="btn-secondary !px-3"
+              title="New customer"
+              onClick={() => {
+                setNewCustomerType(posTypeOverride || 'walk_in');
+                setShowCustomerModal(true);
+              }}
+            >
               <UserIcon className="h-4 w-4" />
             </button>
           </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {posVisibleCustomerTypes(settings).map((type) => {
+              const active = activeType === type;
+              const def = CUSTOMER_TYPES.find((t) => t.value === type)!;
+              return (
+                <button
+                  key={type}
+                  onClick={() => setPosTypeOverride(active && customerId ? '' : type)}
+                  title={def.hint}
+                  className={`badge min-h-[40px] border px-2.5 text-[11px] transition-colors ${
+                    active ? `border-emerald-500 ${def.badge}` : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {def.label}
+                </button>
+              );
+            })}
+          </div>
+          {activeType !== 'walk_in' && (
+            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+              <span className={`badge ${customerTypeBadge(activeType)}`}>{customerTypeLabel(activeType)}</span>
+              {customerTypeDef(activeType)?.hint}
+            </p>
+          )}
+          {customerBehavior.invoice_required && (
+            <p className="mt-2 flex items-start gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 p-2 text-[11px] text-violet-300">
+              <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                Corporate sale — the receipt opens as an A4 invoice with company and tax details plus store bank
+                details.
+                {activeCustomer?.company_name ? ` Billed to ${activeCustomer.company_name}.` : ''}
+              </span>
+            </p>
+          )}
+          {customerBehavior.delivery_required && (
+            <div className="mt-2 rounded-lg border border-sky-500/40 bg-sky-500/10 p-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-300">
+                <Truck className="h-3.5 w-3.5" /> Delivery
+              </div>
+              {activeCustomer?.delivery_address ? (
+                <p className="mt-1 text-[11px] text-slate-300">{activeCustomer.delivery_address}</p>
+              ) : (
+                <p className="mt-1 text-[11px] text-slate-500">No saved delivery address — add it on the customer.</p>
+              )}
+              <label className="label mt-2 !text-[10px]">Dispatch fee</label>
+              <input
+                className="input !py-1.5 text-sm"
+                type="number"
+                min={0}
+                step={0.01}
+                value={dispatchFee}
+                onChange={(e) => setDispatchFee(e.target.value)}
+                placeholder="0"
+              />
+            </div>
+          )}
           {creditMode && (
             <input
               className="input mt-2"
@@ -715,6 +932,18 @@ export function PosPage() {
               value={customerPhone}
               onChange={(e) => setCustomerPhone(e.target.value)}
             />
+          )}
+          {creditMode && creditLimit > 0 && (
+            <p
+              className={`mt-2 text-[11px] ${
+                overCreditLimit ? 'font-semibold text-red-300' : 'text-slate-500'
+              }`}
+            >
+              Credit limit {formatCurrency(creditLimit, settings)} · outstanding{' '}
+              {formatCurrency(outstandingCredit, settings)} · available{' '}
+              {formatCurrency(Math.max(creditHeadroom, 0), settings)}
+              {overCreditLimit && ` — this sale exceeds it by ${formatCurrency(remaining - creditHeadroom, settings)}`}
+            </p>
           )}
         </div>
       </div>
@@ -977,20 +1206,38 @@ export function PosPage() {
               )}
             </div>
           )}
-          <div className="mt-3 flex gap-2 overflow-x-auto whitespace-nowrap no-scrollbar">
-            {['All', 'Devices', ...categories].map((category) => (
-              <button
-                key={category}
-                onClick={() => setBrowseCategory(category)}
-                className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  browseCategory === category
-                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
-                    : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {category}
-              </button>
-            ))}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto whitespace-nowrap no-scrollbar">
+              {browseTabs.map((tab) => {
+                const count = inStockOnly ? tab.in_stock : tab.total;
+                const active = browseCategory === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    onClick={() => setBrowseCategory(tab.key)}
+                    className={`badge min-h-[40px] shrink-0 border px-3 text-xs transition-colors ${
+                      active
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                        : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                    <span className={active ? 'text-emerald-400/80' : 'text-slate-500'}>({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              onClick={() => setInStockOnly((v) => !v)}
+              className={`badge min-h-[40px] shrink-0 border px-3 text-xs transition-colors ${
+                inStockOnly
+                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                  : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+              }`}
+              title="Show categories even when everything is sold out"
+            >
+              <Package className="h-3.5 w-3.5" /> In Stock Only
+            </button>
           </div>
         </div>
 
@@ -999,7 +1246,9 @@ export function PosPage() {
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-200">
                 {browseCategory === 'Devices'
-                  ? 'Devices in stock'
+                  ? inStockOnly
+                    ? 'Devices in stock'
+                    : 'All devices'
                   : browseCategory === 'All'
                     ? 'Browse products'
                     : browseCategory}
@@ -1010,7 +1259,9 @@ export function PosPage() {
             </div>
             {browseCells.products.length === 0 && browseCells.units.length === 0 ? (
               <p className="rounded-lg border border-dashed border-navy-600 px-4 py-8 text-center text-xs text-slate-500">
-                Nothing in stock here — scan or search for an item instead.
+                {inStockOnly
+                  ? 'Nothing in stock here — turn off In Stock Only, or scan or search for an item instead.'
+                  : 'No stock records in this category yet — add it from Inventory.'}
               </p>
             ) : (
               <>
@@ -1061,9 +1312,13 @@ export function PosPage() {
                         <div className="truncate text-sm font-semibold text-slate-200">{product.name}</div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           <span className="truncate font-mono text-[10px] text-sky-400">{product.sku}</span>
-                          <span className="shrink-0 text-[10px] text-slate-500">
-                            {product.quantity_on_hand} in stock
-                          </span>
+                          {product.quantity_on_hand > 0 ? (
+                            <span className="shrink-0 text-[10px] text-slate-500">
+                              {product.quantity_on_hand} in stock
+                            </span>
+                          ) : (
+                            <span className="badge shrink-0 bg-red-500/15 text-red-300">Out of stock</span>
+                          )}
                         </div>
                       </div>
                       <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">
@@ -1149,15 +1404,19 @@ export function PosPage() {
         open={showCustomerModal}
         name={newCustomerName}
         phone={newCustomerPhone}
+        type={newCustomerType}
         onName={setNewCustomerName}
         onPhone={setNewCustomerPhone}
+        onType={setNewCustomerType}
         onClose={() => setShowCustomerModal(false)}
         onCreated={(customer) => {
           setCustomerId(customer.id);
           setCustomerName(customer.name);
           setCustomerPhone(customer.phone ?? '');
+          setPosTypeOverride('');
           setNewCustomerName('');
           setNewCustomerPhone('');
+          setNewCustomerType('walk_in');
           setShowCustomerModal(false);
         }}
       />
@@ -1465,13 +1724,18 @@ function ManagerPinModal({
 function CustomerPicker({
   value,
   name,
+  types,
   onChange,
 }: {
   value: string;
   name: string;
+  types: CustomerType[];
   onChange: (id: string, name: string, phone: string) => void;
 }) {
   const customers = useLiveQuery(() => db.customers.orderBy('name').toArray(), [], []);
+  // Types the owner enabled in Settings stay available; a saved customer keeps its own tag either way.
+  const visible = new Set(types);
+  const options = customers.filter((c) => !c.customer_type || visible.has(c.customer_type));
   return (
     <select
       className="input"
@@ -1482,10 +1746,11 @@ function CustomerPicker({
       }}
     >
       <option value="">{name || 'Walk-in customer'}</option>
-      {customers.map((customer) => (
+      {options.map((customer) => (
         <option key={customer.id} value={customer.id}>
           {customer.name}
           {customer.phone ? ` — ${customer.phone}` : ''}
+          {customer.customer_type ? ` · ${customerTypeLabel(customer.customer_type)}` : ''}
         </option>
       ))}
     </select>
@@ -1496,20 +1761,27 @@ interface CustomerModalProps {
   open: boolean;
   name: string;
   phone: string;
+  type: CustomerType;
   onName: (value: string) => void;
   onPhone: (value: string) => void;
+  onType: (value: CustomerType) => void;
   onClose: () => void;
   onCreated: (customer: { id: string; name: string; phone?: string }) => void;
 }
 
-function CustomerModal({ open, name, phone, onName, onPhone, onClose, onCreated }: CustomerModalProps) {
+function CustomerModal({ open, name, phone, type, onName, onPhone, onType, onClose, onCreated }: CustomerModalProps) {
   const [busy, setBusy] = useState(false);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!name.trim()) return;
     setBusy(true);
     try {
-      const customer = await createCustomer({ name: name.trim(), phone: phone.trim() || undefined });
+      const customer = await createCustomer({
+        name: name.trim(),
+        phone: phone.trim() || undefined,
+        customer_type: type,
+        default_price_tier: customerTypeDef(type)?.price_tier ?? 'retail',
+      });
       onCreated(customer);
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not create customer');
@@ -1542,6 +1814,17 @@ function CustomerModal({ open, name, phone, onName, onPhone, onClose, onCreated 
           <div>
             <label className="label">Phone</label>
             <input className="input" value={phone} onChange={(e) => onPhone(e.target.value)} />
+          </div>
+          <div>
+            <label className="label">Customer Type</label>
+            <select className="input" value={type} onChange={(e) => onType(e.target.value as CustomerType)}>
+              {CUSTOMER_TYPES.map((def) => (
+                <option key={def.value} value={def.value}>
+                  {def.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">{customerTypeDef(type)?.hint}</p>
           </div>
         </div>
       </form>

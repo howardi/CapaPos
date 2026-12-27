@@ -7,7 +7,9 @@ import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import type { ReturnedItem, Sale, SaleItem } from '../lib/types';
+import type { CustomerType, ReturnedItem, Sale, SaleItem } from '../lib/types';
+import { customerTypeBadge, customerTypeLabel } from '../lib/customerTypes';
+import { CustomerTypeChips } from './CustomersPage';
 import { formatDateTime } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
@@ -19,21 +21,34 @@ export function SalesPage() {
   
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'returned'>('all');
+  const [typeFilter, setTypeFilter] = useState<CustomerType | 'all'>('all');
   const [viewing, setViewing] = useState<Sale | null>(null);
   const [returning, setReturning] = useState<Sale | null>(null);
 
   const sales = useLiveQuery(() => db.sales.orderBy('created_at').reverse().toArray(), [], []);
 
+  const typeCounts = useMemo(() => {
+    const counts = new Map<CustomerType, number>();
+    for (const sale of sales) {
+      const type = sale.customer_type ?? 'walk_in';
+      counts.set(type, (counts.get(type) ?? 0) + 1);
+    }
+    return counts;
+  }, [sales]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return sales.filter((sale) => {
       if (statusFilter !== 'all' && sale.status !== statusFilter) return false;
+      if (typeFilter !== 'all' && (sale.customer_type ?? 'walk_in') !== typeFilter) return false;
       if (!q) return true;
       const hay =
-        `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.items.map((i) => i.serial_or_sku).join(' ')}`.toLowerCase();
+        `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.company_name ?? ''} ${sale.items
+          .map((i) => i.serial_or_sku)
+          .join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [sales, search, statusFilter]);
+  }, [sales, search, statusFilter, typeFilter]);
 
   const columns: Column<Sale>[] = [
     {
@@ -49,6 +64,20 @@ export function SalesPage() {
       render: (sale) => <span className="text-xs">{formatDateTime(sale.created_at)}</span>,
     },
     { key: 'customer', header: 'Customer', render: (sale) => sale.customer_name ?? 'Walk-in' },
+    {
+      key: 'type',
+      header: 'Type',
+      nowrap: true,
+      render: (sale) => {
+        const type = sale.customer_type ?? 'walk_in';
+        return (
+          <span className={`badge ${customerTypeBadge(type)}`}>
+            {customerTypeLabel(type)}
+            {sale.price_tier === 'wholesale' && <span className="ml-1 text-[9px] opacity-80">• WS</span>}
+          </span>
+        );
+      },
+    },
     {
       key: 'items',
       header: 'Items',
@@ -123,7 +152,7 @@ export function SalesPage() {
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
           <input
             className="input w-full pl-9"
-            placeholder="Receipt, IMEI or customer…"
+            placeholder="Receipt, IMEI, company or customer…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -137,11 +166,15 @@ export function SalesPage() {
         <span className="text-xs text-slate-500">{filtered.length} sale{filtered.length === 1 ? '' : 's'}</span>
       </div>
 
+      <div className="border-b border-navy-700 px-3 py-2">
+        <CustomerTypeChips counts={typeCounts} value={typeFilter} onChange={setTypeFilter} />
+      </div>
+
       <ResponsiveTable
         data={filtered}
         columns={columns}
         rowKey={(sale) => sale.id}
-        minWidth="820px"
+        minWidth="920px"
         emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">No sales match the current filters.</p>}
         mobileCard={(sale) => (
           <div>
@@ -161,6 +194,18 @@ export function SalesPage() {
             <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
               <span className="text-slate-500">Customer</span>
               <span className="truncate text-right text-slate-300">{sale.customer_name ?? 'Walk-in'}</span>
+              <span className="text-slate-500">Type</span>
+              <span className="text-right">
+                <span className={`badge ${customerTypeBadge(sale.customer_type ?? 'walk_in')}`}>
+                  {customerTypeLabel(sale.customer_type ?? 'walk_in')}
+                </span>
+              </span>
+              {sale.company_name && (
+                <>
+                  <span className="text-slate-500">Company</span>
+                  <span className="truncate text-right text-slate-300">{sale.company_name}</span>
+                </>
+              )}
               <span className="text-slate-500">Items</span>
               <span className="truncate text-right text-slate-300">
                 {sale.items.map((item) => `${item.qty}× ${item.name}`).join(', ')}
@@ -219,10 +264,33 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
         </p>
         <p className="text-slate-400">
           Customer: <span className="text-slate-200">{sale.customer_name ?? 'Walk-in'}</span>
+          <span className={`badge ml-2 ${customerTypeBadge(sale.customer_type ?? 'walk_in')}`}>
+            {customerTypeLabel(sale.customer_type ?? 'walk_in')}
+          </span>
         </p>
         <p className="text-slate-400">
           Status: <span className="text-slate-200">{sale.status}</span>
         </p>
+        {sale.company_name && (
+          <p className="text-slate-400">
+            Company: <span className="text-slate-200">{sale.company_name}</span>
+          </p>
+        )}
+        {sale.customer_tax_reg_no && (
+          <p className="text-slate-400">
+            Tax Reg No: <span className="font-mono text-slate-200">{sale.customer_tax_reg_no}</span>
+          </p>
+        )}
+        {sale.price_tier === 'wholesale' && (
+          <p className="text-slate-400">
+            Price tier: <span className="badge bg-emerald-500/15 text-emerald-300">Wholesale</span>
+          </p>
+        )}
+        {sale.delivery_address && (
+          <p className="text-slate-400">
+            Deliver to: <span className="text-slate-200">{sale.delivery_address}</span>
+          </p>
+        )}
       </div>
       {phone && (
         <div className="mb-3 flex justify-end">
@@ -274,6 +342,12 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
             <span>-{formatCurrency(sale.discount_amount, settings)}</span>
           </div>
         )}
+        {sale.dispatch_fee ? (
+          <div className="flex justify-between text-sky-300">
+            <span>Dispatch fee</span>
+            <span>{formatCurrency(sale.dispatch_fee, settings)}</span>
+          </div>
+        ) : null}
         <div className="flex justify-between font-bold text-slate-100">
           <span>Total</span>
           <span>{formatCurrency(sale.total, settings)}</span>

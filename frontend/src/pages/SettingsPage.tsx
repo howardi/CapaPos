@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CreditCard, Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, Store, Sun, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { CreditCard, Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
+import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { uuid } from '../lib/utils';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -19,7 +20,7 @@ import { DEFAULT_PRINT_SETTINGS, CURRENCIES } from '../lib/types';
 import type { BankAccount, CommissionRule, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail' | 'billing'>('store');
+  const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail' | 'customers' | 'billing'>('store');
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[54rem]">
@@ -64,6 +65,14 @@ export function SettingsPage() {
           <ShieldAlert className="h-4 w-4" /> Retail &amp; Safety
         </button>
         <button
+          onClick={() => setTab('customers')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'customers' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Tags className="h-4 w-4" /> Customer Types
+        </button>
+        <button
           onClick={() => setTab('users')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
             tab === 'users' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
@@ -93,6 +102,8 @@ export function SettingsPage() {
         <AppearanceForm />
       ) : tab === 'retail' ? (
         <RetailSafetyForm />
+      ) : tab === 'customers' ? (
+        <CustomerTypesForm />
       ) : tab === 'billing' ? (
         <SubscriptionPage />
       ) : (
@@ -738,6 +749,172 @@ function RetailSafetyForm() {
       <div className="flex justify-end border-t border-navy-700 pt-4">
         <button type="submit" className="btn-primary" disabled={busy}>
           <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Safety Settings'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function CustomerTypesForm() {
+  const { settings, refreshSettings, user } = useAuth();
+  const { toast } = useToast();
+  const canManage = user!.role === 'owner_admin';
+  const [visible, setVisible] = useState<Record<string, boolean>>(() => ({
+    ...defaultPosCustomerTypes(),
+    ...(settings.customer_types ?? {}),
+  }));
+  const [wholesaleMargin, setWholesaleMargin] = useState(String(settings.wholesale_margin_pct ?? 15));
+  const [dispatchFee, setDispatchFee] = useState(String(settings.dispatch_fee_default ?? 0));
+  const [busy, setBusy] = useState(false);
+
+  const enabledCount = CUSTOMER_TYPES.filter((t) => visible[t.value] !== false).length;
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const nextTypes = Object.fromEntries(
+        CUSTOMER_TYPES.map((t) => [t.value, visible[t.value] !== false]),
+      ) as StoreSettings['customer_types'];
+      await updateSettings({
+        customer_types: nextTypes,
+        wholesale_margin_pct: Math.min(100, Math.max(0, Number(wholesaleMargin) || 0)),
+        dispatch_fee_default: Math.max(0, Number(dispatchFee) || 0),
+      });
+      await logAudit({
+        action: 'customer_types_updated',
+        entity_type: 'settings',
+        entity_id: settings.id,
+        before: {
+          visible: posVisibleCustomerTypes(settings),
+          wholesale_margin_pct: settings.wholesale_margin_pct ?? 15,
+          dispatch_fee_default: settings.dispatch_fee_default ?? 0,
+        },
+        after: {
+          visible: Object.entries(nextTypes ?? {})
+            .filter(([, on]) => on)
+            .map(([name]) => name),
+          wholesale_margin_pct: Number(wholesaleMargin) || 0,
+          dispatch_fee_default: Number(dispatchFee) || 0,
+        },
+        actorId: user!.id,
+        actorName: user!.display_name,
+      });
+      await refreshSettings();
+      toast('success', 'Customer type rules saved — POS picks them up immediately');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save customer type settings');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="card space-y-5 p-5">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-200">Customer Types &amp; Pricing Rules</h3>
+        <p className="mt-1 text-xs text-slate-400">
+          Choose which buyer types cashiers can pick at the counter, and how each one prices. Hidden types stay on
+          existing customer records — they just stop appearing as POS shortcuts.
+        </p>
+        {!canManage && (
+          <p className="badge mt-2 bg-amber-500/15 text-amber-300">
+            <ShieldAlert className="h-3 w-3" /> Only the store owner can change these rules
+          </p>
+        )}
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <label className="label">Wholesale margin over cost (%)</label>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step="0.5"
+            className="input"
+            disabled={!canManage}
+            value={wholesaleMargin}
+            onChange={(e) => setWholesaleMargin(e.target.value)}
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Dealer, sub-dealer, repair-tech and staff sales are suggested at cost + this margin, capped at the
+            retail price. Cashiers can always override the line price.
+          </p>
+        </div>
+        <div>
+          <label className="label">Default dispatch fee</label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            className="input"
+            disabled={!canManage}
+            value={dispatchFee}
+            onChange={(e) => setDispatchFee(e.target.value)}
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Pre-filled when an online-order sale is rung up. Editable per sale, and added to the receipt total.
+          </p>
+        </div>
+      </div>
+
+      <div>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Types available in POS</h4>
+          <span className="text-[11px] text-slate-500">{enabledCount} of {CUSTOMER_TYPES.length} shown</span>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {CUSTOMER_TYPES.map((type) => {
+            const on = visible[type.value] !== false;
+            const flags = [
+              type.behavior.wholesale_price && 'Wholesale price',
+              type.behavior.credit_allowed && 'Credit / installments',
+              type.behavior.invoice_required && 'A4 invoice',
+              type.behavior.delivery_required && 'Delivery + dispatch fee',
+              type.behavior.fast_checkout && 'Fast checkout',
+            ].filter(Boolean) as string[];
+            return (
+              <label
+                key={type.value}
+                className={`flex min-h-[40px] cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors ${
+                  on ? 'border-emerald-500/40 bg-navy-800' : 'border-navy-600 bg-navy-850 opacity-70'
+                } ${canManage ? '' : 'cursor-not-allowed'}`}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-emerald-500"
+                  disabled={!canManage}
+                  checked={on}
+                  onChange={(e) => setVisible({ ...visible, [type.value]: e.target.checked })}
+                />
+                <span className="min-w-0">
+                  <span className={`badge ${type.badge}`}>{type.label}</span>
+                  <span className="mt-1 block text-[11px] leading-snug text-slate-500">{type.hint}</span>
+                  {flags.length > 0 && (
+                    <span className="mt-1.5 flex flex-wrap gap-1">
+                      {flags.map((flag) => (
+                        <span key={flag} className="rounded bg-navy-700 px-1.5 py-0.5 text-[10px] text-slate-400">
+                          {flag}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        {enabledCount === 0 && (
+          <p className="mt-2 text-xs text-amber-300">
+            Every type is hidden, so the POS type bar will show only “Walk-in”. Select at least one buyer type.
+          </p>
+        )}
+      </div>
+
+      <div className="flex justify-end border-t border-navy-700 pt-4">
+        <button type="submit" className="btn-primary" disabled={busy || !canManage}>
+          <Save className="h-4 w-4" /> {busy ? 'Saving…' : 'Save Customer Type Rules'}
         </button>
       </div>
     </form>

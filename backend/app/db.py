@@ -91,3 +91,5 @@ async def ensure_indexes() -> None:
     await db.cash_drawer_shifts.create_index("status")
     await db.cash_drawer_shifts.create_index("created_at")
     await db.cash_drawer_shifts.create_index("updated_at")
+    await db.customers.create_index("customer_type")
+    await db.customers.create_index([("tenant_id", 1), ("customer_type", 1)], sparse=True)

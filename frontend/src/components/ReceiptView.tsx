@@ -4,6 +4,7 @@ import { StoreHeader } from './StoreHeader';
 import { formatDate, formatDateTime, warrantyExpiry } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
+import { customerTypeLabel } from '../lib/customerTypes';
 import type { PrintSettings, ReceiptFormat, ReceiptPaperSize, ReceiptTemplate, Sale, StoreSettings } from '../lib/types';
 
 interface ReceiptViewProps {
@@ -86,8 +87,13 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
   const bankAccounts = (store.bank_accounts ?? [])
     .filter((account) => account.show_on_receipt && account.bank_name.trim() && account.account_number.trim())
     .sort((a, b) => Number(b.is_default) - Number(a.is_default));
+  const isCorporateInvoice = sale.customer_type === 'corporate';
   const showBank =
-    printShowBank && bankAccounts.length > 0 && (!print.show_bank_only_for_transfer_or_credit || isTransferOrCreditSale);
+    (printShowBank || (isCorporateInvoice && fmt === 'invoice_a4')) &&
+    bankAccounts.length > 0 &&
+    (!print.show_bank_only_for_transfer_or_credit || isTransferOrCreditSale || isCorporateInvoice);
+  const showBillTo =
+    Boolean(sale.company_name || sale.customer_tax_reg_no || sale.delivery_address || isCorporateInvoice);
 
   const containerStyle: React.CSSProperties = {
     fontSize,
@@ -122,7 +128,14 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
       <div>Receipt: {sale.receipt_no}</div>
       <div>Date: {formatDateTime(sale.created_at)}</div>
       {print.show_cashier_name && <div>Cashier: {sale.sold_by_name ?? '—'}</div>}
-      {print.show_customer_info && sale.customer_name && <div>Customer: {sale.customer_name}</div>}
+      {print.show_customer_info && sale.customer_name && (
+        <div>
+          Customer: {sale.customer_name}
+          {sale.customer_type ? ` (${customerTypeLabel(sale.customer_type)})` : ''}
+        </div>
+      )}
+      {print.show_customer_info && sale.company_name && <div>Company: {sale.company_name}</div>}
+      {print.show_customer_info && sale.customer_tax_reg_no && <div>Tax Reg: {sale.customer_tax_reg_no}</div>}
     </>
   );
 
@@ -189,6 +202,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             `Discount${sale.discount_type === 'percent' ? ` (${sale.discount_value}%)` : ''}`,
             `-${formatCurrency(sale.discount_amount, money)}`,
           )}
+        {sale.dispatch_fee ? line('Dispatch fee', formatCurrency(sale.dispatch_fee, money)) : null}
         {line('TOTAL', formatCurrency(sale.total, money), true, Math.round(fontSize * 1.2))}
         {divider}
         {sale.payments.map((payment, index) => (
@@ -269,15 +283,54 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         accentColor={accent}
         right={
           <>
-            <div style={{ fontWeight: 'bold', fontSize: fontSize + 2, letterSpacing: 1 }}>RECEIPT</div>
+            <div style={{ fontWeight: 'bold', fontSize: fontSize + 2, letterSpacing: 1 }}>
+              {isCorporateInvoice ? 'INVOICE' : 'RECEIPT'}
+            </div>
             <div>No: {sale.receipt_no}</div>
             <div>{formatDateTime(sale.created_at)}</div>
             <div>{store.branch_name}</div>
             {print.show_cashier_name && <div>Cashier: {sale.sold_by_name ?? '—'}</div>}
-            {print.show_customer_info && sale.customer_name && <div>Customer: {sale.customer_name}</div>}
+            {print.show_customer_info && sale.customer_name && (
+              <div>
+                Customer: {sale.customer_name}
+                {sale.customer_type ? ` (${customerTypeLabel(sale.customer_type)})` : ''}
+              </div>
+            )}
           </>
         }
       />
+
+      {showBillTo && (
+        <div
+          style={{
+            display: 'flex',
+            gap: 16,
+            flexWrap: 'wrap',
+            marginTop: 10,
+            border: `1px solid ${accent}`,
+            borderRadius: 4,
+            padding: '7px 10px',
+          }}
+        >
+          <div style={{ minWidth: 180, flex: '1 1 180px' }}>
+            <div style={{ fontWeight: 'bold', fontSize: fontSize - 1, letterSpacing: 0.5, marginBottom: 2 }}>
+              BILLED TO
+            </div>
+            <div style={{ fontWeight: 'bold' }}>{sale.company_name || sale.customer_name || 'Walk-in customer'}</div>
+            {sale.company_name && sale.customer_name && <div>Attn: {sale.customer_name}</div>}
+            {sale.customer_tax_reg_no && <div>Tax Reg No: {sale.customer_tax_reg_no}</div>}
+            {sale.customer_type && <div>Buyer type: {customerTypeLabel(sale.customer_type)}</div>}
+          </div>
+          {sale.delivery_address && (
+            <div style={{ minWidth: 180, flex: '1 1 180px' }}>
+              <div style={{ fontWeight: 'bold', fontSize: fontSize - 1, letterSpacing: 0.5, marginBottom: 2 }}>
+                DELIVER TO
+              </div>
+              <div style={{ whiteSpace: 'pre-line' }}>{sale.delivery_address}</div>
+            </div>
+          )}
+        </div>
+      )}
 
       {template?.top_notice && (
         <div style={{ fontWeight: 'bold', textAlign: 'center', marginTop: 8 }}>{template.top_notice}</div>
@@ -303,6 +356,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
               `Discount${sale.discount_type === 'percent' ? ` (${sale.discount_value}%)` : ''}`,
               `-${formatCurrency(sale.discount_amount, money)}`,
             )}
+          {sale.dispatch_fee ? line('Dispatch fee', formatCurrency(sale.dispatch_fee, money)) : null}
           <div style={{ borderTop: `1px solid ${accent}`, margin: '4px 0' }} />
           {line('TOTAL', formatCurrency(sale.total, money), true, fontSize + 3)}
         </div>

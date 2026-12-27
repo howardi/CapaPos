@@ -1,3 +1,12 @@
+export const CORE_PRODUCT_CATEGORIES = [
+  'Phones',
+  'Laptops',
+  'Tablets',
+  'Audio & Speakers',
+  'Accessories',
+  'Spare Parts',
+];
+
 export const ACCESSORY_CATEGORIES = [
   'Speakers — Bluetooth',
   'Speakers — Soundbar',
@@ -21,3 +30,7 @@ export const ACCESSORY_CATEGORIES = [
   'Batteries',
   'Other Accessories',
 ];
+
+export const PRODUCT_CATEGORY_SUGGESTIONS = Array.from(
+  new Set([...CORE_PRODUCT_CATEGORIES, ...ACCESSORY_CATEGORIES]),
+);

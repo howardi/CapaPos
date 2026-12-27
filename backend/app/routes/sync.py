@@ -8,6 +8,7 @@ from ..audit import log_audit
 from ..db import get_db
 from ..models import SyncEventIn, SyncPushIn, SyncPushOut, SyncPushResult
 from ..security import current_user, new_id, now_iso
+from .billing import resolve_tenant_id
 
 logger = logging.getLogger("capapos.sync")
 
@@ -623,6 +624,54 @@ async def _apply_purchase_order(
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
+CUSTOMER_TYPES = {
+    "walk_in", "regular", "dealer", "sub_dealer", "corporate",
+    "credit", "repair_tech", "online_order", "vip", "staff",
+}
+PRICE_TIERS = {"retail", "wholesale"}
+
+
+def default_customer_types() -> dict[str, bool]:
+    """POS shows every structured customer type until the owner hides some."""
+    return {name: True for name in sorted(CUSTOMER_TYPES)}
+
+
+async def _apply_customer(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    """Structured customer records: normalised type/tier, tenant-scoped, server-rounded limit."""
+    customer_id = payload.get("id")
+    if not customer_id:
+        return _conflict(event.client_event_id, "Customer is missing 'id'")
+    if not (payload.get("name") or "").strip():
+        return _conflict(event.client_event_id, "Customer name is required")
+
+    cust_type = payload.get("customer_type") or "walk_in"
+    if cust_type not in CUSTOMER_TYPES:
+        return _conflict(event.client_event_id, f"Unknown customer type: {cust_type}")
+    tier = payload.get("default_price_tier") or "retail"
+    if tier not in PRICE_TIERS:
+        return _conflict(event.client_event_id, f"Unknown price tier: {tier}")
+    try:
+        credit_limit = round(float(payload.get("credit_limit") or 0), 2)
+    except (TypeError, ValueError):
+        return _conflict(event.client_event_id, "Credit limit must be a number")
+
+    payload = {
+        **payload,
+        "customer_type": cust_type,
+        "default_price_tier": tier,
+        "credit_limit": max(credit_limit, 0.0),
+        "tenant_id": payload.get("tenant_id") or await resolve_tenant_id(db, user),
+    }
+    ok, message = await _upsert_with_staleness(db, "customers", payload)
+    return (
+        SyncPushResult(client_event_id=event.client_event_id, status="applied")
+        if ok
+        else _conflict(event.client_event_id, message)
+    )
+
+
 async def _apply_expense(
     db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
 ) -> SyncPushResult:
@@ -756,12 +805,7 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                     else _conflict(event.client_event_id, message)
                 )
             elif event.entity_type == "customer":
-                ok, message = await _upsert_with_staleness(db, "customers", payload)
-                result = (
-                    SyncPushResult(client_event_id=event.client_event_id, status="applied")
-                    if ok
-                    else _conflict(event.client_event_id, message)
-                )
+                result = await _apply_customer(db, event, payload, user)
             elif event.entity_type == "transfer":
                 ok, message = await _upsert_with_staleness(db, "transfers", payload)
                 result = (
@@ -770,6 +814,11 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                     else _conflict(event.client_event_id, message)
                 )
             elif event.entity_type == "settings":
+                payload = {
+                    **payload,
+                    "tenant_id": payload.get("tenant_id") or await resolve_tenant_id(db, user),
+                    "customer_types": payload.get("customer_types") or default_customer_types(),
+                }
                 ok, message = await _upsert_with_staleness(db, "settings", payload)
                 result = (
                     SyncPushResult(client_event_id=event.client_event_id, status="applied")
@@ -885,18 +934,27 @@ async def sync_pull(
     db = get_db()
     since = _parse_since(since)
 
-    async def _fetch(collection: str, ts_field: str = "updated_at") -> list[dict[str, Any]]:
+    async def _fetch(
+        collection: str, ts_field: str = "updated_at", extra: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        query: dict[str, Any] = dict(extra or {})
+        if since:
+            query[ts_field] = {"$gt": since}
         docs = []
-        cursor = db[collection].find({ts_field: {"$gt": since}} if since else {})
+        cursor = db[collection].find(query)
         async for doc in cursor:
             doc.pop("_id", None)
             docs.append(doc)
         return docs
 
+    # Customer records carry a tenant stamp, so reads stay inside the caller's tenant.
+    # Records written before tenant stamping existed remain visible to avoid dropping stock.
+    tenant_filter = {"$or": [{"tenant_id": await resolve_tenant_id(db, user)}, {"tenant_id": {"$exists": False}}]}
+
     products = await _fetch("products")
     serialized_units = await _fetch("serialized_units")
     sales = await _fetch("sales")
-    customers = await _fetch("customers")
+    customers = await _fetch("customers", extra=tenant_filter)
     stock_ledger = await _fetch("stock_ledger", ts_field="created_at")
     settings = await _fetch("settings")
     transfers = await _fetch("transfers")

@@ -1,13 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Phone, Plus, Repeat, Search, UserPlus, Users } from 'lucide-react';
-import { createCustomer, db, updateCustomer } from '../db/dexie';
+import { createCustomer, db, round2, updateCustomer } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import type { Customer, TradeInDetail } from '../lib/types';
+import type { Customer, CustomerType, PriceTier, TradeInDetail } from '../lib/types';
+import {
+  CUSTOMER_TYPES,
+  behaviorFor,
+  customerTypeBadge,
+  customerTypeDef,
+  customerTypeLabel,
+} from '../lib/customerTypes';
 import { formatDate, formatDateTime, warrantyStatus } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 
@@ -19,7 +26,8 @@ interface TradeInRow extends TradeInDetail {
 export function CustomersPage() {
   const { settings } = useAuth();
   const { toast } = useToast();
-    const [search, setSearch] = useState('');
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<CustomerType | 'all'>('all');
   const [selected, setSelected] = useState<Customer | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
@@ -28,11 +36,23 @@ export function CustomersPage() {
   const sales = useLiveQuery(() => db.sales.toArray(), [], []);
   const units = useLiveQuery(() => db.serialized_units.toArray(), [], []);
 
+  const typeCounts = useMemo(() => {
+    const counts = new Map<CustomerType, number>();
+    for (const customer of customers) {
+      const type = customer.customer_type ?? 'walk_in';
+      counts.set(type, (counts.get(type) ?? 0) + 1);
+    }
+    return counts;
+  }, [customers]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return customers;
-    return customers.filter((c) => `${c.name} ${c.phone ?? ''} ${c.email ?? ''}`.toLowerCase().includes(q));
-  }, [customers, search]);
+    return customers.filter((c) => {
+      if (typeFilter !== 'all' && (c.customer_type ?? 'walk_in') !== typeFilter) return false;
+      if (!q) return true;
+      return `${c.name} ${c.phone ?? ''} ${c.email ?? ''} ${c.company_name ?? ''}`.toLowerCase().includes(q);
+    });
+  }, [customers, search, typeFilter]);
 
   const summary = useMemo(() => {
     return new Map(
@@ -105,6 +125,15 @@ export function CustomersPage() {
         ),
     },
     {
+      key: 'type',
+      header: 'Type',
+      render: (customer) => (
+        <span className={`badge ${customerTypeBadge(customer.customer_type)}`}>
+          {customerTypeLabel(customer.customer_type)}
+        </span>
+      ),
+    },
+    {
       key: 'devices',
       header: 'Devices',
       align: 'right',
@@ -146,7 +175,7 @@ export function CustomersPage() {
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
             <input
               className="input w-full py-2 pl-9 sm:w-80"
-              placeholder="Search name / phone / email…"
+              placeholder="Search name / phone / email / company…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -154,6 +183,9 @@ export function CustomersPage() {
           <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
             <Plus className="h-4 w-4" /> Add Customer
           </button>
+        </div>
+        <div className="border-b border-navy-700 px-3 pb-2 pt-2">
+          <CustomerTypeChips counts={typeCounts} value={typeFilter} onChange={setTypeFilter} />
         </div>
 
         <ResponsiveTable
@@ -169,6 +201,14 @@ export function CustomersPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-slate-100">{customer.name}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span className={`badge ${customerTypeBadge(customer.customer_type)}`}>
+                        {customerTypeLabel(customer.customer_type)}
+                      </span>
+                      {customer.company_name && (
+                        <span className="truncate text-[10px] text-slate-500">{customer.company_name}</span>
+                      )}
+                    </div>
                     <div className="mt-0.5 truncate text-[11px] text-slate-500">
                       {customer.phone || 'No phone'}
                       {customer.email ? ` • ${customer.email}` : ''}
@@ -216,6 +256,54 @@ export function CustomersPage() {
   );
 }
 
+export function CustomerTypeChips({
+  counts,
+  value,
+  onChange,
+}: {
+  counts: Map<CustomerType, number>;
+  value: CustomerType | 'all';
+  onChange: (value: CustomerType | 'all') => void;
+}) {
+  const chips = CUSTOMER_TYPES.filter((type) => (counts.get(type.value) ?? 0) > 0);
+  return (
+    <div className="flex gap-2 overflow-x-auto whitespace-nowrap no-scrollbar pb-1">
+      <button
+        onClick={() => onChange('all')}
+        className={`badge min-h-[40px] shrink-0 border px-3 text-xs transition-colors ${
+          value === 'all'
+            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+            : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+        }`}
+      >
+        All Types
+        <span className="text-[10px] opacity-70">{sumCounts(counts)}</span>
+      </button>
+      {chips.map((type) => {
+        const active = value === type.value;
+        return (
+          <button
+            key={type.value}
+            onClick={() => onChange(active ? 'all' : type.value)}
+            className={`badge min-h-[40px] shrink-0 border px-3 text-xs transition-colors ${
+              active ? 'border-emerald-500 ' + type.badge : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {type.label}
+            <span className="text-[10px] opacity-70">{counts.get(type.value) ?? 0}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function sumCounts(counts: Map<CustomerType, number>): number {
+  let total = 0;
+  for (const value of counts.values()) total += value;
+  return total;
+}
+
 function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer; onClose: () => void; onEdit: () => void }) {
   const { settings } = useAuth();
   
@@ -259,9 +347,25 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
           <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Contact</h3>
           <dl className="space-y-1.5 text-xs">
             <ContactRow label="Name" value={customer.name} />
+            <div className="flex justify-between gap-4 border-b border-navy-800 pb-1">
+              <dt className="text-slate-500">Type</dt>
+              <dd>
+                <span className={`badge ${customerTypeBadge(customer.customer_type)}`}>
+                  {customerTypeLabel(customer.customer_type)}
+                </span>
+              </dd>
+            </div>
             <ContactRow label="Phone" value={customer.phone ?? '—'} />
             <ContactRow label="Email" value={customer.email ?? '—'} />
             <ContactRow label="Address" value={customer.address ?? '—'} />
+            {customer.company_name && <ContactRow label="Company" value={customer.company_name} />}
+            {customer.tax_reg_no && <ContactRow label="Tax Reg No" value={customer.tax_reg_no} />}
+            {customer.delivery_address && <ContactRow label="Delivery" value={customer.delivery_address} />}
+            <ContactRow label="Price tier" value={customer.default_price_tier ?? 'retail'} />
+            <ContactRow
+              label="Credit limit"
+              value={formatCurrency(customer.credit_limit ?? 0, settings)}
+            />
             <ContactRow label="Customer since" value={formatDate(customer.created_at)} />
           </dl>
           <button className="btn-secondary mt-4 w-full !py-1.5 text-xs" onClick={onEdit}>
@@ -426,33 +530,61 @@ function CustomerFormModal({
   onClose: () => void;
   onSaved?: () => void;
 }) {
+  const { settings } = useAuth();
   const [name, setName] = useState(customer?.name ?? '');
   const [phone, setPhone] = useState(customer?.phone ?? '');
   const [email, setEmail] = useState(customer?.email ?? '');
   const [address, setAddress] = useState(customer?.address ?? '');
+  const [customerType, setCustomerType] = useState<CustomerType>(customer?.customer_type ?? 'walk_in');
+  const [companyName, setCompanyName] = useState(customer?.company_name ?? '');
+  const [taxRegNo, setTaxRegNo] = useState(customer?.tax_reg_no ?? '');
+  const [deliveryAddress, setDeliveryAddress] = useState(customer?.delivery_address ?? '');
+  const [priceTier, setPriceTier] = useState<PriceTier>(customer?.default_price_tier ?? 'retail');
+  const [creditLimit, setCreditLimit] = useState(String(customer?.credit_limit ?? ''));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const behavior = behaviorFor(customerType);
+  const def = customerTypeDef(customerType);
+
+  // The modal stays mounted, so every open has to re-seed from the current customer (or nothing).
+  useEffect(() => {
+    if (!open) return;
+    setName(customer?.name ?? '');
+    setPhone(customer?.phone ?? '');
+    setEmail(customer?.email ?? '');
+    setAddress(customer?.address ?? '');
+    setCustomerType(customer?.customer_type ?? 'walk_in');
+    setCompanyName(customer?.company_name ?? '');
+    setTaxRegNo(customer?.tax_reg_no ?? '');
+    setDeliveryAddress(customer?.delivery_address ?? '');
+    setPriceTier(customer?.default_price_tier ?? 'retail');
+    setCreditLimit(String(customer?.credit_limit ?? ''));
+    setError('');
+  }, [open, customer]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError('');
     if (!name.trim()) return setError('Name is required');
     setBusy(true);
+    const fields = {
+      name: name.trim(),
+      phone: phone.trim() || undefined,
+      email: email.trim() || undefined,
+      address: address.trim() || undefined,
+      customer_type: customerType,
+      company_name: companyName.trim() || undefined,
+      tax_reg_no: taxRegNo.trim() || undefined,
+      delivery_address: deliveryAddress.trim() || undefined,
+      default_price_tier: priceTier,
+      credit_limit: round2(Number(creditLimit) || 0),
+    };
     try {
       if (customer) {
-        await updateCustomer(customer.id, {
-          name: name.trim(),
-          phone: phone.trim() || undefined,
-          email: email.trim() || undefined,
-          address: address.trim() || undefined,
-        });
+        await updateCustomer(customer.id, fields);
       } else {
-        await createCustomer({
-          name: name.trim(),
-          phone: phone.trim() || undefined,
-          email: email.trim() || undefined,
-          address: address.trim() || undefined,
-        });
+        await createCustomer(fields);
       }
       onSaved?.();
       onClose();
@@ -496,6 +628,75 @@ function CustomerFormModal({
           <label className="label">Address</label>
           <input className="input" value={address} onChange={(e) => setAddress(e.target.value)} />
         </div>
+        <div>
+          <label className="label">Customer Type</label>
+          <select
+            className="input"
+            value={customerType}
+            onChange={(e) => {
+              const next = e.target.value as CustomerType;
+              setCustomerType(next);
+              setPriceTier(customerTypeDef(next)?.price_tier ?? 'retail');
+            }}
+          >
+            {CUSTOMER_TYPES.map((type) => (
+              <option key={type.value} value={type.value}>
+                {type.label}
+              </option>
+            ))}
+          </select>
+          {def && <p className="mt-1 text-[11px] text-slate-500">{def.hint}</p>}
+        </div>
+        {behavior.invoice_required && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="label">Company Name</label>
+              <input className="input" value={companyName} onChange={(e) => setCompanyName(e.target.value)} />
+            </div>
+            <div>
+              <label className="label">Tax Reg No</label>
+              <input className="input" value={taxRegNo} onChange={(e) => setTaxRegNo(e.target.value)} />
+            </div>
+          </div>
+        )}
+        {behavior.delivery_required && (
+          <div>
+            <label className="label">Delivery Address</label>
+            <textarea
+              className="input min-h-[72px]"
+              value={deliveryAddress}
+              onChange={(e) => setDeliveryAddress(e.target.value)}
+              placeholder="Where should orders be dispatched to?"
+            />
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="label">Default Price Tier</label>
+            <select className="input" value={priceTier} onChange={(e) => setPriceTier(e.target.value as PriceTier)}>
+              <option value="retail">Retail</option>
+              <option value="wholesale">Wholesale</option>
+            </select>
+          </div>
+          <div>
+            <label className="label">Credit Limit</label>
+            <input
+              className="input"
+              type="number"
+              min={0}
+              step="0.01"
+              value={creditLimit}
+              onChange={(e) => setCreditLimit(e.target.value)}
+              placeholder="0"
+            />
+          </div>
+        </div>
+        {behavior.credit_allowed && Number(creditLimit) > 0 && (
+          <p className="text-[11px] text-slate-500">
+            POS warns the cashier when a credit sale pushes this customer past{' '}
+            {formatCurrency(Number(creditLimit) || 0, settings)}.
+          </p>
+        )}
         {error && <p className="text-xs text-red-300">{error}</p>}
       </form>
     </Modal>

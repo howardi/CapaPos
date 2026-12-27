@@ -38,7 +38,7 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LabelModal, type LabelData } from '../components/LabelModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import { ACCESSORY_CATEGORIES } from '../lib/categories';
+import { CORE_PRODUCT_CATEGORIES, PRODUCT_CATEGORY_SUGGESTIONS } from '../lib/categories';
 import { unitModelKey, useLowStockAlerts, type LowStockAlert } from '../lib/lowStock';
 import type { CarrierLock, Product, SerializedUnit, UnitCondition } from '../lib/types';
 import { formatDateTime } from '../lib/utils';
@@ -1238,7 +1238,7 @@ function AccessoriesTab() {
 
   const categoryOptions = useMemo(() => {
     const existing = new Set((products ?? []).map((p) => p.category).filter(Boolean));
-    return Array.from(new Set([...ACCESSORY_CATEGORIES, ...existing])).sort();
+    return Array.from(new Set([...PRODUCT_CATEGORY_SUGGESTIONS, ...existing])).sort();
   }, [products]);
 
   const filtered = useMemo(() => {
@@ -1491,6 +1491,27 @@ function AccessoriesTab() {
   );
 }
 
+function CategoryChips({ value, onPick }: { value: string; onPick: (category: string) => void }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {CORE_PRODUCT_CATEGORIES.map((option) => (
+        <button
+          key={option}
+          type="button"
+          onClick={() => onPick(option)}
+          className={`badge min-h-[40px] shrink-0 border px-2.5 text-[11px] ${
+            value === option
+              ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+              : 'border-navy-600 bg-navy-800 text-slate-400'
+          }`}
+        >
+          {option}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { settings } = useAuth();
   const { toast } = useToast();
@@ -1580,16 +1601,17 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
           <label className="label">Category</label>
           <input
             className="input"
-            list="accessory-categories-add"
+            list="product-categories-add"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
             placeholder="Chargers"
           />
-          <datalist id="accessory-categories-add">
-            {ACCESSORY_CATEGORIES.map((option) => (
+          <datalist id="product-categories-add">
+            {PRODUCT_CATEGORY_SUGGESTIONS.map((option) => (
               <option key={option} value={option} />
             ))}
           </datalist>
+          <CategoryChips value={category} onPick={setCategory} />
         </div>
         <div>
           <label className="label">Compatible models (comma-separated)</label>
@@ -1688,12 +1710,13 @@ function EditAccessoryModal({
         </div>
         <div>
           <label className="label">Category</label>
-          <input className="input" list="accessory-categories-edit" value={category} onChange={(e) => setCategory(e.target.value)} />
-          <datalist id="accessory-categories-edit">
-            {ACCESSORY_CATEGORIES.map((option) => (
+          <input className="input" list="product-categories-edit" value={category} onChange={(e) => setCategory(e.target.value)} />
+          <datalist id="product-categories-edit">
+            {PRODUCT_CATEGORY_SUGGESTIONS.map((option) => (
               <option key={option} value={option} />
             ))}
           </datalist>
+          <CategoryChips value={category} onPick={setCategory} />
         </div>
         <div>
           <label className="label">Compatible models</label>
