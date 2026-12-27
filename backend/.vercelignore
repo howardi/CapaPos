@@ -1,0 +1,10 @@
+.venv/
+.env
+.env.local
+tests/
+scripts/
+__pycache__/
+*.pyc
+.pytest_cache/
+Dockerfile
+Procfile

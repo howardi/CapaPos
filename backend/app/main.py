@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
-from .db import connect, disconnect, ensure_indexes, get_db
+from .db import connect, disconnect, ensure_indexes, get_db, init_client
 from .routes import auth, billing, integrations, inventory, reports, super_admin, sync, users, verify
 from .security import now_iso
 
@@ -26,6 +26,7 @@ async def lifespan(app: FastAPI):
 
 
 settings = get_settings()
+init_client()
 
 app = FastAPI(
     title="UchPOS API",
@@ -62,12 +63,20 @@ app.include_router(super_admin.router)
 app.include_router(verify.router)
 
 
+@app.get("/")
+async def root() -> dict:
+    """Makes the bare API hostname answerable when someone pastes it into a browser."""
+    return {"service": "UchPOS API", "version": app.version, "health": "/api/health"}
+
+
 @app.get("/api/health")
 async def health() -> dict:
+    # Only the exception class name is reported: enough to tell "cluster unreachable"
+    # from "bad URI" without publishing connection-string details to an open endpoint.
     try:
         db = get_db()
         await db.command("ping")
-        database = "connected"
-    except Exception:  # noqa: BLE001
-        database = "unavailable"
-    return {"status": "ok", "database": database, "time": now_iso()}
+        database, reason = "connected", ""
+    except Exception as exc:  # noqa: BLE001
+        database, reason = "unavailable", type(exc).__name__
+    return {"status": "ok", "database": database, "database_error": reason, "time": now_iso()}

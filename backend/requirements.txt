@@ -1,6 +1,9 @@
 fastapi>=0.115,<1
 uvicorn[standard]>=0.32
 motor>=3.6,<4
+# mongodb+srv:// seed strings need SRV/TXT lookups. Locally this arrived transitively,
+# so pin it or a deployed build silently fails to reach Atlas.
+dnspython>=2.6,<3
 pydantic>=2.9,<3
 pydantic-settings>=2.5,<3
 python-dotenv>=1.0

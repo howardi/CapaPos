@@ -10,14 +10,32 @@ logger = logging.getLogger("capapos.db")
 _client: AsyncIOMotorClient | None = None
 _db: AsyncIOMotorDatabase | None = None
 
+# A cold serverless instance pays DNS + SRV + TLS to a cluster in another region, which
+# regularly takes longer than the driver default; too small a budget shows up as a
+# ServerSelectionTimeoutError that looks identical to an unreachable cluster.
+_SERVER_SELECTION_TIMEOUT_MS = 15000
+
+
+def init_client() -> None:
+    """Build the driver objects. Cheap and loop-free, so it can run at import time.
+
+    A serverless instance may answer a request before (or without) the ASGI lifespan
+    startup event, which used to leave get_db() raising ConnectionError on every call.
+    """
+    global _client, _db
+    if _db is not None:
+        return
+    settings = get_settings()
+    _client = AsyncIOMotorClient(
+        settings.mongo_uri, serverSelectionTimeoutMS=_SERVER_SELECTION_TIMEOUT_MS
+    )
+    _db = _client[settings.mongo_db]
+
 
 async def connect() -> None:
-    global _client, _db
-    settings = get_settings()
-    _client = AsyncIOMotorClient(settings.mongo_uri, serverSelectionTimeoutMS=5000)
-    _db = _client[settings.mongo_db]
+    init_client()
     await _client.admin.command("ping")
-    logger.info("Connected to MongoDB database '%s'", settings.mongo_db)
+    logger.info("Connected to MongoDB database '%s'", get_settings().mongo_db)
 
 
 async def disconnect() -> None:
