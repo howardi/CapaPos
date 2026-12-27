@@ -28,7 +28,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSubscription } from '../context/SubscriptionContext';
 import { useToast } from '../context/ToastContext';
 import {
-  CapaPosError,
+  UchPosError,
   createPurchaseOrder,
   createSupplier,
   db,
@@ -331,7 +331,7 @@ export function SuppliersPage() {
       }
       setSupplierModal(null);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to save supplier');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to save supplier');
     } finally {
       setSaving(false);
     }
@@ -434,7 +434,7 @@ export function SuppliersPage() {
       setPoModal(false);
       setTab('orders');
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to create purchase order');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to create purchase order');
     } finally {
       setSaving(false);
     }
@@ -445,7 +445,7 @@ export function SuppliersPage() {
       await updatePurchaseOrder(order.id, { status: 'ordered' }, user!.id, user!.display_name);
       toast('success', `${order.po_number} marked as ordered`);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to update order');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to update order');
     }
   }
 
@@ -456,7 +456,7 @@ export function SuppliersPage() {
       toast('success', `${cancellingPo.po_number} cancelled`);
       setCancellingPo(null);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to cancel order');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to cancel order');
     }
   }
 
@@ -532,7 +532,7 @@ export function SuppliersPage() {
       toast('success', `Items received on ${receiving.po_number}`);
       setReceiving(null);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to receive items');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to receive items');
     } finally {
       setSaving(false);
     }

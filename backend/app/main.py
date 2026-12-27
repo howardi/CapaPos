@@ -11,7 +11,7 @@ from .security import now_iso
 from .seed import seed_on_startup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-logger = logging.getLogger("capapos")
+logger = logging.getLogger("uchpos")
 
 
 @asynccontextmanager

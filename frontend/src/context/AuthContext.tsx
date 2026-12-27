@@ -16,6 +16,7 @@ import {
 import { api, setAuthToken, setRefreshHandler, setUnauthorizedHandler } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
 
+// Old product name kept on purpose: renaming it signs every cached offline session out.
 const SESSION_KEY = 'capapos_session';
 
 /** Past this many wrong offline credentials the message points at the other unlock method. */

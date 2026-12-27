@@ -16,7 +16,7 @@ from ..models import PlanChangeIn
 from ..plans import DEFAULT_PLAN_ID, GRACE_PERIOD_DAYS, TRIAL_DAYS, plan_limits, plan_price, public_plans
 from ..security import current_user, new_id, now_iso, require_roles
 
-logger = logging.getLogger("capapos.billing")
+logger = logging.getLogger("uchpos.billing")
 
 router = APIRouter(prefix="/api/billing", tags=["billing"])
 

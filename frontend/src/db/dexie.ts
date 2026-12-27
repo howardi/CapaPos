@@ -94,9 +94,9 @@ export interface CheckoutInput {
   priceTier?: PriceTier;
 }
 
-export class CapaPosError extends Error {}
+export class UchPosError extends Error {}
 
-export class CapaPosDB extends Dexie {
+export class UchPosDB extends Dexie {
   products!: Table<Product, string>;
   serialized_units!: Table<SerializedUnit, string>;
   sales!: Table<Sale, string>;
@@ -123,6 +123,7 @@ export class CapaPosDB extends Dexie {
   cash_drawer_shifts!: Table<CashDrawerShift, string>;
 
   constructor() {
+    // Renaming this database would orphan every device's offline stock, sales and unsynced outbox.
     super('capapos');
     this.version(1).stores({
       products: 'id, sku, barcode, name, category, updated_at',
@@ -230,7 +231,7 @@ export class CapaPosDB extends Dexie {
   }
 }
 
-export const db = new CapaPosDB();
+export const db = new UchPosDB();
 
 export function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -407,7 +408,7 @@ export async function assertNoDuplicateIdentifiers(batch: UnitIdentifiers[]): Pr
 
   const seen = new Set<string>();
   for (const identifier of [...imei1s, ...imei2s, ...serials]) {
-    if (seen.has(identifier)) throw new CapaPosError(`Duplicate identifier in this batch: ${identifier}`);
+    if (seen.has(identifier)) throw new UchPosError(`Duplicate identifier in this batch: ${identifier}`);
     seen.add(identifier);
   }
 
@@ -428,13 +429,13 @@ export async function assertNoDuplicateIdentifiers(batch: UnitIdentifiers[]): Pr
     }
   }
   const clash = [...imei1s, ...imei2s, ...serials].find((identifier) => existing.has(identifier));
-  if (clash) throw new CapaPosError(`Duplicate IMEI/serial: ${clash} is already in inventory`);
+  if (clash) throw new UchPosError(`Duplicate IMEI/serial: ${clash} is already in inventory`);
 }
 
 export async function updateSerializedUnit(id: string, patch: Partial<SerializedUnit>): Promise<void> {
   await db.transaction('rw', [db.serialized_units, db.sync_queue], async () => {
     const unit = await db.serialized_units.get(id);
-    if (!unit) throw new CapaPosError('Device not found');
+    if (!unit) throw new UchPosError('Device not found');
     const updated = { ...unit, ...patch, id, updated_at: nowIso() };
     await db.serialized_units.put(updated);
     await enqueue('serialized_unit', 'update', { ...updated });
@@ -446,13 +447,13 @@ export async function deleteSerializedUnit(id: string): Promise<void> {
   await db.transaction('rw', [db.serialized_units, db.sync_queue], async () => {
     const unit = await db.serialized_units.get(id);
     if (!unit) return;
-    if (unit.status !== 'in_stock') throw new CapaPosError('Only in-stock devices can be removed');
+    if (unit.status !== 'in_stock') throw new UchPosError('Only in-stock devices can be removed');
     const pending = await db.sync_queue
       .where('entity_type')
       .equals('serialized_unit')
       .and((e) => (e.payload as { id?: string }).id === id && e.status !== 'synced')
       .count();
-    if (pending > 0) throw new CapaPosError('This device has unsynced changes; sync first');
+    if (pending > 0) throw new UchPosError('This device has unsynced changes; sync first');
     await db.serialized_units.delete(id);
   });
 }
@@ -472,7 +473,7 @@ export async function createProduct(input: NewProduct, branchId: string): Promis
 export async function updateProduct(id: string, patch: Partial<Product>): Promise<void> {
   await db.transaction('rw', [db.products, db.sync_queue], async () => {
     const product = await db.products.get(id);
-    if (!product) throw new CapaPosError('Product not found');
+    if (!product) throw new UchPosError('Product not found');
     const updated = { ...product, ...patch, id, updated_at: nowIso() };
     await db.products.put(updated);
     // The server ignores quantity_on_hand on updates: quantities only change via ledger deltas.
@@ -489,9 +490,9 @@ export async function adjustStock(
 ): Promise<void> {
   await db.transaction('rw', [db.products, db.stock_ledger, db.sync_queue], async () => {
     const product = await db.products.get(productId);
-    if (!product) throw new CapaPosError('Product not found');
+    if (!product) throw new UchPosError('Product not found');
     const next = round2(product.quantity_on_hand + change);
-    if (next < 0) throw new CapaPosError('Adjustment would make stock negative');
+    if (next < 0) throw new UchPosError('Adjustment would make stock negative');
     await db.products.put({ ...product, quantity_on_hand: next, updated_at: nowIso() });
     const entry: StockLedgerEntry = {
       id: uuid(),
@@ -527,7 +528,7 @@ function transferReference(): string {
 }
 
 export async function createTransfer(input: NewTransferInput): Promise<Transfer> {
-  if (input.items.length === 0) throw new CapaPosError('Transfer has no items');
+  if (input.items.length === 0) throw new UchPosError('Transfer has no items');
   const ts = nowIso();
   const transfer: Transfer = {
     id: uuid(),
@@ -552,18 +553,18 @@ export async function createTransfer(input: NewTransferInput): Promise<Transfer>
       for (const item of input.items) {
         if (item.type === 'serialized') {
           const unit = await db.serialized_units.get(item.entity_id);
-          if (!unit) throw new CapaPosError(`Device not found: ${item.serial_or_sku}`);
+          if (!unit) throw new UchPosError(`Device not found: ${item.serial_or_sku}`);
           if (unit.status !== 'in_stock') {
-            throw new CapaPosError(`Device ${item.serial_or_sku} is not in stock (status: ${unit.status})`);
+            throw new UchPosError(`Device ${item.serial_or_sku} is not in stock (status: ${unit.status})`);
           }
           const updated = { ...unit, status: 'reserved' as const, updated_at: ts };
           await db.serialized_units.put(updated);
           await enqueue('serialized_unit', 'update', { ...updated });
         } else {
           const product = await db.products.get(item.entity_id);
-          if (!product) throw new CapaPosError(`Product not found: ${item.name}`);
+          if (!product) throw new UchPosError(`Product not found: ${item.name}`);
           if (product.quantity_on_hand < item.qty) {
-            throw new CapaPosError(`Not enough stock for ${item.name} (have ${product.quantity_on_hand})`);
+            throw new UchPosError(`Not enough stock for ${item.name} (have ${product.quantity_on_hand})`);
           }
           await db.products.put({
             ...product,
@@ -596,9 +597,9 @@ export async function createTransfer(input: NewTransferInput): Promise<Transfer>
 export async function markTransferInTransit(transferId: string): Promise<void> {
   await db.transaction('rw', [db.transfers, db.sync_queue], async () => {
     const transfer = await db.transfers.get(transferId);
-    if (!transfer) throw new CapaPosError('Transfer not found');
+    if (!transfer) throw new UchPosError('Transfer not found');
     if (transfer.status !== 'pending') {
-      throw new CapaPosError(`Only pending transfers can be marked in transit (status: ${transfer.status})`);
+      throw new UchPosError(`Only pending transfers can be marked in transit (status: ${transfer.status})`);
     }
     const next = { ...transfer, status: 'in_transit' as TransferStatus, updated_at: nowIso() };
     await db.transfers.put(next);
@@ -612,9 +613,9 @@ export async function cancelTransfer(transferId: string): Promise<void> {
     [db.transfers, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
     async () => {
       const transfer = await db.transfers.get(transferId);
-      if (!transfer) throw new CapaPosError('Transfer not found');
+      if (!transfer) throw new UchPosError('Transfer not found');
       if (transfer.status !== 'pending' && transfer.status !== 'in_transit') {
-        throw new CapaPosError(`Transfer cannot be cancelled (status: ${transfer.status})`);
+        throw new UchPosError(`Transfer cannot be cancelled (status: ${transfer.status})`);
       }
       const ts = nowIso();
       // Release reserved devices and return accessory stock to the source branch.
@@ -662,23 +663,23 @@ export async function receiveTransfer(transferId: string, actorId: string, toBra
     [db.transfers, db.serialized_units, db.products, db.stock_ledger, db.sync_queue],
     async () => {
       const transfer = await db.transfers.get(transferId);
-      if (!transfer) throw new CapaPosError('Transfer not found');
+      if (!transfer) throw new UchPosError('Transfer not found');
       if (transfer.status !== 'in_transit') {
-        throw new CapaPosError(`Only in-transit transfers can be received (status: ${transfer.status})`);
+        throw new UchPosError(`Only in-transit transfers can be received (status: ${transfer.status})`);
       }
       const ts = nowIso();
       for (const item of transfer.items) {
         if (item.type === 'serialized') {
           const unit = await db.serialized_units.get(item.entity_id);
           if (!unit) {
-            throw new CapaPosError(`Device ${item.serial_or_sku} not found locally — sync first, then receive`);
+            throw new UchPosError(`Device ${item.serial_or_sku} not found locally — sync first, then receive`);
           }
           const updated = { ...unit, status: 'in_stock' as const, branch_id: toBranchId, updated_at: ts };
           await db.serialized_units.put(updated);
           await enqueue('serialized_unit', 'update', { ...updated });
         } else {
           const product = await db.products.get(item.entity_id);
-          if (!product) throw new CapaPosError(`Product not found locally — sync first, then receive`);
+          if (!product) throw new UchPosError(`Product not found locally — sync first, then receive`);
           await db.products.put({
             ...product,
             quantity_on_hand: round2(product.quantity_on_hand + item.qty),
@@ -733,7 +734,7 @@ export async function createCustomer(input: NewCustomer): Promise<Customer> {
 export async function updateCustomer(id: string, patch: Partial<Customer>): Promise<void> {
   await db.transaction('rw', [db.customers, db.sync_queue], async () => {
     const customer = await db.customers.get(id);
-    if (!customer) throw new CapaPosError('Customer not found');
+    if (!customer) throw new UchPosError('Customer not found');
     const updated = { ...customer, ...patch, id, updated_at: nowIso() };
     await db.customers.put(updated);
     await enqueue('customer', 'update', { ...updated });
@@ -743,7 +744,7 @@ export async function updateCustomer(id: string, patch: Partial<Customer>): Prom
 /* ---------------------------------- sales ---------------------------------- */
 
 export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
-  if (input.items.length === 0) throw new CapaPosError('Cart is empty');
+  if (input.items.length === 0) throw new UchPosError('Cart is empty');
   const customer = input.customerId ? await db.customers.get(input.customerId) : undefined;
   const { subtotal, discountAmount, dispatchFee, total } = computeTotals(
     input.items,
@@ -757,14 +758,14 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   const credit = input.credit;
   if (credit) {
     if (!input.customerName?.trim() || !input.customerPhone?.trim()) {
-      throw new CapaPosError('Credit sales require the customer name and phone number');
+      throw new UchPosError('Credit sales require the customer name and phone number');
     }
     const financed = round2(total - paid - tradeInValue);
     if (financed <= 0) {
-      throw new CapaPosError('Payments already cover the total; no credit is needed');
+      throw new UchPosError('Payments already cover the total; no credit is needed');
     }
   } else if (paid + tradeInValue < total) {
-    throw new CapaPosError(`Payment is short: ${round2(total - paid - tradeInValue)} remaining`);
+    throw new UchPosError(`Payment is short: ${round2(total - paid - tradeInValue)} remaining`);
   }
 
   const ts = nowIso();
@@ -871,9 +872,9 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
       for (const item of input.items) {
         if (item.type === 'serialized') {
           const unit = await db.serialized_units.get(item.entity_id);
-          if (!unit) throw new CapaPosError(`Device not found: ${item.serial_or_sku}`);
+          if (!unit) throw new UchPosError(`Device not found: ${item.serial_or_sku}`);
           if (unit.status !== 'in_stock') {
-            throw new CapaPosError(`Device ${item.serial_or_sku} is not in stock (status: ${unit.status})`);
+            throw new UchPosError(`Device ${item.serial_or_sku} is not in stock (status: ${unit.status})`);
           }
           await db.serialized_units.put({
             ...unit,
@@ -884,9 +885,9 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
           });
         } else {
           const product = await db.products.get(item.entity_id);
-          if (!product) throw new CapaPosError(`Product not found: ${item.name}`);
+          if (!product) throw new UchPosError(`Product not found: ${item.name}`);
           if (product.quantity_on_hand < item.qty && !(settings.allow_negative_stock ?? false)) {
-            throw new CapaPosError(
+            throw new UchPosError(
               `Not enough stock for ${item.name} (have ${product.quantity_on_hand}). Negative stock is disabled in Settings → Retail & Safety.`,
             );
           }
@@ -943,8 +944,8 @@ export async function returnSale(
     [db.sales, db.serialized_units, db.products, db.stock_ledger, db.credit_accounts, db.sync_queue],
     async () => {
       const sale = await db.sales.get(saleId);
-      if (!sale) throw new CapaPosError('Sale not found');
-      if (sale.status === 'returned') throw new CapaPosError('Sale was already returned');
+      if (!sale) throw new UchPosError('Sale not found');
+      if (sale.status === 'returned') throw new UchPosError('Sale was already returned');
 
       const ledgerEntries: StockLedgerEntry[] = [];
       const restockUnits: RestockSpec[] = [];
@@ -953,7 +954,7 @@ export async function returnSale(
       for (const item of returnedItems) {
         if (item.type === 'serialized') {
           const unit = await db.serialized_units.get(item.entity_id);
-          if (!unit) throw new CapaPosError(`Device not found: ${item.serial_or_sku}`);
+          if (!unit) throw new UchPosError(`Device not found: ${item.serial_or_sku}`);
           const newStatus = targetByUnit.get(item.entity_id);
           if (newStatus) {
             await db.serialized_units.put({ ...unit, status: newStatus, updated_at: ts });
@@ -961,7 +962,7 @@ export async function returnSale(
           }
         } else {
           const product = await db.products.get(item.entity_id);
-          if (!product) throw new CapaPosError(`Product not found: ${item.name}`);
+          if (!product) throw new UchPosError(`Product not found: ${item.name}`);
           await db.products.put({
             ...product,
             quantity_on_hand: round2(product.quantity_on_hand + item.qty),
@@ -1037,10 +1038,10 @@ export async function recordCreditPayment(input: RecordPaymentInput): Promise<Cr
   };
   await db.transaction('rw', [db.credit_accounts, db.credit_payments, db.sync_queue], async () => {
     const account = await db.credit_accounts.get(input.accountId);
-    if (!account) throw new CapaPosError('Credit account not found');
-    if (account.payment_status === 'paid_off') throw new CapaPosError('This credit is already paid off');
-    if (account.payment_status === 'returned') throw new CapaPosError('This credit was closed by a return');
-    if (payment.amount <= 0) throw new CapaPosError('Payment amount must be greater than zero');
+    if (!account) throw new UchPosError('Credit account not found');
+    if (account.payment_status === 'paid_off') throw new UchPosError('This credit is already paid off');
+    if (account.payment_status === 'returned') throw new UchPosError('This credit was closed by a return');
+    if (payment.amount <= 0) throw new UchPosError('Payment amount must be greater than zero');
     // Mirror the server-side recompute: remaining = total - down - waived - sum(payments).
     const existing = await db.credit_payments.where('account_id').equals(input.accountId).toArray();
     const paid = round2(existing.reduce((sum, p) => sum + p.amount, 0) + payment.amount);
@@ -1067,7 +1068,7 @@ export interface UpdateCreditTermsInput {
 export async function updateCreditAccount(id: string, patch: UpdateCreditTermsInput): Promise<void> {
   await db.transaction('rw', [db.credit_accounts, db.sync_queue], async () => {
     const account = await db.credit_accounts.get(id);
-    if (!account) throw new CapaPosError('Credit account not found');
+    if (!account) throw new UchPosError('Credit account not found');
     const waived = patch.waived_amount !== undefined ? round2(patch.waived_amount) : (account.waived_amount ?? 0);
     const existing = await db.credit_payments.where('account_id').equals(id).toArray();
     const paid = round2(existing.reduce((sum, p) => sum + p.amount, 0));
@@ -1151,26 +1152,26 @@ async function findProductBySku(sku: string): Promise<Product | undefined> {
 export async function createVendorCredit(input: NewVendorCreditInput): Promise<VendorCredit> {
   const vendorName = input.vendorName.trim();
   const vendorPhone = input.vendorPhone.trim();
-  if (!vendorName) throw new CapaPosError('Vendor name is required');
-  if (!vendorPhone) throw new CapaPosError('Vendor phone number is required');
+  if (!vendorName) throw new UchPosError('Vendor name is required');
+  if (!vendorPhone) throw new UchPosError('Vendor phone number is required');
 
   const itemWe = input.itemWeCollected ? normalizeCollectedItem(input.itemWeCollected) : undefined;
   const itemThey = input.itemTheyCollected ? normalizeCollectedItem(input.itemTheyCollected) : undefined;
 
   if (input.direction === 'collected_by_us' && !itemWe) {
-    throw new CapaPosError('"We Collected" requires the item details');
+    throw new UchPosError('"We Collected" requires the item details');
   }
   if (input.direction === 'collected_by_them' && !itemThey) {
-    throw new CapaPosError('"They Collected" requires the item details');
+    throw new UchPosError('"They Collected" requires the item details');
   }
   if (input.direction === 'swap_both' && (!itemWe || !itemThey)) {
-    throw new CapaPosError('A swap requires both item sections');
+    throw new UchPosError('A swap requires both item sections');
   }
   if (itemWe?.item_type === 'serialized' && !itemWe.imei_1?.trim() && !itemWe.serial_number?.trim()) {
-    throw new CapaPosError('"We Collected" serialized items need an IMEI or serial number');
+    throw new UchPosError('"We Collected" serialized items need an IMEI or serial number');
   }
   if (itemThey?.item_type === 'accessory' && !itemThey.sku?.trim()) {
-    throw new CapaPosError('"They Collected" accessories need a SKU to find the product in inventory');
+    throw new UchPosError('"They Collected" accessories need a SKU to find the product in inventory');
   }
 
   const ts = nowIso();
@@ -1287,9 +1288,9 @@ export async function createVendorCredit(input: NewVendorCreditInput): Promise<V
               (u.serial_number ?? '').toLowerCase() === query,
             )
             .first();
-          if (!unit) throw new CapaPosError('Device not found in inventory — sync first, or leave inventory sync off');
+          if (!unit) throw new UchPosError('Device not found in inventory — sync first, or leave inventory sync off');
           if (unit.status !== 'in_stock') {
-            throw new CapaPosError(`Device is not in stock (status: ${unit.status})`);
+            throw new UchPosError(`Device is not in stock (status: ${unit.status})`);
           }
           await db.serialized_units.put({ ...unit, status: 'vendor_credit', updated_at: ts });
           await enqueue('serialized_unit', 'update', { ...unit, status: 'vendor_credit', updated_at: ts });
@@ -1297,10 +1298,10 @@ export async function createVendorCredit(input: NewVendorCreditInput): Promise<V
         } else {
           const product = await findProductBySku(itemThey.sku ?? '');
           if (!product) {
-            throw new CapaPosError(`Accessory with SKU "${itemThey.sku}" not found in inventory — create it first, or leave inventory sync off`);
+            throw new UchPosError(`Accessory with SKU "${itemThey.sku}" not found in inventory — create it first, or leave inventory sync off`);
           }
           if (product.quantity_on_hand < itemThey.quantity) {
-            throw new CapaPosError(`Not enough stock for ${itemThey.item_name} (have ${product.quantity_on_hand})`);
+            throw new UchPosError(`Not enough stock for ${itemThey.item_name} (have ${product.quantity_on_hand})`);
           }
           await db.products.put({
             ...product,
@@ -1353,7 +1354,7 @@ export interface RecordVendorCreditPaymentInput {
 }
 
 export async function recordVendorCreditPayment(input: RecordVendorCreditPaymentInput): Promise<VendorCreditPayment> {
-  if (!(input.amount > 0)) throw new CapaPosError('Payment amount must be greater than zero');
+  if (!(input.amount > 0)) throw new UchPosError('Payment amount must be greater than zero');
   const ts = nowIso();
   const payment: VendorCreditPayment = {
     id: uuid(),
@@ -1372,8 +1373,8 @@ export async function recordVendorCreditPayment(input: RecordVendorCreditPayment
     [db.vendor_credits, db.vendor_credit_payments, db.audit_logs, db.sync_queue],
     async () => {
       const record = await db.vendor_credits.get(input.vendorCreditId);
-      if (!record) throw new CapaPosError('Vendor credit record not found');
-      if (record.status === 'returned') throw new CapaPosError('This record was closed by a return');
+      if (!record) throw new UchPosError('Vendor credit record not found');
+      if (record.status === 'returned') throw new UchPosError('This record was closed by a return');
       const existing = await db.vendor_credit_payments.where('vendor_credit_id').equals(input.vendorCreditId).toArray();
       const paid = round2(record.deposit_amount + existing.reduce((sum, p) => sum + p.amount, 0) + payment.amount);
       const updated: VendorCredit = {
@@ -1411,8 +1412,8 @@ export async function markVendorCreditReturned(recordId: string, actorId: string
     [db.vendor_credits, db.serialized_units, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
     async () => {
       const record = await db.vendor_credits.get(recordId);
-      if (!record) throw new CapaPosError('Vendor credit record not found');
-      if (record.status === 'returned') throw new CapaPosError('Record is already marked returned');
+      if (!record) throw new UchPosError('Vendor credit record not found');
+      if (record.status === 'returned') throw new UchPosError('Record is already marked returned');
 
       // Reverse any inventory actions so stock levels match reality again.
       if (record.inventory_we) {
@@ -1528,9 +1529,9 @@ async function deductRepairPart(
 ): Promise<void> {
   if (!part.product_id) return;
   const product = await db.products.get(part.product_id);
-  if (!product) throw new CapaPosError(`Part "${part.name}" not found in inventory`);
+  if (!product) throw new UchPosError(`Part "${part.name}" not found in inventory`);
   if (product.quantity_on_hand < part.quantity) {
-    throw new CapaPosError(
+    throw new UchPosError(
       `Not enough stock for part "${part.name}" (have ${product.quantity_on_hand}, need ${part.quantity})`,
     );
   }
@@ -1607,10 +1608,10 @@ export interface NewRepairTicketInput {
 export async function createRepairTicket(input: NewRepairTicketInput): Promise<RepairTicket> {
   const customerName = input.customerName.trim();
   const customerPhone = input.customerPhone.trim();
-  if (!customerName) throw new CapaPosError('Customer name is required');
-  if (!customerPhone) throw new CapaPosError('Customer phone number is required');
-  if (!input.faultDescription.trim()) throw new CapaPosError('Fault description is required');
-  if (!input.brand.trim() || !input.model.trim()) throw new CapaPosError('Brand and model are required');
+  if (!customerName) throw new UchPosError('Customer name is required');
+  if (!customerPhone) throw new UchPosError('Customer phone number is required');
+  if (!input.faultDescription.trim()) throw new UchPosError('Fault description is required');
+  if (!input.brand.trim() || !input.model.trim()) throw new UchPosError('Brand and model are required');
 
   const ts = nowIso();
   const depositPayments: RepairPayment[] = input.depositPayments
@@ -1709,9 +1710,9 @@ export async function assignRepairParts(
     [db.repair_tickets, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
     async () => {
       const current = await db.repair_tickets.get(ticketId);
-      if (!current) throw new CapaPosError('Repair ticket not found');
+      if (!current) throw new UchPosError('Repair ticket not found');
       if (current.status === 'cancelled' || current.status === 'picked_up') {
-        throw new CapaPosError('Cannot add parts to a closed ticket');
+        throw new UchPosError('Cannot add parts to a closed ticket');
       }
       const ts = nowIso();
       for (const part of parts) {
@@ -1745,12 +1746,12 @@ export async function removeRepairPart(
     [db.repair_tickets, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
     async () => {
       const current = await db.repair_tickets.get(ticketId);
-      if (!current) throw new CapaPosError('Repair ticket not found');
+      if (!current) throw new UchPosError('Repair ticket not found');
       if (current.status === 'cancelled' || current.status === 'picked_up') {
-        throw new CapaPosError('Cannot remove parts from a closed ticket');
+        throw new UchPosError('Cannot remove parts from a closed ticket');
       }
       const removed = current.parts_used[partIndex];
-      if (!removed) throw new CapaPosError('Part not found on this ticket');
+      if (!removed) throw new UchPosError('Part not found on this ticket');
       const ts = nowIso();
       await restoreRepairPart(current.ticket_number, removed, current.branch_id, ts);
       const parts_used = current.parts_used.filter((_, index) => index !== partIndex);
@@ -1790,9 +1791,9 @@ export async function updateRepairTicketDetails(
   let ticket!: RepairTicket;
   await db.transaction('rw', [db.repair_tickets, db.audit_logs, db.sync_queue], async () => {
     const current = await db.repair_tickets.get(ticketId);
-    if (!current) throw new CapaPosError('Repair ticket not found');
+    if (!current) throw new UchPosError('Repair ticket not found');
     if (current.status === 'cancelled' || current.status === 'picked_up') {
-      throw new CapaPosError('Cannot edit a closed ticket');
+      throw new UchPosError('Cannot edit a closed ticket');
     }
     const ts = nowIso();
     ticket = {
@@ -1840,10 +1841,10 @@ export async function updateRepairTicketStatus(
     [db.repair_tickets, db.products, db.stock_ledger, db.audit_logs, db.sync_queue],
     async () => {
       const current = await db.repair_tickets.get(ticketId);
-      if (!current) throw new CapaPosError('Repair ticket not found');
-      if (current.status === 'picked_up') throw new CapaPosError('Ticket is already picked up');
+      if (!current) throw new UchPosError('Repair ticket not found');
+      if (current.status === 'picked_up') throw new UchPosError('Ticket is already picked up');
       if (current.status === 'cancelled' && status !== 'cancelled') {
-        throw new CapaPosError('Cancelled tickets cannot be reopened');
+        throw new UchPosError('Cancelled tickets cannot be reopened');
       }
       const ts = nowIso();
       ticket = { ...current, status, updated_at: ts };
@@ -1884,13 +1885,13 @@ export async function collectRepairPayment(
   actorName: string,
 ): Promise<RepairTicket> {
   const finalPayments = payments.filter((p) => p.amount > 0);
-  if (finalPayments.length === 0) throw new CapaPosError('Enter at least one payment');
+  if (finalPayments.length === 0) throw new UchPosError('Enter at least one payment');
   let ticket!: RepairTicket;
   await db.transaction('rw', [db.repair_tickets, db.audit_logs, db.sync_queue], async () => {
     const current = await db.repair_tickets.get(ticketId);
-    if (!current) throw new CapaPosError('Repair ticket not found');
-    if (current.status === 'picked_up') throw new CapaPosError('Ticket is already picked up');
-    if (current.status === 'cancelled') throw new CapaPosError('Ticket is cancelled');
+    if (!current) throw new UchPosError('Repair ticket not found');
+    if (current.status === 'picked_up') throw new UchPosError('Ticket is already picked up');
+    if (current.status === 'cancelled') throw new UchPosError('Ticket is cancelled');
     const ts = nowIso();
     const newPayments: RepairPayment[] = finalPayments.map((p) => ({
       id: uuid(),
@@ -1945,8 +1946,8 @@ export interface NewSupplierInput {
 export async function createSupplier(input: NewSupplierInput): Promise<Supplier> {
   const name = input.name.trim();
   const phone = input.phone.trim();
-  if (!name) throw new CapaPosError('Supplier name is required');
-  if (!phone) throw new CapaPosError('Supplier phone number is required');
+  if (!name) throw new UchPosError('Supplier name is required');
+  if (!phone) throw new UchPosError('Supplier phone number is required');
   const ts = nowIso();
   const supplier: Supplier = {
     id: uuid(),
@@ -1988,10 +1989,10 @@ export async function updateSupplier(
   let supplier!: Supplier;
   await db.transaction('rw', [db.suppliers, db.audit_logs, db.sync_queue], async () => {
     const current = await db.suppliers.get(supplierId);
-    if (!current) throw new CapaPosError('Supplier not found');
+    if (!current) throw new UchPosError('Supplier not found');
     supplier = { ...current, ...patch, updated_at: nowIso() };
-    if (!supplier.name.trim()) throw new CapaPosError('Supplier name is required');
-    if (!supplier.phone.trim()) throw new CapaPosError('Supplier phone number is required');
+    if (!supplier.name.trim()) throw new UchPosError('Supplier name is required');
+    if (!supplier.phone.trim()) throw new UchPosError('Supplier phone number is required');
     await db.suppliers.put(supplier);
     await enqueue('supplier', 'update', { ...supplier });
     await logAudit({
@@ -2037,10 +2038,10 @@ export interface NewPurchaseOrderInput {
 }
 
 export async function createPurchaseOrder(input: NewPurchaseOrderInput): Promise<PurchaseOrder> {
-  if (!input.supplierId) throw new CapaPosError('Supplier is required');
-  if (input.items.length === 0) throw new CapaPosError('Add at least one item to the order');
+  if (!input.supplierId) throw new UchPosError('Supplier is required');
+  if (input.items.length === 0) throw new UchPosError('Add at least one item to the order');
   for (const item of input.items) {
-    if (!(item.ordered_qty > 0)) throw new CapaPosError(`Quantity for "${item.name}" must be greater than zero`);
+    if (!(item.ordered_qty > 0)) throw new UchPosError(`Quantity for "${item.name}" must be greater than zero`);
   }
   const ts = nowIso();
   const items = input.items.map((item) => ({
@@ -2107,19 +2108,19 @@ export async function updatePurchaseOrder(
   let order!: PurchaseOrder;
   await db.transaction('rw', [db.purchase_orders, db.audit_logs, db.sync_queue], async () => {
     const current = await db.purchase_orders.get(poId);
-    if (!current) throw new CapaPosError('Purchase order not found');
+    if (!current) throw new UchPosError('Purchase order not found');
     if (current.status === 'received' && patch.status && patch.status !== 'received') {
-      throw new CapaPosError('A fully received order cannot change status');
+      throw new UchPosError('A fully received order cannot change status');
     }
     if (current.status === 'cancelled' && patch.status && patch.status !== 'cancelled') {
-      throw new CapaPosError('Cancelled orders cannot be reopened');
+      throw new UchPosError('Cancelled orders cannot be reopened');
     }
     const ts = nowIso();
     const items = patch.items ?? current.items;
     for (const item of items) {
-      if (!(item.ordered_qty > 0)) throw new CapaPosError(`Quantity for "${item.name}" must be greater than zero`);
+      if (!(item.ordered_qty > 0)) throw new UchPosError(`Quantity for "${item.name}" must be greater than zero`);
       if (item.received_qty > item.ordered_qty) {
-        throw new CapaPosError(`Received qty for "${item.name}" cannot exceed ordered qty`);
+        throw new UchPosError(`Received qty for "${item.name}" cannot exceed ordered qty`);
       }
     }
     const shipping = round2(patch.shipping_other_cost ?? current.shipping_other_cost);
@@ -2178,31 +2179,31 @@ export async function receivePurchaseOrderItems(
     [db.purchase_orders, db.products, db.serialized_units, db.stock_ledger, db.audit_logs, db.sync_queue],
     async () => {
       const current = await db.purchase_orders.get(poId);
-      if (!current) throw new CapaPosError('Purchase order not found');
-      if (current.status === 'cancelled') throw new CapaPosError('Cancelled orders cannot receive items');
+      if (!current) throw new UchPosError('Purchase order not found');
+      if (current.status === 'cancelled') throw new UchPosError('Cancelled orders cannot receive items');
       if (current.status === 'draft') {
-        throw new CapaPosError('Mark the order as "Ordered" before receiving items');
+        throw new UchPosError('Mark the order as "Ordered" before receiving items');
       }
       const ts = nowIso();
       const items = current.items.map((item) => ({ ...item }));
       const unitBatch: SerializedUnit[] = [];
       for (const line of lines) {
         const item = items[line.itemIndex];
-        if (!item) throw new CapaPosError('Order line not found');
+        if (!item) throw new UchPosError('Order line not found');
         const qty = Math.round(line.qty);
         if (!(qty > 0)) continue;
         if (item.received_qty + qty > item.ordered_qty) {
-          throw new CapaPosError(
+          throw new UchPosError(
             `Cannot receive ${qty} of "${item.name}": only ${item.ordered_qty - item.received_qty} remaining`,
           );
         }
         if (item.is_serialized) {
           if (!line.units || line.units.length < qty) {
-            throw new CapaPosError(`Enter IMEI/serial for all ${qty} "${item.name}" units`);
+            throw new UchPosError(`Enter IMEI/serial for all ${qty} "${item.name}" units`);
           }
           for (const input of line.units.slice(0, qty)) {
             if (!input.imei_1.trim() && !(input.serial_number ?? '').trim()) {
-              throw new CapaPosError('Each serialized unit needs an IMEI or serial number');
+              throw new UchPosError('Each serialized unit needs an IMEI or serial number');
             }
             unitBatch.push({
               ...input,
@@ -2221,7 +2222,7 @@ export async function receivePurchaseOrderItems(
         } else {
           const product = item.product_id ? await db.products.get(item.product_id) : undefined;
           if (!product) {
-            throw new CapaPosError(`Product "${item.name}" not found in inventory — create it first`);
+            throw new UchPosError(`Product "${item.name}" not found in inventory — create it first`);
           }
           await db.products.put({
             ...product,
@@ -2393,7 +2394,7 @@ export interface RecordCreditorPaymentInput {
 }
 
 export async function recordCreditorPayment(input: RecordCreditorPaymentInput): Promise<CreditorPayment> {
-  if (!(input.amount > 0)) throw new CapaPosError('Payment amount must be greater than zero');
+  if (!(input.amount > 0)) throw new UchPosError('Payment amount must be greater than zero');
   const ts = nowIso();
   let payment!: CreditorPayment;
   await db.transaction(
@@ -2401,8 +2402,8 @@ export async function recordCreditorPayment(input: RecordCreditorPaymentInput): 
     [db.purchase_orders, db.creditor_payments, db.audit_logs, db.sync_queue],
     async () => {
       const order = await db.purchase_orders.get(input.purchaseOrderId);
-      if (!order) throw new CapaPosError('Purchase order not found');
-      if (order.status === 'cancelled') throw new CapaPosError('This purchase order was cancelled');
+      if (!order) throw new UchPosError('Purchase order not found');
+      if (order.status === 'cancelled') throw new UchPosError('This purchase order was cancelled');
       const existing = await db.creditor_payments
         .where('purchase_order_id')
         .equals(order.id)
@@ -2410,7 +2411,7 @@ export async function recordCreditorPayment(input: RecordCreditorPaymentInput): 
       const settled = round2(existing.reduce((sum, p) => sum + p.amount, 0));
       const outstanding = round2(order.total_cost - settled);
       if (input.amount > outstanding + 0.004) {
-        throw new CapaPosError(
+        throw new UchPosError(
           `Payment exceeds the outstanding balance of ${outstanding.toFixed(2)} on PO ${order.po_number}`,
         );
       }
@@ -2536,7 +2537,7 @@ export async function createExpense(input: {
 export async function updateExpense(id: string, patch: Partial<Expense>): Promise<void> {
   await db.transaction('rw', [db.expenses, db.sync_queue], async () => {
     const existing = await db.expenses.get(id);
-    if (!existing) throw new CapaPosError('Expense not found');
+    if (!existing) throw new UchPosError('Expense not found');
     const updated: Expense = {
       ...existing,
       ...patch,
@@ -2554,7 +2555,7 @@ export async function deleteExpense(id: string): Promise<void> {
   // the server's reports converge on the same numbers.
   await db.transaction('rw', [db.expenses, db.sync_queue], async () => {
     const existing = await db.expenses.get(id);
-    if (!existing) throw new CapaPosError('Expense not found');
+    if (!existing) throw new UchPosError('Expense not found');
     const tombstone: Expense = { ...existing, amount: 0, deleted: true, updated_at: nowIso() };
     await db.expenses.put(tombstone);
     await enqueue('expense', 'update', { ...tombstone });
@@ -2598,8 +2599,8 @@ export async function closeCashDrawerShift(
   let closed!: CashDrawerShift;
   await db.transaction('rw', [db.cash_drawer_shifts, db.sync_queue], async () => {
     const existing = await db.cash_drawer_shifts.get(shiftId);
-    if (!existing) throw new CapaPosError('Shift not found');
-    if (existing.status === 'closed') throw new CapaPosError('Shift is already closed');
+    if (!existing) throw new UchPosError('Shift not found');
+    if (existing.status === 'closed') throw new UchPosError('Shift is already closed');
     const ts = nowIso();
     const expected = round2(input.expectedCash);
     const counted = round2(input.countedCash);
@@ -3185,10 +3186,10 @@ export async function exportBackup(): Promise<BackupFile> {
 export async function restoreBackup(raw: unknown): Promise<void> {
   const file = raw as Partial<BackupFile> | null;
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
-    throw new CapaPosError('Not a UchPOS backup file');
+    throw new UchPosError('Not a UchPOS backup file');
   }
   if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 7) {
-    throw new CapaPosError('Unsupported backup format version');
+    throw new UchPosError('Unsupported backup format version');
   }
   const list = (key: keyof BackupFile): never[] =>
     (Array.isArray(file[key]) ? (file[key] as never[]) : []) as never[];

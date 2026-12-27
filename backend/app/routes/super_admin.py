@@ -10,7 +10,7 @@ from ..models import PlanChangeIn, TenantStatusIn, TrialExtendIn
 from ..plans import DEFAULT_PLAN_ID, PLAN_IDS, plan_limits, plan_price
 from ..security import now_iso, require_super_admin
 
-logger = logging.getLogger("capapos.superadmin")
+logger = logging.getLogger("uchpos.superadmin")
 
 router = APIRouter(prefix="/api/super-admin", tags=["super-admin"])
 

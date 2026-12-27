@@ -12,7 +12,7 @@ from ..models import SyncEventIn, SyncPushIn, SyncPushOut, SyncPushResult
 from ..security import current_user, new_id, now_iso, settings_doc_id
 from .billing import resolve_tenant_id
 
-logger = logging.getLogger("capapos.sync")
+logger = logging.getLogger("uchpos.sync")
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 

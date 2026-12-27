@@ -8,7 +8,7 @@ class Settings(BaseSettings):
 
     environment: str = "development"
     mongo_uri: str = "mongodb://localhost:27017"
-    mongo_db: str = "capapos"
+    mongo_db: str = "uchpos"
     jwt_secret: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 1440

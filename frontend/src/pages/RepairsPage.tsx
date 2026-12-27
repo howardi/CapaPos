@@ -33,7 +33,7 @@ import { useSubscription } from '../context/SubscriptionContext';
 import { useToast } from '../context/ToastContext';
 import {
   assignRepairParts,
-  CapaPosError,
+  UchPosError,
   collectRepairPayment,
   createRepairTicket,
   db,
@@ -389,7 +389,7 @@ export function RepairsPage() {
       resetCreateForm();
       setPrinting({ ticket, mode: 'claim' });
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to create repair ticket');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to create repair ticket');
     } finally {
       setSaving(false);
     }
@@ -410,7 +410,7 @@ export function RepairsPage() {
       if (next === 'ready') setPrinting({ ticket: updated, mode: 'final' });
       if (viewing?.id === ticket.id) setViewing(updated);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to update status');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to update status');
     }
   }
 
@@ -429,7 +429,7 @@ export function RepairsPage() {
       toast('success', `${ticket.ticket_number} → ${STATUS_LABEL[status]}`);
       if (viewing?.id === ticket.id) setViewing(updated);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to update status');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to update status');
     }
   }
 
@@ -449,7 +449,7 @@ export function RepairsPage() {
       setPrinting({ ticket: updated, mode: 'final' });
       if (viewing?.id === collecting.id) setViewing(updated);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to collect payment');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to collect payment');
     } finally {
       setSaving(false);
     }
@@ -472,7 +472,7 @@ export function RepairsPage() {
       setCancelReason('');
       if (viewing?.id === cancelling.id) setViewing(updated);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to cancel ticket');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to cancel ticket');
     }
   }
 
@@ -514,7 +514,7 @@ export function RepairsPage() {
       setEditing(null);
       if (viewing?.id === updated.id) setViewing(updated);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to update ticket');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to update ticket');
     }
   }
 
@@ -526,7 +526,7 @@ export function RepairsPage() {
       setRemovingPart(null);
       if (viewing?.id === updated.id) setViewing(updated);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to remove part');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to remove part');
     }
   }
 
@@ -554,7 +554,7 @@ export function RepairsPage() {
       setNewParts([]);
       if (viewing?.id === updated.id) setViewing(updated);
     } catch (error) {
-      toast('error', error instanceof CapaPosError ? error.message : 'Failed to assign parts');
+      toast('error', error instanceof UchPosError ? error.message : 'Failed to assign parts');
     }
   }
 

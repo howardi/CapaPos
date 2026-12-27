@@ -134,6 +134,7 @@ interface BrowseTab {
   in_stock: number;
 }
 
+// Old product name kept on purpose: renaming it discards a till's saved half-built cart.
 const CART_SNAPSHOT_KEY = 'capapos_pos_cart';
 
 interface PosSnapshot {

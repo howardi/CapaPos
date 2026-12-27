@@ -22,7 +22,7 @@ from .routes.billing import _ensure_subscription
 from .security import hash_password, is_valid_pin, make_pin_hash, new_id, now_iso, settings_doc_id
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-logger = logging.getLogger("capapos.seed")
+logger = logging.getLogger("uchpos.seed")
 
 # Only ever used off-production, where a throwaway PIN beats an extra setup step.
 FALLBACK_PIN = "1234"

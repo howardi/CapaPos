@@ -11,6 +11,7 @@
     <script>
       (function () {
         try {
+          // Must stay in sync with ThemeContext's key, which keeps the old product name.
           var stored = localStorage.getItem('capapos_theme');
           var theme = stored === 'light' || stored === 'dark' ? stored : 'dark';
           if (stored === 'system') {

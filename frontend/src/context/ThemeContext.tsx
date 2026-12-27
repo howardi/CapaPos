@@ -5,6 +5,7 @@ import type { ThemePreference } from '../lib/types';
 
 export type ResolvedTheme = 'dark' | 'light';
 
+// Keyed under the old product name on purpose — renaming it resets every till's theme.
 const STORAGE_KEY = 'capapos_theme';
 
 const media = window.matchMedia('(prefers-color-scheme: light)');

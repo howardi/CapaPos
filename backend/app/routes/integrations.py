@@ -19,7 +19,7 @@ from ..db import get_db
 from ..security import current_user, now_iso, require_roles
 from .billing import resolve_tenant_id
 
-logger = logging.getLogger("capapos.integrations")
+logger = logging.getLogger("uchpos.integrations")
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 

@@ -85,6 +85,10 @@ frontend/           React PWA
                         rewrite, column alias matching, row validation, template download
 ```
 
+## Naming note
+
+The product is **UchPOS** (repo `CapaPos`, package history under the old name). Four identifiers still use the original `capapos` spelling on purpose, because renaming them would cost real users data: the IndexedDB database name `capapos` and the `capapos_theme`, `capapos_session` and `capapos_pos_cart` localStorage keys. Everything else (loggers, package name, symbols, docs, UI copy, the `MONGO_DB` default) says UchPOS.
+
 ## Setup
 
 ### 1. Backend
@@ -124,7 +128,7 @@ Production build: `npm run build` → static output in `frontend/dist` (PWA serv
 ### 3. Local MongoDB (optional, for testing)
 
 ```bash
-docker run -d --name capapos-mongo -p 27017:27017 mongo:7
+docker run -d --name uchpos-mongo -p 27017:27017 mongo:7
 ```
 
 ## Cloud deployment
@@ -144,6 +148,12 @@ docker run -d --name capapos-mongo -p 27017:27017 mongo:7
 
 **Option C — VPS (bare metal):** install Python ≥ 3.11, clone the repo, follow the local setup steps, then run `uvicorn app.main:app --host 0.0.0.0 --port 8000` behind nginx/caddy with TLS. The frontend build (`npm run build`) can be served from the same box or from Vercel.
 
+**Option D — Vercel (what `uchpos-api.vercel.app` runs on today):** import the same repository as a second Vercel project with **Root Directory** `backend`. `backend/vercel.json` declares the FastAPI preset and a 60 s ceiling for `app/main.py`, and `backend/.vercelignore` keeps `.venv/`, `.env`, `tests/` and `scripts/` out of the upload.
+
+### Keeping both Vercel projects in sync with `main`
+
+The frontend and the API are two projects on one repository, so each needs its own Root Directory and both need the repository actually connected (`Settings → Git → Connect Git Repository`, Production Branch `main`). A project linked with Root Directory `.` builds the repository root — which holds no installable app — and produces an empty deployment while the real domains quietly stop receiving pushes. A project uploaded only with `vercel --prod` has no Git connection at all, so pushing to `main` deploys nothing from then on. After wiring, `git push` should create one production deployment per project; confirm with `vercel ls uchpos` and `vercel ls uchpos-api`, then check the live build by loading `https://<frontend>/assets/index-*.js` and looking for a chunk only the newest release has.
+
 Environment variables (set in the host dashboard, from `backend/.env.example`):
 
 | Variable | Required | Notes |
@@ -154,7 +164,7 @@ Environment variables (set in the host dashboard, from `backend/.env.example`):
 | `JWT_SECRET` | yes | random ≥ 32 bytes — `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `CORS_ORIGINS` | yes | your frontend URL, e.g. `https://your-app.vercel.app`. `CORS_ALLOWED_ORIGINS` is accepted as an alias and merged in |
 | `CORS_ORIGIN_REGEX` | optional | defaults to `^https://[a-z0-9-]+\.vercel\.app$` so Vercel preview hosts work without a redeploy; set empty to disable |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_PIN` | first boot | used by the release seed to create the owner account — leave unset on a shared/multi-tenant database and register instead |
+| `BOOTSTRAP_ADMIN_USERNAME` / `_EMAIL` / `_PASSWORD` / `_PIN` / `_STORE_NAME` / `_SUPER_ADMIN` | first boot only | seeds one owner account so a private install can log in immediately. `BOOTSTRAP_ADMIN_*` wins over the legacy `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_PIN` names. Re-running is safe: an existing username is reused and only missing fields are backfilled, so a restart never resets a password or PIN the operator rotated. Leave unset on a shared beta database and register at `/register` instead |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | optional | Google Sheets integration; redirect URI must match the OAuth client exactly |
 | `PAYSTACK_SECRET_KEY` / `PAYSTACK_PUBLIC_KEY` | optional | enables Paystack inline checkout + webhook verification; when unset, billing endpoints return 503 and the super-admin manages plans manually |
 | `SUPER_ADMIN_USERNAMES` | optional | comma-separated usernames granted platform super-admin access to `/super-admin` (in addition to any user flagged `is_super_admin` in the DB) |
