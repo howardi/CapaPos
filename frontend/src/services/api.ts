@@ -13,7 +13,15 @@ import type {
   VerifiedReceipt,
 } from '../lib/types';
 
-const BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:8000';
+const configuredApiUrl = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').trim().replace(/\/+$/, '');
+
+// A production bundle must never point at a developer laptop: with VITE_API_URL unset the
+// client falls back to same-origin, so a backend mounted on the deployed domain still works.
+export const BASE_URL = configuredApiUrl || (import.meta.env.PROD ? '' : 'http://localhost:8000');
+
+if (import.meta.env.PROD && !configuredApiUrl) {
+  console.warn('[api] VITE_API_URL is not set — API requests will go to the current origin.');
+}
 
 export class ApiError extends Error {
   status: number;

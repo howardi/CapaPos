@@ -332,6 +332,16 @@ export function Homepage() {
 
   return (
     <div className="min-h-dvh overflow-x-hidden bg-[#F8FAFC] text-slate-200 dark:bg-[#0B1120]">
+      <div className="bg-gradient-to-r from-emerald-600 to-emerald-500 px-4 py-2.5 text-center text-[12px] font-semibold text-slate-950 sm:text-[13px]">
+        <BadgeCheck className="mr-1.5 inline h-4 w-4 -translate-y-px" aria-hidden="true" />
+        Founding Beta Offer: Free for 3 months — no card required.
+        <button
+          onClick={() => scrollToSection('pricing')}
+          className="ml-2 hidden underline underline-offset-2 hover:no-underline sm:inline"
+        >
+          See the plans
+        </button>
+      </div>
       <header className="sticky top-0 z-50 border-b border-slate-800 bg-white/85 backdrop-blur-md dark:bg-[#0B1120]/85">
         <nav className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <BrandLogo variant="compact" />

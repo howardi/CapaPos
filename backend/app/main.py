@@ -24,15 +24,30 @@ async def lifespan(app: FastAPI):
     await disconnect()
 
 
-app = FastAPI(title="UchPOS API", version="1.0.0", lifespan=lifespan)
-
 settings = get_settings()
+
+app = FastAPI(
+    title="UchPOS API",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url=None if settings.is_production else "/docs",
+    redoc_url=None if settings.is_production else "/redoc",
+    openapi_url=None if settings.is_production else "/openapi.json",
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
+    allow_origin_regex=settings.cors_origin_regex or None,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+logger.info(
+    "CORS origins=%s regex=%s environment=%s",
+    settings.cors_origin_list,
+    settings.cors_origin_regex or "disabled",
+    settings.environment,
 )
 
 app.include_router(auth.router)

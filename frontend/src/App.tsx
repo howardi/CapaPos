@@ -1,30 +1,32 @@
+import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
-import { LoginPage } from './pages/LoginPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { PosPage } from './pages/PosPage';
-import { InventoryPage } from './pages/InventoryPage';
-import { WarrantyPage } from './pages/WarrantyPage';
-import { CustomersPage } from './pages/CustomersPage';
-import { TransfersPage } from './pages/TransfersPage';
-import { SalesPage } from './pages/SalesPage';
-import { ZReportPage } from './pages/ZReportPage';
-import { ImportExportPage } from './pages/ImportExportPage';
-import { SyncPage } from './pages/SyncPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { CreditPage } from './pages/CreditPage';
-import { AuditPage } from './pages/AuditPage';
-import { RepairsPage } from './pages/RepairsPage';
-import { SuppliersPage } from './pages/SuppliersPage';
-import { ShiftsPage } from './pages/ShiftsPage';
-import { DigestPage } from './pages/DigestPage';
-import { OnboardingPage } from './pages/OnboardingPage';
-import { SuperAdminPage } from './pages/SuperAdminPage';
-import { SubscriptionPage } from './pages/SubscriptionPage';
-import { VerifyPage } from './pages/VerifyPage';
-import { ExpensesPage } from './pages/ExpensesPage';
-import { Homepage } from './pages/Homepage';
+
+const Homepage = lazy(() => import('./pages/Homepage').then((m) => ({ default: m.Homepage })));
+const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+const VerifyPage = lazy(() => import('./pages/VerifyPage').then((m) => ({ default: m.VerifyPage })));
+const OnboardingPage = lazy(() => import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const PosPage = lazy(() => import('./pages/PosPage').then((m) => ({ default: m.PosPage })));
+const InventoryPage = lazy(() => import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })));
+const WarrantyPage = lazy(() => import('./pages/WarrantyPage').then((m) => ({ default: m.WarrantyPage })));
+const CustomersPage = lazy(() => import('./pages/CustomersPage').then((m) => ({ default: m.CustomersPage })));
+const TransfersPage = lazy(() => import('./pages/TransfersPage').then((m) => ({ default: m.TransfersPage })));
+const SalesPage = lazy(() => import('./pages/SalesPage').then((m) => ({ default: m.SalesPage })));
+const ZReportPage = lazy(() => import('./pages/ZReportPage').then((m) => ({ default: m.ZReportPage })));
+const ImportExportPage = lazy(() => import('./pages/ImportExportPage').then((m) => ({ default: m.ImportExportPage })));
+const SyncPage = lazy(() => import('./pages/SyncPage').then((m) => ({ default: m.SyncPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const CreditPage = lazy(() => import('./pages/CreditPage').then((m) => ({ default: m.CreditPage })));
+const AuditPage = lazy(() => import('./pages/AuditPage').then((m) => ({ default: m.AuditPage })));
+const RepairsPage = lazy(() => import('./pages/RepairsPage').then((m) => ({ default: m.RepairsPage })));
+const SuppliersPage = lazy(() => import('./pages/SuppliersPage').then((m) => ({ default: m.SuppliersPage })));
+const ShiftsPage = lazy(() => import('./pages/ShiftsPage').then((m) => ({ default: m.ShiftsPage })));
+const DigestPage = lazy(() => import('./pages/DigestPage').then((m) => ({ default: m.DigestPage })));
+const SuperAdminPage = lazy(() => import('./pages/SuperAdminPage').then((m) => ({ default: m.SuperAdminPage })));
+const SubscriptionPage = lazy(() => import('./pages/SubscriptionPage').then((m) => ({ default: m.SubscriptionPage })));
+const ExpensesPage = lazy(() => import('./pages/ExpensesPage').then((m) => ({ default: m.ExpensesPage })));
 
 function Forbidden({ message }: { message: string }) {
   return (
@@ -37,6 +39,14 @@ function Forbidden({ message }: { message: string }) {
   );
 }
 
+function RouteFallback() {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center" role="status" aria-label="Loading">
+      <span className="h-8 w-8 animate-spin rounded-full border-2 border-navy-700 border-t-emerald-500" />
+    </div>
+  );
+}
+
 export default function App() {
   const { user, settings } = useAuth();
   const location = useLocation();
@@ -44,22 +54,26 @@ export default function App() {
   // Customers scan a QR on the receipt, so the portal must render without a session.
   if (location.pathname.startsWith('/verify')) {
     return (
-      <Routes>
-        <Route path="/verify" element={<VerifyPage />} />
-        <Route path="/verify/:receiptCode" element={<VerifyPage />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/verify" element={<VerifyPage />} />
+          <Route path="/verify/:receiptCode" element={<VerifyPage />} />
+        </Routes>
+      </Suspense>
     );
   }
 
   if (!user) {
     // Deep links (and a session that expired mid-shift) still land on sign-in.
     return (
-      <Routes>
-        <Route path="/" element={<Homepage />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<LoginPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/" element={<Homepage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<LoginPage />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+      </Suspense>
     );
   }
 
@@ -68,50 +82,62 @@ export default function App() {
     !settings.onboarding_completed &&
     location.pathname !== '/onboarding'
   ) {
-    return <Navigate to="/onboarding" replace />;
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <Navigate to="/onboarding" replace />
+      </Suspense>
+    );
   }
 
   return (
-    <Routes>
-      <Route path="/onboarding" element={<OnboardingPage />} />
-      <Route element={<Layout />}>
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="/pos" element={<PosPage />} />
-        <Route path="/inventory" element={<InventoryPage />} />
-        <Route path="/warranty" element={<WarrantyPage />} />
-        <Route path="/customers" element={<CustomersPage />} />
-        <Route path="/transfers" element={<TransfersPage />} />
-        <Route path="/sales" element={<SalesPage />} />
-        <Route path="/zreport" element={<ZReportPage />} />
-        <Route path="/import-export" element={<ImportExportPage />} />
-        <Route path="/sync" element={<SyncPage />} />
-        <Route path="/credit" element={<CreditPage />} />
-        <Route path="/repairs" element={<RepairsPage />} />
-        <Route path="/suppliers" element={<SuppliersPage />} />
-        <Route path="/expenses" element={user.role === 'cashier' ? <Navigate to="/" replace /> : <ExpensesPage />} />
-        <Route path="/shifts" element={<ShiftsPage />} />
-        <Route path="/digest" element={user.role === 'cashier' ? <Navigate to="/" replace /> : <DigestPage />} />
-        <Route
-          path="/audit"
-          element={user.role === 'owner_admin' ? <AuditPage /> : <Navigate to="/" replace />}
-        />
-        <Route
-          path="/subscription"
-          element={user.role === 'owner_admin' ? <SubscriptionPage /> : <Navigate to="/" replace />}
-        />
-        <Route
-          path="/super-admin"
-          element={
-            user.is_super_admin ? (
-              <SuperAdminPage />
-            ) : (
-              <Forbidden message="Super admin access required. This area is restricted to platform administrators." />
-            )
-          }
-        />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
+        <Route path="/onboarding" element={<OnboardingPage />} />
+        <Route element={<Layout />}>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/pos" element={<PosPage />} />
+          <Route path="/inventory" element={<InventoryPage />} />
+          <Route path="/warranty" element={<WarrantyPage />} />
+          <Route path="/customers" element={<CustomersPage />} />
+          <Route path="/transfers" element={<TransfersPage />} />
+          <Route path="/sales" element={<SalesPage />} />
+          <Route path="/zreport" element={<ZReportPage />} />
+          <Route path="/import-export" element={<ImportExportPage />} />
+          <Route path="/sync" element={<SyncPage />} />
+          <Route path="/credit" element={<CreditPage />} />
+          <Route path="/repairs" element={<RepairsPage />} />
+          <Route path="/suppliers" element={<SuppliersPage />} />
+          <Route
+            path="/expenses"
+            element={user.role === 'cashier' ? <Navigate to="/" replace /> : <ExpensesPage />}
+          />
+          <Route path="/shifts" element={<ShiftsPage />} />
+          <Route
+            path="/digest"
+            element={user.role === 'cashier' ? <Navigate to="/" replace /> : <DigestPage />}
+          />
+          <Route
+            path="/audit"
+            element={user.role === 'owner_admin' ? <AuditPage /> : <Navigate to="/" replace />}
+          />
+          <Route
+            path="/subscription"
+            element={user.role === 'owner_admin' ? <SubscriptionPage /> : <Navigate to="/" replace />}
+          />
+          <Route
+            path="/super-admin"
+            element={
+              user.is_super_admin ? (
+                <SuperAdminPage />
+              ) : (
+                <Forbidden message="Super admin access required. This area is restricted to platform administrators." />
+              )
+            }
+          />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </Suspense>
   );
 }

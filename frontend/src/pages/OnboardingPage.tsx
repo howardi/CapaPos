@@ -93,7 +93,7 @@ export function OnboardingPage() {
   async function onLogoFile(file: File | undefined) {
     if (!file) return;
     try {
-      setLogoUrl(await resizeToDataUrl(file, 512));
+      setLogoUrl(await resizeToDataUrl(file, 400));
     } catch {
       toast('error', 'Could not read that image');
     }

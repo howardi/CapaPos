@@ -131,10 +131,11 @@ class SyncEngine {
       const since = (await getMeta('last_synced_at')) ?? '';
       const pull = await api.pull(since);
       await applyPull(pull);
-      await setMeta('last_synced_at', pull.server_time);
+      const serverTime = typeof pull.server_time === 'string' && pull.server_time ? pull.server_time : '';
+      if (serverTime) await setMeta('last_synced_at', serverTime);
       this.consecutiveFailures = 0;
       this.nextAttemptAt = 0;
-      this.setState({ phase: 'idle', lastSyncAt: pull.server_time });
+      this.setState({ phase: 'idle', lastSyncAt: serverTime || this.state.lastSyncAt });
     } catch (error) {
       this.consecutiveFailures += 1;
       this.setState({

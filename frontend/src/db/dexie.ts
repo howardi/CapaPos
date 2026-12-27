@@ -2454,8 +2454,9 @@ export async function retryPendingEvents(): Promise<void> {
 }
 
 export async function applyPushResults(response: PushResponse): Promise<void> {
+  const results = Array.isArray(response?.results) ? response.results : [];
   await db.transaction('rw', db.sync_queue, async () => {
-    for (const result of response.results) {
+    for (const result of results) {
       const event = await db.sync_queue.get(result.client_event_id);
       if (!event) continue;
       if (result.status === 'conflict') {
@@ -2634,7 +2635,10 @@ export async function applyPull(pull: PullPayload): Promise<void> {
         }
       }
 
-      await db.meta.put({ key: 'last_synced_at', value: pull.server_time });
+      // A partial payload without server_time must not poison the delta cursor.
+      if (typeof pull.server_time === 'string' && pull.server_time) {
+        await db.meta.put({ key: 'last_synced_at', value: pull.server_time });
+      }
     },
   );
 }

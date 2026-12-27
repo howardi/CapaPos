@@ -985,7 +985,14 @@ async def sync_pull(
         cash_drawer_shifts = []
     else:
         users_out = [
-            {k: u.get(k) for k in ("id", "username", "display_name", "role", "active", "updated_at")}
+            {
+                "id": u.get("id") or "",
+                "username": u.get("username") or "",
+                "display_name": u.get("display_name") or "",
+                "role": u.get("role") or "cashier",
+                "active": bool(u.get("active", True)),
+                "updated_at": u.get("updated_at") or "",
+            }
             for u in await _fetch("users")
         ]
         audit_out = await _fetch("audit_logs")

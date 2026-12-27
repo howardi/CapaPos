@@ -138,18 +138,20 @@ Environment variables (set in the host dashboard, from `backend/.env.example`):
 
 | Variable | Required | Notes |
 | --- | --- | --- |
+| `ENVIRONMENT` | yes in production | `production` (or `prod`) refuses to boot without a real `JWT_SECRET` and disables `/docs`, `/redoc` and `/openapi.json` |
 | `MONGO_URI` | yes | MongoDB Atlas connection string (or any MongoDB ≥ 7) |
-| `MONGO_DB` | yes | e.g. `capapos` |
-| `JWT_SECRET` | yes | random ≥ 32 bytes — `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
-| `CORS_ORIGINS` | yes | your frontend URL, e.g. `https://your-app.vercel.app` |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_PIN` | first boot | used by the release seed to create the owner account |
+| `MONGO_DB` | yes | must match the database in your URI — the driver selects by name, not from the connection path |
+| `JWT_SECRET` | yes | random ≥ 32 bytes — `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `CORS_ORIGINS` | yes | your frontend URL, e.g. `https://your-app.vercel.app`. `CORS_ALLOWED_ORIGINS` is accepted as an alias and merged in |
+| `CORS_ORIGIN_REGEX` | optional | defaults to `^https://[a-z0-9-]+\.vercel\.app$` so Vercel preview hosts work without a redeploy; set empty to disable |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_PIN` | first boot | used by the release seed to create the owner account — leave unset on a shared/multi-tenant database and register instead |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | optional | Google Sheets integration; redirect URI must match the OAuth client exactly |
 | `PAYSTACK_SECRET_KEY` / `PAYSTACK_PUBLIC_KEY` | optional | enables Paystack inline checkout + webhook verification; when unset, billing endpoints return 503 and the super-admin manages plans manually |
 | `SUPER_ADMIN_USERNAMES` | optional | comma-separated usernames granted platform super-admin access to `/super-admin` (in addition to any user flagged `is_super_admin` in the DB) |
 
 **Paystack webhook (production):** point Paystack's webhook at `https://<api-host>/api/billing/webhook/paystack` (event `charge.success`). The handler verifies the `x-paystack-signature` HMAC-SHA512 over the raw body and applies each reference idempotently — subscriptions activate/auto-renew only via this signed path.
 
-MongoDB Atlas: allow the host's IP range, and note the sync engine uses pre-check + apply writes (no multi-document transactions), so any cluster tier works.
+MongoDB Atlas: for cloud hosts with dynamic egress (Render, Railway, Vercel functions) set Network Access to `0.0.0.0/0` — IP allow-listing cannot track those hosts. The sync engine uses pre-check + apply writes (no multi-document transactions), so the free M0 tier works; keep an eye on its 512 MB storage cap (store logos are resized to 400 px client-side for that reason).
 
 **Backups (recommended):** take two independent backups — (1) **MongoDB Atlas** scheduled cloud backups (or `mongodump` cron on a VPS); (2) **local JSON backups** from each terminal via Settings → Backup & Restore, stored off-device (e.g. a shared drive or cloud folder), since each terminal holds the full local dataset. Restore is a one-click operation in Settings.
 

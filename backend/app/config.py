@@ -6,12 +6,17 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    environment: str = "development"
     mongo_uri: str = "mongodb://localhost:27017"
     mongo_db: str = "capapos"
     jwt_secret: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 1440
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # Alias so a deployer can set either CORS_ORIGINS or CORS_ALLOWED_ORIGINS.
+    cors_allowed_origins: str = ""
+    # Vercel preview URLs get random hostnames, so they are matched by pattern.
+    cors_origin_regex: str = r"^https://[a-z0-9-]+\.vercel\.app$"
 
     admin_username: str = "admin"
     admin_password: str = "ChangeMe123!"
@@ -28,10 +33,21 @@ class Settings(BaseSettings):
     super_admin_usernames: str = ""
 
     @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() in {"production", "prod"}
+
+    @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        raw = ",".join([self.cors_origins, self.cors_allowed_origins])
+        return [o.strip() for o in raw.split(",") if o.strip()]
 
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    if settings.is_production and settings.jwt_secret in {"", "change-me-in-production"}:
+        raise RuntimeError(
+            "JWT_SECRET must be set to a long random value before production. "
+            "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
+        )
+    return settings

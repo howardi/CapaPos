@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 
@@ -33,63 +34,70 @@ def get_db() -> AsyncIOMotorDatabase:
     return _db
 
 
-async def ensure_indexes() -> None:
-    db = get_db()
-    await db.events.create_index("client_event_id", unique=True)
-    await db.users.create_index("username", unique=True)
-    await db.products.create_index([("branch_id", 1), ("sku", 1)], unique=True)
-    await db.products.create_index([("branch_id", 1), ("barcode", 1)], sparse=True)
-    await db.serialized_units.create_index(
-        "imei_1", unique=True, partialFilterExpression={"imei_1": {"$type": "string"}}
-    )
-    await db.serialized_units.create_index(
-        "serial_number",
-        unique=True,
-        partialFilterExpression={"serial_number": {"$type": "string"}},
-    )
-    await db.sales.create_index("created_at")
-    await db.sales.create_index("receipt_no")
-    await db.credit_accounts.create_index("sale_id", unique=True)
-    await db.credit_accounts.create_index("created_at")
-    await db.credit_accounts.create_index("updated_at")
-    await db.credit_payments.create_index([("account_id", 1), ("created_at", 1)])
-    await db.credit_payments.create_index("created_at")
-    await db.vendor_credits.create_index("updated_at")
-    await db.vendor_credits.create_index("status")
-    await db.vendor_credit_payments.create_index([("vendor_credit_id", 1), ("created_at", 1)])
-    await db.vendor_credit_payments.create_index("created_at")
-    await db.audit_logs.create_index("created_at")
-    await db.stock_ledger.create_index([("product_id", 1), ("created_at", 1)])
-    await db.stock_ledger.create_index("created_at")
-    await db.customers.create_index("created_at")
-    await db.serialized_units.create_index("updated_at")
-    await db.products.create_index("updated_at")
-    await db.sales.create_index("updated_at")
+_INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
+    ("events", "client_event_id", {"unique": True}),
+    ("users", "username", {"unique": True}),
+    ("users", "updated_at", {}),
+    ("products", [("branch_id", 1), ("sku", 1)], {"unique": True}),
+    ("products", [("branch_id", 1), ("barcode", 1)], {"sparse": True}),
+    ("products", "updated_at", {}),
+    ("serialized_units", "imei_1", {"unique": True, "partialFilterExpression": {"imei_1": {"$type": "string"}}}),
+    ("serialized_units", "serial_number", {"unique": True, "partialFilterExpression": {"serial_number": {"$type": "string"}}}),
+    ("serialized_units", "updated_at", {}),
+    ("sales", "created_at", {}),
     # Public QR verification looks up one receipt at a time.
-    await db.sales.create_index("receipt_no")
-    await db.customers.create_index("updated_at")
-    await db.settings.create_index("updated_at")
-    await db.users.create_index("updated_at")
-    await db.repair_tickets.create_index("ticket_number", unique=True)
-    await db.repair_tickets.create_index("status")
-    await db.repair_tickets.create_index("updated_at")
-    await db.suppliers.create_index("name")
-    await db.suppliers.create_index("updated_at")
-    await db.purchase_orders.create_index("po_number", unique=True)
-    await db.purchase_orders.create_index("status")
-    await db.purchase_orders.create_index("updated_at")
-    await db.subscriptions.create_index("tenant_id", unique=True)
-    await db.subscriptions.create_index("status")
-    await db.subscriptions.create_index("updated_at")
-    await db.billing_transactions.create_index("reference", unique=True)
-    await db.billing_transactions.create_index("tenant_id")
-    await db.billing_transactions.create_index("created_at")
-    await db.expenses.create_index("date")
-    await db.expenses.create_index("created_at")
-    await db.expenses.create_index("updated_at")
-    await db.cash_drawer_shifts.create_index("staff_id")
-    await db.cash_drawer_shifts.create_index("status")
-    await db.cash_drawer_shifts.create_index("created_at")
-    await db.cash_drawer_shifts.create_index("updated_at")
-    await db.customers.create_index("customer_type")
-    await db.customers.create_index([("tenant_id", 1), ("customer_type", 1)], sparse=True)
+    ("sales", "receipt_no", {}),
+    ("sales", "updated_at", {}),
+    ("credit_accounts", "sale_id", {"unique": True}),
+    ("credit_accounts", "created_at", {}),
+    ("credit_accounts", "updated_at", {}),
+    ("credit_payments", [("account_id", 1), ("created_at", 1)], {}),
+    ("credit_payments", "created_at", {}),
+    ("vendor_credits", "updated_at", {}),
+    ("vendor_credits", "status", {}),
+    ("vendor_credit_payments", [("vendor_credit_id", 1), ("created_at", 1)], {}),
+    ("vendor_credit_payments", "created_at", {}),
+    ("audit_logs", "created_at", {}),
+    ("stock_ledger", [("product_id", 1), ("created_at", 1)], {}),
+    ("stock_ledger", "created_at", {}),
+    ("customers", "created_at", {}),
+    ("customers", "updated_at", {}),
+    ("customers", "customer_type", {}),
+    ("customers", [("tenant_id", 1), ("customer_type", 1)], {"sparse": True}),
+    ("settings", "updated_at", {}),
+    ("repair_tickets", "ticket_number", {"unique": True}),
+    ("repair_tickets", "status", {}),
+    ("repair_tickets", "updated_at", {}),
+    ("suppliers", "name", {}),
+    ("suppliers", "updated_at", {}),
+    ("purchase_orders", "po_number", {"unique": True}),
+    ("purchase_orders", "status", {}),
+    ("purchase_orders", "updated_at", {}),
+    ("subscriptions", "tenant_id", {"unique": True}),
+    ("subscriptions", "status", {}),
+    ("subscriptions", "updated_at", {}),
+    ("billing_transactions", "reference", {"unique": True}),
+    ("billing_transactions", "tenant_id", {}),
+    ("billing_transactions", "created_at", {}),
+    ("expenses", "date", {}),
+    ("expenses", "created_at", {}),
+    ("expenses", "updated_at", {}),
+    ("cash_drawer_shifts", "staff_id", {}),
+    ("cash_drawer_shifts", "status", {}),
+    ("cash_drawer_shifts", "created_at", {}),
+    ("cash_drawer_shifts", "updated_at", {}),
+]
+
+
+async def ensure_indexes() -> None:
+    """Create every index, one at a time.
+
+    A single pre-existing conflict (duplicate SKU, index with the same name and
+    different options) must not stop the remaining indexes from being built.
+    """
+    db = get_db()
+    for collection, keys, kwargs in _INDEXES:
+        try:
+            await db[collection].create_index(keys, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - keep boot resilient on a shared cluster
+            logger.warning("Could not ensure index on %s %s: %s", collection, keys, exc)

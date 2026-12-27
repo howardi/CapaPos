@@ -6,6 +6,8 @@ Usage: python -m app.seed
 import asyncio
 import logging
 
+from pymongo.errors import ConnectionFailure
+
 from .config import get_settings
 from .db import connect, disconnect, ensure_indexes, get_db
 from .security import hash_password, is_valid_pin, make_pin_hash, new_id, now_iso
@@ -114,4 +116,9 @@ async def seed() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(seed())
+    try:
+        asyncio.run(seed())
+    except (ConnectionFailure, OSError) as exc:
+        # A transient Atlas failure during a release step must not stop the web process
+        # from booting — /api/health reports database status and the app recovers on retry.
+        logger.error("Seed skipped, MongoDB unreachable: %s", exc)

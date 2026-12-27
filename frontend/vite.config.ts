@@ -23,10 +23,23 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,jpg,jpeg,webp,woff2}'],
         navigateFallback: '/index.html',
         cleanupOutdatedCaches: true,
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ['react', 'react-dom', 'react-router-dom'],
+          dexie: ['dexie', 'dexie-react-hooks'],
+          xlsx: ['xlsx'],
+          barcode: ['jsbarcode', 'qrcode.react'],
+          icons: ['lucide-react'],
+        },
+      },
+    },
+  },
 });
