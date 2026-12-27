@@ -40,6 +40,23 @@ export function ZReportPage() {
     return tickets.filter((t) => t.payments.some((p) => p.created_at >= range.from && p.created_at <= range.to));
   }, [range?.from, range?.to]);
 
+  const rangeRepairTickets = useLiveQuery(async () => {
+    if (!range) return [];
+    const tickets = await db.repair_tickets.toArray();
+    return tickets.filter(
+      (t) => t.status !== 'cancelled' && t.created_at >= range.from && t.created_at <= range.to,
+    );
+  }, [range?.from, range?.to]);
+
+  const rangeExpenses = useLiveQuery(async () => {
+    if (!range) return [];
+    return db.expenses
+      .where('date')
+      .between(fromDate, toDate, true, true)
+      .and((e) => !e.deleted)
+      .toArray();
+  }, [fromDate, toDate]);
+
   const report = useMemo(() => {
     const from = range?.from ?? '';
     const to = range?.to ?? '';
@@ -78,6 +95,12 @@ export function ZReportPage() {
         0,
       );
     const tradeIns = completed.flatMap((s) => s.trade_ins ?? []);
+    const repairPartsCogs = (rangeRepairTickets ?? []).reduce(
+      (sum, t) => sum + (t.parts_used ?? []).reduce((acc, p) => acc + p.unit_cost * p.quantity, 0),
+      0,
+    );
+    const expensesTotal = (rangeExpenses ?? []).reduce((sum, e) => sum + e.amount, 0);
+    const trueNetProfit = profit - repairPartsCogs - expensesTotal;
     return {
       completed,
       returned,
@@ -97,11 +120,14 @@ export function ZReportPage() {
       repairDeposits,
       repairFinals,
       repairPickedUp,
+      repairPartsCogs,
+      expensesTotal,
+      trueNetProfit,
       net: gross + repairRevenue - refunds,
     };
-  }, [rangeSales, rangeRepairs]);
+  }, [rangeSales, rangeRepairs, rangeRepairTickets, rangeExpenses]);
 
-  if (!range || !rangeSales || !rangeRepairs) return null;
+  if (!range || !rangeSales || !rangeRepairs || !rangeRepairTickets || !rangeExpenses) return null;
 
   const methodList: PaymentMethod[] = ['Cash', 'Bank Transfer', 'POS Card', 'Trade-In Credit'];
   const hasActivity =
@@ -196,6 +222,53 @@ export function ZReportPage() {
       report.repairRevenue.toFixed(2),
       '',
     ]);
+    if (canViewProfit) {
+      rows.push([
+        'REPAIR PARTS COST',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        (-report.repairPartsCogs).toFixed(2),
+        '',
+      ]);
+      rows.push([
+        'TOTAL EXPENSES',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        (-report.expensesTotal).toFixed(2),
+        '',
+      ]);
+      rows.push([
+        'TRUE NET PROFIT',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        report.trueNetProfit.toFixed(2),
+        '',
+      ]);
+    }
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -385,6 +458,18 @@ export function ZReportPage() {
                   <div className="flex justify-between text-xs text-slate-500">
                     <span>Margin</span>
                     <span>{report.margin.toFixed(1)}%</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-500">
+                    <span>Repair parts cost</span>
+                    <span>-{formatCurrency(report.repairPartsCogs, settings)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-500">
+                    <span>Total expenses</span>
+                    <span>-{formatCurrency(report.expensesTotal, settings)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-emerald-700">
+                    <span>True Net Profit</span>
+                    <span>{formatCurrency(report.trueNetProfit, settings)}</span>
                   </div>
                 </>
               )}

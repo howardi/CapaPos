@@ -99,7 +99,8 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
   };
 
   const divider = <div style={{ borderTop: '1px dashed #000', margin: '5px 0' }} />;
-  const receiptRef = `UchPOS|${sale.receipt_no}|${sale.total}`;
+  // Scannable by any phone camera, so it must open the public portal without a login.
+  const receiptRef = `${window.location.origin}${window.location.pathname}#/verify/${encodeURIComponent(sale.receipt_no)}`;
 
   const line = (label: string, value: string, bold = false, size?: number) => (
     <div
@@ -220,7 +221,12 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             <QRCodeSVG value={receiptRef} size={fmt === 'thermal_80mm' ? 64 : 52} />
           </div>
         )}
-        {print.show_qr_code && <div style={{ textAlign: 'center', fontSize: 8.5 }}>{sale.receipt_no}</div>}
+        {print.show_qr_code && (
+          <div style={{ textAlign: 'center', fontSize: 8.5 }}>
+            <div>{sale.receipt_no}</div>
+            <div style={{ fontSize: 7.5, marginTop: 1 }}>Scan QR to verify purchase &amp; warranty</div>
+          </div>
+        )}
       </div>
     );
   }
@@ -350,6 +356,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <QRCodeSVG value={receiptRef} size={84} />
               <div style={{ fontSize: 8.5 }}>{sale.receipt_no}</div>
+              <div style={{ fontSize: 8, marginTop: 2 }}>Scan QR to verify purchase &amp; warranty</div>
             </div>
           )}
         </div>

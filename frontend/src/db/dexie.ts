@@ -2,9 +2,11 @@ import Dexie, { type Table } from 'dexie';
 import type {
   AuditLogEntry,
   BillingTransaction,
+  CashDrawerShift,
   CreditAccount,
   CreditPayment,
   Customer,
+  Expense,
   InstallmentPlan,
   OfflineUser,
   Payment,
@@ -92,6 +94,8 @@ export class CapaPosDB extends Dexie {
   purchase_orders!: Table<PurchaseOrder, string>;
   subscriptions!: Table<Subscription, string>;
   billing_transactions!: Table<BillingTransaction, string>;
+  expenses!: Table<Expense, string>;
+  cash_drawer_shifts!: Table<CashDrawerShift, string>;
 
   constructor() {
     super('capapos');
@@ -175,6 +179,12 @@ export class CapaPosDB extends Dexie {
     this.version(9).stores({
       subscriptions: 'tenant_id, status, plan_id, updated_at',
       billing_transactions: 'id, reference, tenant_id, created_at',
+    });
+
+    // v10: expenses & cash drawer shifts.
+    this.version(10).stores({
+      expenses: 'id, branch_id, date, created_at, updated_at',
+      cash_drawer_shifts: 'id, branch_id, staff_id, status, opened_at, updated_at',
     });
   }
 }
@@ -2215,6 +2225,131 @@ export async function updateSettings(patch: Partial<StoreSettings>): Promise<Sto
   return updated;
 }
 
+/* ---------------------------------- expenses ---------------------------------- */
+
+export async function createExpense(input: {
+  category: string;
+  amount: number;
+  note?: string;
+  date?: string;
+  branchId: string;
+  actorId?: string;
+  actorName?: string;
+}): Promise<Expense> {
+  const ts = nowIso();
+  const expense: Expense = {
+    id: uuid(),
+    branch_id: input.branchId,
+    category: input.category.trim(),
+    amount: round2(input.amount),
+    note: input.note?.trim() ?? '',
+    date: input.date ?? ts,
+    created_by: input.actorId,
+    created_by_name: input.actorName,
+    created_at: ts,
+    updated_at: ts,
+  };
+  await db.transaction('rw', [db.expenses, db.sync_queue], async () => {
+    await db.expenses.put(expense);
+    await enqueue('expense', 'create', { ...expense });
+  });
+  return expense;
+}
+
+export async function updateExpense(id: string, patch: Partial<Expense>): Promise<void> {
+  await db.transaction('rw', [db.expenses, db.sync_queue], async () => {
+    const existing = await db.expenses.get(id);
+    if (!existing) throw new CapaPosError('Expense not found');
+    const updated: Expense = {
+      ...existing,
+      ...patch,
+      id,
+      amount: round2(patch.amount ?? existing.amount),
+      updated_at: nowIso(),
+    };
+    await db.expenses.put(updated);
+    await enqueue('expense', 'update', { ...updated });
+  });
+}
+
+export async function deleteExpense(id: string): Promise<void> {
+  // Tombstone delete: zero the amount and mark deleted so every device and
+  // the server's reports converge on the same numbers.
+  await db.transaction('rw', [db.expenses, db.sync_queue], async () => {
+    const existing = await db.expenses.get(id);
+    if (!existing) throw new CapaPosError('Expense not found');
+    const tombstone: Expense = { ...existing, amount: 0, deleted: true, updated_at: nowIso() };
+    await db.expenses.put(tombstone);
+    await enqueue('expense', 'update', { ...tombstone });
+  });
+}
+
+/* ------------------------------ cash drawer shifts ------------------------------ */
+
+export async function openCashDrawerShift(input: {
+  branchId: string;
+  staffId: string;
+  staffName: string;
+  openingFloat: number;
+}): Promise<CashDrawerShift> {
+  const ts = nowIso();
+  const shift: CashDrawerShift = {
+    id: uuid(),
+    branch_id: input.branchId,
+    staff_id: input.staffId,
+    staff_name: input.staffName,
+    opened_at: ts,
+    opening_float: round2(input.openingFloat),
+    expected_cash: round2(input.openingFloat),
+    counted_cash: round2(input.openingFloat),
+    variance: 0,
+    status: 'open',
+    created_at: ts,
+    updated_at: ts,
+  };
+  await db.transaction('rw', [db.cash_drawer_shifts, db.sync_queue], async () => {
+    await db.cash_drawer_shifts.put(shift);
+    await enqueue('cash_drawer_shift', 'create', { ...shift });
+  });
+  return shift;
+}
+
+export async function closeCashDrawerShift(
+  shiftId: string,
+  input: { expectedCash: number; countedCash: number; notes?: string },
+): Promise<CashDrawerShift> {
+  let closed!: CashDrawerShift;
+  await db.transaction('rw', [db.cash_drawer_shifts, db.sync_queue], async () => {
+    const existing = await db.cash_drawer_shifts.get(shiftId);
+    if (!existing) throw new CapaPosError('Shift not found');
+    if (existing.status === 'closed') throw new CapaPosError('Shift is already closed');
+    const ts = nowIso();
+    const expected = round2(input.expectedCash);
+    const counted = round2(input.countedCash);
+    closed = {
+      ...existing,
+      expected_cash: expected,
+      counted_cash: counted,
+      variance: round2(counted - expected),
+      status: 'closed',
+      closed_at: ts,
+      notes: input.notes?.trim() ?? '',
+      updated_at: ts,
+    };
+    await db.cash_drawer_shifts.put(closed);
+    await enqueue('cash_drawer_shift', 'update', { ...closed });
+  });
+  return closed;
+}
+
+export async function currentOpenShift(staffId: string): Promise<CashDrawerShift | undefined> {
+  return db.cash_drawer_shifts
+    .where('staff_id')
+    .equals(staffId)
+    .filter((shift) => shift.status === 'open')
+    .first();
+}
+
 /* ---------------------------------- offline users ---------------------------------- */
 
 export async function saveOfflineUsers(users: OfflineUser[]): Promise<void> {
@@ -2342,6 +2477,8 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.repair_tickets,
       db.suppliers,
       db.purchase_orders,
+      db.expenses,
+      db.cash_drawer_shifts,
       db.sync_queue,
       db.meta,
     ],
@@ -2408,6 +2545,8 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const ticket of safe(pull.repair_tickets)) await upsertIfNewer(db.repair_tickets, ticket);
       for (const supplier of safe(pull.suppliers)) await upsertIfNewer(db.suppliers, supplier);
       for (const order of safe(pull.purchase_orders)) await upsertIfNewer(db.purchase_orders, order);
+      for (const expense of safe(pull.expenses)) await upsertIfNewer(db.expenses, expense);
+      for (const shift of safe(pull.cash_drawer_shifts)) await upsertIfNewer(db.cash_drawer_shifts, shift);
       for (const entry of safe(pull.audit_logs)) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.audit_logs.get(entry.id);
@@ -2468,6 +2607,8 @@ export interface BackupFile {
   repair_tickets: RepairTicket[];
   suppliers: Supplier[];
   purchase_orders: PurchaseOrder[];
+  expenses: Expense[];
+  cash_drawer_shifts: CashDrawerShift[];
 }
 
 export async function exportBackup(): Promise<BackupFile> {
@@ -2490,6 +2631,8 @@ export async function exportBackup(): Promise<BackupFile> {
     repair_tickets,
     suppliers,
     purchase_orders,
+    expenses,
+    cash_drawer_shifts,
   ] = await Promise.all([
     db.products.toArray(),
     db.serialized_units.toArray(),
@@ -2509,10 +2652,12 @@ export async function exportBackup(): Promise<BackupFile> {
     db.repair_tickets.toArray(),
     db.suppliers.toArray(),
     db.purchase_orders.toArray(),
+    db.expenses.toArray(),
+    db.cash_drawer_shifts.toArray(),
   ]);
   return {
     app: 'UchPOS',
-    format_version: 5,
+    format_version: 6,
     exported_at: new Date().toISOString(),
     products,
     serialized_units,
@@ -2532,6 +2677,8 @@ export async function exportBackup(): Promise<BackupFile> {
     repair_tickets,
     suppliers,
     purchase_orders,
+    expenses,
+    cash_drawer_shifts,
   };
 }
 
@@ -2540,7 +2687,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
     throw new CapaPosError('Not a UchPOS backup file');
   }
-  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 5) {
+  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 6) {
     throw new CapaPosError('Unsupported backup format version');
   }
   const list = (key: keyof BackupFile): never[] =>
@@ -2567,6 +2714,8 @@ export async function restoreBackup(raw: unknown): Promise<void> {
       db.repair_tickets,
       db.suppliers,
       db.purchase_orders,
+      db.expenses,
+      db.cash_drawer_shifts,
     ],
     async () => {
       await Promise.all([
@@ -2588,6 +2737,8 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.repair_tickets.clear(),
         db.suppliers.clear(),
         db.purchase_orders.clear(),
+        db.expenses.clear(),
+        db.cash_drawer_shifts.clear(),
       ]);
       await Promise.all([
         db.products.bulkAdd(list('products')),
@@ -2608,6 +2759,8 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.repair_tickets.bulkAdd(list('repair_tickets')),
         db.suppliers.bulkAdd(list('suppliers')),
         db.purchase_orders.bulkAdd(list('purchase_orders')),
+        db.expenses.bulkAdd(list('expenses')),
+        db.cash_drawer_shifts.bulkAdd(list('cash_drawer_shifts')),
       ]);
     },
   );

@@ -434,6 +434,63 @@ export interface PurchaseOrder {
   updated_at: string;
 }
 
+export interface Expense {
+  id: string;
+  branch_id: string;
+  category: string;
+  amount: number;
+  note: string;
+  date: string;
+  deleted?: boolean;
+  created_by?: string;
+  created_by_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CashDrawerShift {
+  id: string;
+  branch_id: string;
+  staff_id: string;
+  staff_name: string;
+  opened_at: string;
+  opening_float: number;
+  expected_cash: number;
+  counted_cash: number;
+  variance: number;
+  status: 'open' | 'closed';
+  closed_at?: string;
+  notes?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CommissionRule {
+  id: string;
+  staff_id: string;
+  staff_name: string;
+  repair_rate_pct: number;
+  sale_rate_pct: number;
+  active: boolean;
+}
+
+export interface VerifiedReceiptItem {
+  name: string;
+  qty: number;
+  identifier: string;
+  unit: { brand?: string; model?: string; storage?: string; color?: string; condition?: string } | null;
+  warranty: { status: 'active' | 'expired' | 'none'; expires_at: string | null };
+}
+
+export interface VerifiedReceipt {
+  store: { name: string; logo_url: string; phone: string };
+  receipt_no: string;
+  purchased_at: string;
+  currency_symbol: string;
+  total: number | null;
+  items: VerifiedReceiptItem[];
+}
+
 export interface AuditLogEntry {
   id: string;
   actor_id: string;
@@ -462,7 +519,9 @@ export type SyncEntityType =
   | 'audit_log'
   | 'repair_ticket'
   | 'supplier'
-  | 'purchase_order';
+  | 'purchase_order'
+  | 'expense'
+  | 'cash_drawer_shift';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
 
@@ -522,6 +581,7 @@ export interface StoreSettings {
   repair_default_warranty_days?: number;
   bank_accounts: BankAccount[];
   receipt_templates: ReceiptTemplate[];
+  commission_rules?: CommissionRule[];
   tenant_id?: string;
   onboarding_completed?: boolean;
   created_at: string;
@@ -658,6 +718,8 @@ export interface PullPayload {
   repair_tickets: RepairTicket[];
   suppliers: Supplier[];
   purchase_orders: PurchaseOrder[];
+  expenses: Expense[];
+  cash_drawer_shifts: CashDrawerShift[];
 }
 
 export interface PushResultItem {

@@ -31,6 +31,18 @@ export function DashboardPage() {
     return db.sales.where('created_at').aboveOrEqual(start).filter((s) => s.status === 'completed').toArray();
   }, []);
 
+  const todayRepairTickets = useLiveQuery(async () => {
+    const start = startOfDayIso();
+    return (await db.repair_tickets.toArray()).filter(
+      (t) => t.status !== 'cancelled' && t.created_at >= start,
+    );
+  }, []);
+
+  const todayExpenses = useLiveQuery(async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    return db.expenses.where('date').equals(today).filter((e) => !e.deleted).toArray();
+  }, []);
+
   const devicesInStock = useLiveQuery(
     () => db.serialized_units.where('status').equals('in_stock').count(),
     [],
@@ -54,6 +66,13 @@ export function DashboardPage() {
         s.discount_amount,
       0,
     ) ?? 0;
+  const repairPartsCogsToday =
+    todayRepairTickets?.reduce(
+      (sum, t) => sum + (t.parts_used ?? []).reduce((acc, p) => acc + p.unit_cost * p.quantity, 0),
+      0,
+    ) ?? 0;
+  const expensesToday = todayExpenses?.reduce((sum, e) => sum + e.amount, 0) ?? 0;
+  const trueNetProfitToday = profitToday - repairPartsCogsToday - expensesToday;
 
   const recentColumns: Column<Sale>[] = [
     { key: 'receipt', header: 'Receipt', nowrap: true, render: (sale) => <span className="font-mono text-xs">{sale.receipt_no}</span> },
@@ -72,7 +91,10 @@ export function DashboardPage() {
   const stats: { label: string; value: string; icon: typeof TrendingUp; tone: string; to?: string }[] = [
     { label: "Today's Sales", value: formatCurrency(totalToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
     ...(canViewCosts
-      ? [{ label: 'Gross Profit Today', value: formatCurrency(profitToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' }]
+      ? [
+          { label: 'Gross Profit Today', value: formatCurrency(profitToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
+          { label: 'True Net Profit Today', value: formatCurrency(trueNetProfitToday, settings), icon: TrendingUp, tone: 'text-emerald-300 bg-emerald-500/10' },
+        ]
       : []),
     { label: 'Devices In Stock', value: String(devicesInStock), icon: Smartphone, tone: 'text-sky-300 bg-sky-500/10' },
     {

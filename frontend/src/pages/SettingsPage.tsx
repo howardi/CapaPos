@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CreditCard, Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Printer, Save, ShieldAlert, Store, Sun, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { CreditCard, Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, Store, Sun, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { uuid } from '../lib/utils';
 import { api } from '../services/api';
@@ -16,7 +16,7 @@ import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 import { ResponsiveTable } from '../components/ResponsiveTable';
 import { SubscriptionPage } from './SubscriptionPage';
 import { DEFAULT_PRINT_SETTINGS, CURRENCIES } from '../lib/types';
-import type { BankAccount, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
+import type { BankAccount, CommissionRule, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
 export function SettingsPage() {
   const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail' | 'billing'>('store');
@@ -69,7 +69,7 @@ export function SettingsPage() {
             tab === 'users' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Users className="h-4 w-4" /> Users &amp; PINs
+          <Users className="h-4 w-4" /> Staff &amp; Commissions
         </button>
         <button
           onClick={() => setTab('billing')}
@@ -96,7 +96,10 @@ export function SettingsPage() {
       ) : tab === 'billing' ? (
         <SubscriptionPage />
       ) : (
-        <UsersManagement />
+        <div className="space-y-4">
+          <UsersManagement />
+          <CommissionRulesCard />
+        </div>
       )}
     </div>
   );
@@ -1827,6 +1830,181 @@ function UsersManagement() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface DraftRule {
+  sale: string;
+  repair: string;
+  active: boolean;
+}
+
+function CommissionRulesCard() {
+  const { user, settings, refreshSettings } = useAuth();
+  const { toast } = useToast();
+  const editable = user!.role === 'owner_admin';
+  const [draft, setDraft] = useState<Record<string, DraftRule>>({});
+  const [saving, setSaving] = useState(false);
+
+  const staff = useLiveQuery(() => db.users_offline.orderBy('display_name').toArray(), [], []);
+
+  const saved = useMemo(() => {
+    const map = new Map<string, CommissionRule>();
+    for (const rule of settings.commission_rules ?? []) map.set(rule.staff_id, rule);
+    return map;
+  }, [settings.commission_rules]);
+
+  function view(staffId: string): DraftRule {
+    const override = draft[staffId];
+    if (override) return override;
+    const rule = saved.get(staffId);
+    return {
+      sale: rule ? String(rule.sale_rate_pct) : '',
+      repair: rule ? String(rule.repair_rate_pct) : '',
+      active: rule ? rule.active : true,
+    };
+  }
+
+  function set(staffId: string, patch: Partial<DraftRule>) {
+    setDraft((current) => ({ ...current, [staffId]: { ...view(staffId), ...patch } }));
+  }
+
+  async function save() {
+    const rules: CommissionRule[] = [];
+    for (const person of staff ?? []) {
+      const value = view(person.id);
+      const sale = Number(value.sale || 0);
+      const repair = Number(value.repair || 0);
+      const valid = (rate: number) => Number.isFinite(rate) && rate >= 0 && rate <= 100;
+      if (!valid(sale) || !valid(repair)) {
+        toast('error', `Rates for ${person.display_name} must be between 0 and 100`);
+        return;
+      }
+      if (sale === 0 && repair === 0) continue;
+      rules.push({
+        id: saved.get(person.id)?.id ?? uuid(),
+        staff_id: person.id,
+        staff_name: person.display_name,
+        sale_rate_pct: sale,
+        repair_rate_pct: repair,
+        active: value.active,
+      });
+    }
+    setSaving(true);
+    try {
+      await updateSettings({ commission_rules: rules });
+      await refreshSettings();
+      await logAudit({
+        action: 'commission_rules_updated',
+        entity_type: 'settings',
+        entity_id: settings.id,
+        before: { rules: settings.commission_rules ?? [] },
+        after: { rules },
+        actorId: user!.id,
+        actorName: user!.display_name,
+      });
+      setDraft({});
+      toast('success', 'Commission rules saved — will sync to the server');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save commission rules');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const activeCount = (settings.commission_rules ?? []).filter((rule) => rule.active).length;
+
+  return (
+    <div className="card p-5">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+          <Percent className="h-4 w-4 text-emerald-400" /> Staff Commissions
+        </h2>
+        <Link to="/shifts" className="text-xs text-emerald-400 hover:text-emerald-300">
+          View monthly report
+        </Link>
+      </div>
+      <p className="text-xs text-slate-500">
+        Commission is calculated monthly from completed sales by each staff member and repair collections they
+        record. {activeCount} staff member{activeCount === 1 ? '' : 's'} currently {activeCount === 1 ? 'has' : 'have'}{' '}
+        an active rule.
+      </p>
+
+      {!editable && (
+        <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-950/40 px-4 py-3 text-xs text-amber-200">
+          Commission rates are managed by the store owner.
+        </p>
+      )}
+
+      <div className="mt-4 space-y-3">
+        {(staff ?? []).map((person) => {
+          const value = view(person.id);
+          return (
+            <div key={person.id} className="flex flex-wrap items-end gap-3 rounded-lg border border-navy-600 p-3">
+              <div className="min-w-[140px] flex-1">
+                <div className="text-xs font-medium text-slate-200">{person.display_name}</div>
+                <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                  {person.role.replace(/_/g, ' ')}
+                </div>
+              </div>
+              <div className="w-28">
+                <label className="label">Sales %</label>
+                <input
+                  className="input"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={value.sale}
+                  disabled={!editable}
+                  onChange={(event) => set(person.id, { sale: event.target.value })}
+                />
+              </div>
+              <div className="w-28">
+                <label className="label">Repairs %</label>
+                <input
+                  className="input"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={value.repair}
+                  disabled={!editable}
+                  onChange={(event) => set(person.id, { repair: event.target.value })}
+                />
+              </div>
+              <label className="flex items-center gap-2 pb-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-emerald-500"
+                  checked={value.active}
+                  disabled={!editable}
+                  onChange={(event) => set(person.id, { active: event.target.checked })}
+                />
+                Active
+              </label>
+              {(value.sale !== '' || value.repair !== '') && editable && (
+                <button
+                  type="button"
+                  className="btn-ghost !px-2 !py-1 text-xs text-red-300"
+                  onClick={() => set(person.id, { sale: '', repair: '' })}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Clear
+                </button>
+              )}
+            </div>
+          );
+        })}
+        {(staff ?? []).length === 0 && (
+          <p className="text-xs text-slate-500">Add staff accounts above to set commission rates for them.</p>
+        )}
+      </div>
+
+      {editable && (
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <p className="text-[11px] text-slate-500">Leave both rates at 0 to exclude a staff member.</p>
+          <button type="button" className="btn-primary !py-1.5 text-xs" onClick={() => void save()} disabled={saving}>
+            <Save className="h-4 w-4" /> {saving ? 'Saving…' : 'Save Commission Rules'}
+          </button>
         </div>
       )}
     </div>

@@ -17,9 +17,13 @@ import { CreditPage } from './pages/CreditPage';
 import { AuditPage } from './pages/AuditPage';
 import { RepairsPage } from './pages/RepairsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
+import { ShiftsPage } from './pages/ShiftsPage';
+import { DigestPage } from './pages/DigestPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
 import { SubscriptionPage } from './pages/SubscriptionPage';
+import { VerifyPage } from './pages/VerifyPage';
+import { ExpensesPage } from './pages/ExpensesPage';
 
 function Forbidden({ message }: { message: string }) {
   return (
@@ -35,6 +39,16 @@ function Forbidden({ message }: { message: string }) {
 export default function App() {
   const { user, settings } = useAuth();
   const location = useLocation();
+
+  // Customers scan a QR on the receipt, so the portal must render without a session.
+  if (location.pathname.startsWith('/verify')) {
+    return (
+      <Routes>
+        <Route path="/verify" element={<VerifyPage />} />
+        <Route path="/verify/:receiptCode" element={<VerifyPage />} />
+      </Routes>
+    );
+  }
 
   if (!user) {
     return <LoginPage />;
@@ -65,6 +79,9 @@ export default function App() {
         <Route path="/credit" element={<CreditPage />} />
         <Route path="/repairs" element={<RepairsPage />} />
         <Route path="/suppliers" element={<SuppliersPage />} />
+        <Route path="/expenses" element={user.role === 'cashier' ? <Navigate to="/" replace /> : <ExpensesPage />} />
+        <Route path="/shifts" element={<ShiftsPage />} />
+        <Route path="/digest" element={user.role === 'cashier' ? <Navigate to="/" replace /> : <DigestPage />} />
         <Route
           path="/audit"
           element={user.role === 'owner_admin' ? <AuditPage /> : <Navigate to="/" replace />}

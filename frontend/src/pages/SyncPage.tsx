@@ -66,6 +66,10 @@ function eventSummary(event: SyncEvent): string {
       return `Supplier ${payload.name ?? payload.id ?? ''}`;
     case 'purchase_order':
       return `Purchase order ${(payload as { po_number?: string }).po_number ?? payload.id ?? ''}`;
+    case 'expense':
+      return `Expense ${(payload as { category?: string }).category ?? ''} ${payload.amount ?? ''}`;
+    case 'cash_drawer_shift':
+      return `Cash drawer ${payload.id ?? ''}`;
   }
 }
 

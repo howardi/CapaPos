@@ -146,3 +146,96 @@ export function buildRepairStatusMessage(args: RepairMessageArgs): string {
   lines.push(`— ${settings.store_name}`);
   return lines.join('\n');
 }
+
+export interface DailyDigestData {
+  date: string;
+  revenue: number;
+  transactions: number;
+  itemsSold: number;
+  grossProfit: number;
+  repairCollected: number;
+  expenses: number;
+  netProfit: number;
+  cashIn: number;
+  cashOut: number;
+  drawerVariance: number;
+  newCreditTaken: number;
+  overdueCount: number;
+  overdueTotal: number;
+  vendorsOweUs: number;
+  weOweVendors: number;
+  pickupsWaiting: number;
+  lowStockCount: number;
+  openDrawers: number;
+}
+
+export function buildDailyDigestMessage(args: {
+  settings: Pick<StoreSettings, 'store_name' | 'phone' | 'currency_symbol' | 'currency_decimal_places'>;
+  data: DailyDigestData;
+}): string {
+  const { settings, data } = args;
+  const money = (value: number) => formatCurrency(value, settings);
+  const lines: string[] = [];
+  lines.push(`*${settings.store_name} — Daily Digest*`);
+  lines.push(formatDate(data.date));
+  lines.push('');
+  lines.push(`Sales: ${money(data.revenue)} from ${data.transactions} receipt${data.transactions === 1 ? '' : 's'} (${data.itemsSold} items)`);
+  lines.push(`Gross profit: ${money(data.grossProfit)}`);
+  if (data.repairCollected > 0) lines.push(`Repairs collected: ${money(data.repairCollected)}`);
+  if (data.expenses > 0) lines.push(`Expenses: ${money(data.expenses)}`);
+  lines.push(`*Net profit: ${money(data.netProfit)}*`);
+  lines.push('');
+  lines.push(`Cash in: ${money(data.cashIn)} · Cash out: ${money(data.cashOut)}`);
+  if (data.drawerVariance !== 0) {
+    lines.push(
+      `Drawer variance: ${data.drawerVariance > 0 ? 'over' : 'short'} ${money(Math.abs(data.drawerVariance))}`,
+    );
+  }
+  if (data.openDrawers > 0) lines.push(`⚠ ${data.openDrawers} drawer(s) still unclosed`);
+  lines.push('');
+  lines.push('*Follow-ups*');
+  lines.push(`Overdue credits: ${data.overdueCount} account(s) owing ${money(data.overdueTotal)}`);
+  if (data.newCreditTaken > 0) lines.push(`New credit today: ${money(data.newCreditTaken)}`);
+  lines.push(`Vendors owing us: ${money(data.vendorsOweUs)} · We owe vendors: ${money(data.weOweVendors)}`);
+  if (data.pickupsWaiting > 0) lines.push(`Repairs awaiting pickup: ${data.pickupsWaiting}`);
+  if (data.lowStockCount > 0) lines.push(`Low/out of stock items: ${data.lowStockCount}`);
+  if (settings.phone) {
+    lines.push('');
+    lines.push(`Contact: ${settings.phone}`);
+  }
+  return lines.join('\n');
+}
+
+export function buildVendorReminderMessage(args: {
+  settings: Pick<StoreSettings, 'store_name' | 'currency_symbol' | 'currency_decimal_places'>;
+  vendorName: string;
+  amount: number;
+  dueDate?: string;
+}): string {
+  const { settings, vendorName, amount, dueDate } = args;
+  const lines: string[] = [];
+  lines.push(`Hello ${vendorName},`);
+  lines.push(
+    `This is ${settings.store_name} following up on the outstanding balance of ${formatCurrency(amount, settings)} on our account.`,
+  );
+  if (dueDate) lines.push(`Agreed date: ${formatDate(dueDate)}`);
+  lines.push('Kindly settle at your earliest convenience. Thank you.');
+  lines.push(`— ${settings.store_name}`);
+  return lines.join('\n');
+}
+
+export function buildPickupReminderMessage(args: {
+  settings: Pick<StoreSettings, 'store_name' | 'phone' | 'currency_symbol' | 'currency_decimal_places'>;
+  ticket: RepairTicket;
+}): string {
+  const { settings, ticket } = args;
+  const lines: string[] = [];
+  lines.push(`Hello ${ticket.customer_name},`);
+  lines.push(
+    `Your ${ticket.model} (Ticket #${ticket.ticket_number}) has been ready for pickup at ${settings.store_name} for a while.`,
+  );
+  if (ticket.balance_due > 0) lines.push(`Balance due on collection: ${formatCurrency(ticket.balance_due, settings)}.`);
+  lines.push('Please come collect it, or reply to arrange a delivery.');
+  if (settings.phone) lines.push(`Contact: ${settings.phone}`);
+  return lines.join('\n');
+}

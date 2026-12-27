@@ -18,7 +18,9 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 # vendor_credit is excluded too: recording items collected moves stock,
 # which is a manager action. Cashiers may still record vendor payments.
 # audit_log is insert-only and can never be edited, so cashiers may append it.
-CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "vendor_credit_payment", "audit_log"}
+# Cashiers open/close their own drawer, so cash_drawer_shift is allowed;
+# expenses stay manager+.
+CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "vendor_credit_payment", "audit_log", "cash_drawer_shift"}
 
 
 def _conflict(event_id: str, message: str) -> SyncPushResult:
@@ -621,6 +623,72 @@ async def _apply_purchase_order(
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
+async def _apply_expense(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    if not payload.get("id"):
+        return _conflict(event.client_event_id, "Expense is missing 'id'")
+    # Deleted expenses are tombstones: amount is zeroed and reports skip them.
+    if payload.get("deleted"):
+        payload = {**payload, "amount": 0}
+    else:
+        if float(payload.get("amount") or 0) <= 0:
+            return _conflict(event.client_event_id, "Expense amount must be positive")
+        if not (payload.get("category") or "").strip():
+            return _conflict(event.client_event_id, "Expense category is required")
+    ok, message = await _upsert_with_staleness(db, "expenses", payload)
+    return (
+        SyncPushResult(client_event_id=event.client_event_id, status="applied")
+        if ok
+        else _conflict(event.client_event_id, message)
+    )
+
+
+async def _apply_cash_drawer_shift(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    shift_id = payload.get("id")
+    if not shift_id:
+        return _conflict(event.client_event_id, "Shift is missing 'id'")
+    existing = await db.cash_drawer_shifts.find_one({"_id": shift_id})
+    incoming_updated = payload.get("updated_at") or ""
+    if existing and (existing.get("updated_at") or "") > incoming_updated:
+        return _conflict(event.client_event_id, "Stale write rejected: a newer version exists on the server")
+
+    # Money numbers are recomputed server-side; the client-supplied variance is ignored.
+    opening_float = round(float(payload.get("opening_float") or 0), 2)
+    expected_cash = round(float(payload.get("expected_cash") or 0), 2)
+    counted_cash = round(float(payload.get("counted_cash") or 0), 2)
+    if opening_float < 0 or expected_cash < 0 or counted_cash < 0:
+        return _conflict(event.client_event_id, "Shift amounts cannot be negative")
+    status_ = payload.get("status")
+    if status_ not in ("open", "closed"):
+        return _conflict(event.client_event_id, "Shift status must be 'open' or 'closed'")
+
+    doc = {
+        **payload,
+        "_id": shift_id,
+        "opening_float": opening_float,
+        "expected_cash": expected_cash,
+        "counted_cash": counted_cash,
+        "variance": round(counted_cash - expected_cash, 2),
+        "updated_at": incoming_updated or now_iso(),
+    }
+    await db.cash_drawer_shifts.replace_one({"_id": shift_id}, doc, upsert=True)
+
+    if status_ == "closed":
+        try:
+            await log_audit(
+                db, user, "shift_closed", "cash_drawer_shift", shift_id,
+                before={"staff_name": payload.get("staff_name") or "", "expected_cash": expected_cash},
+                after={"counted_cash": counted_cash, "variance": round(counted_cash - expected_cash, 2)},
+                reason=payload.get("notes") or "",
+            )
+        except Exception:  # noqa: BLE001 - audit must never block the drawer close
+            logger.exception("Failed to write shift_closed audit for %s", shift_id)
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
 async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPushResult:
     # Claim the id first: if anything was recorded before, do not re-apply.
     if not await _claim_event(db, event):
@@ -666,6 +734,10 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_supplier(db, event, payload, user)
             elif event.entity_type == "purchase_order" and event.action in ("create", "update"):
                 result = await _apply_purchase_order(db, event, payload, user)
+            elif event.entity_type == "expense" and event.action in ("create", "update"):
+                result = await _apply_expense(db, event, payload, user)
+            elif event.entity_type == "cash_drawer_shift" and event.action in ("create", "update"):
+                result = await _apply_cash_drawer_shift(db, event, payload, user)
             elif event.entity_type == "product":
                 if event.action == "update":
                     payload = {**payload}
@@ -835,6 +907,8 @@ async def sync_pull(
     repair_tickets = await _fetch("repair_tickets")
     suppliers = await _fetch("suppliers")
     purchase_orders = await _fetch("purchase_orders")
+    expenses = await _fetch("expenses")
+    cash_drawer_shifts = await _fetch("cash_drawer_shifts")
 
     if user["role"] == "cashier":
         users_out: list[dict[str, Any]] = []
@@ -848,6 +922,9 @@ async def sync_pull(
         # Cashiers never see spare-part or supplier unit costs.
         repair_tickets = [_strip_repair_costs(t) for t in repair_tickets]
         purchase_orders = [_strip_po_costs(p) for p in purchase_orders]
+        # Expense totals and other staff's drawer counts stay manager+ only.
+        expenses = []
+        cash_drawer_shifts = []
     else:
         users_out = [
             {k: u.get(k) for k in ("id", "username", "display_name", "role", "active", "updated_at")}
@@ -873,4 +950,6 @@ async def sync_pull(
         "repair_tickets": repair_tickets,
         "suppliers": suppliers,
         "purchase_orders": purchase_orders,
+        "expenses": expenses,
+        "cash_drawer_shifts": cash_drawer_shifts,
     }

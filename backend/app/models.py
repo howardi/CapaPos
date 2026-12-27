@@ -18,6 +18,8 @@ EntityType = Literal[
     "repair_ticket",
     "supplier",
     "purchase_order",
+    "expense",
+    "cash_drawer_shift",
 ]
 SyncAction = Literal["create", "update", "adjust"]
 Role = Literal["cashier", "store_manager", "owner_admin"]
@@ -102,6 +104,15 @@ class BankAccount(BaseModel):
     show_on_receipt: bool = False
 
 
+class CommissionRule(BaseModel):
+    id: str
+    staff_id: str = ""
+    staff_name: str = Field(default="", max_length=128)
+    repair_rate_pct: float = Field(default=0, ge=0, le=100)
+    sale_rate_pct: float = Field(default=0, ge=0, le=100)
+    active: bool = True
+
+
 class ReceiptTemplate(BaseModel):
     id: str
     name: str = Field(default="Custom Template", max_length=128)
@@ -151,6 +162,7 @@ class StoreSettings(BaseModel):
     currency_decimal_places: int | None = None
     bank_accounts: list[BankAccount] = Field(default_factory=list)
     receipt_templates: list[ReceiptTemplate] = Field(default_factory=list)
+    commission_rules: list[CommissionRule] = Field(default_factory=list)
     receipt_footer: str = Field(default="", max_length=512)
     warranty_terms: str = Field(default="", max_length=512)
     branch_name: str = Field(default="Main Branch", max_length=128)

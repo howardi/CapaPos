@@ -37,6 +37,10 @@ Production-ready PWA for electronics retail (phones, computers, accessories) tha
 | SaaS billing | Tenant-level subscriptions (`trial` / `starter` / `pro` / `enterprise`, monthly or annual) with Paystack inline checkout and server-side signed-webhook verification (HMAC-SHA512, idempotent references), usage bars and plan limits, and graceful degradation: an expired subscription never blocks sales, history, offline checkout or exports — it only pauses creating new branches, users, repairs and suppliers/POs while allowing renew or data export |
 | Onboarding | 3-minute first-run wizard for new stores (auto-triggered for owners who haven't completed it): store profile + currency, first branch + receipt paper size, manager override PIN + optional first staff, starter inventory (Excel/CSV import, first device, or skip to dashboard) |
 | Super-admin portal | Platform-level `/super-admin` restricted to `is_super_admin` users: tenant KPIs (total stores, active paying, trialing, MRR, sync errors), searchable/filterable tenants table (store, owner contact, plan, branches, last sync, status), actions — extend trial, change plan, suspend/reactivate, and a read-only diagnostics view that never exposes customer data or credentials |
+| Expenses & true net profit | `/expenses` ledger (category, amount, date, payment method, note) with month/branch filters, KPI cards and `.xlsx` export. **True Net Profit** = gross profit − repair parts COGS − total expenses, shown on the Dashboard and Z-Report (manager and above only; cashiers never see profit figures) |
+| Shifts & commissions | Cash drawer shifts per staff member — open with a float, close with a physical count; expected cash is derived from real cash movements (cash sales, repair/credit collections, refunds, cash expenses) and any over/short variance forces a reason that is written to the audit trail. Commissions: per-staff sales/repair rates in Settings → Staff & Commissions, monthly report on `/shifts` with Excel export (cashiers only see their own drawers) |
+| Daily digest & reminders | `/digest` builds the end-of-day summary (revenue, transactions, items sold, gross profit, repair collections, expenses, net profit, cash in/out, drawer variance, new credit, overdue count, vendor balances, pickups waiting, low stock, open drawers) and sends it as one pre-filled WhatsApp message. Reminder cards for overdue credit installments, vendor balances due, repairs awaiting pickup and "we owe you" confirmations — each opens `wa.me` with the message already composed |
+| Public warranty verification | Customer-facing `/verify/:receiptCode` — no login, no session. The QR printed on every receipt encodes this URL; customers can also type a receipt number. The server returns a strict whitelist (store name/logo/phone, receipt no, purchase date, paid total, item names, brand/model/storage/colour, masked IMEI/serial `****1234`, warranty status + expiry). Cost prices, profit, customer contact details, staff names/PINs and device history are never exposed |
 
 ## Project layout
 
@@ -57,6 +61,7 @@ backend/            FastAPI app
       integrations.py  Google Sheets OAuth + export/import (server-side token storage)
       billing.py    plans/usage, Paystack checkout init, verify, signed webhook
       super_admin.py  tenant KPIs, list/detail, plan & status actions (platform super admin)
+      verify.py     GET /api/verify/{receipt_code} — public, whitelisted receipt fields
 frontend/           React PWA
   src/
     db/dexie.ts         IndexedDB schema + local-first mutation helpers (outbox writes)
@@ -65,9 +70,10 @@ frontend/           React PWA
     context/            Auth (incl. offline PIN), Sync status, Subscription (billing), Toasts
     components/         ReceiptView (3 templates), StockAlertBell, RenewalBanner, Layout…
     pages/              Login, Dashboard, POS, Inventory, Warranty, Sales, Z-Report,
-                        Repairs, Suppliers & POs, Sync, Settings (store/printing/users),
+                        Repairs, Suppliers & POs, Expenses, Shifts & Commissions,
+                        Daily Digest, Sync, Settings (store/printing/users),
                         Import/Export Center, Onboarding wizard, Subscription & Billing,
-                        Super Admin console
+                        Super Admin console, Verify (public receipt portal)
     lib/categories.ts   accessory category catalogue
 ```
 
@@ -175,7 +181,7 @@ Before opening, print each template from a real device and check:
 | --- | --- | --- |
 | `POST /api/auth/login` | — | username/password → JWT + cached offline users (PIN hashes) + settings |
 | `POST /api/auth/users` / `PATCH /api/auth/users/{id}` | admin | create / edit staff (password, PIN, role, active) |
-| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings / credit_account / credit_payment / repair_ticket / supplier / purchase_order / audit_log); cashier limited to sale + customer + credit_payment + audit_log, with costs stripped from repair/PO pulls |
+| `POST /api/sync/push` | any | idempotent batch processor (sale / serialized_unit / stock_ledger / product / customer / transfer / settings / credit_account / credit_payment / repair_ticket / supplier / purchase_order / expense / cash_drawer_shift / vendor_credit / vendor_credit_payment / audit_log); cashier limited to sale + customer + credit_payment + vendor_credit_payment + audit_log + cash_drawer_shift, with costs stripped from repair/PO pulls |
 | `GET /api/sync/pull?since=<iso>` | any | delta fetch for all collections since last sync |
 | `GET /api/inventory/lookup?q=` | any | product/IMEI/barcode search |
 | `GET /api/reports/summary?from=&to=` | any | totals, payment breakdown; gross profit manager+ only |
@@ -189,6 +195,7 @@ Before opening, print each template from a real device and check:
 | `POST /api/billing/webhook/paystack` | Paystack HMAC | signed `charge.success` events activate/extend subscriptions idempotently |
 | `GET /api/super-admin/kpis` / `tenants` / `tenants/{id}` | super admin | platform KPIs, tenant search/filter, tenant detail + diagnostics |
 | `POST /api/super-admin/tenants/{id}/trial/extend` / `plan` / `status` | super admin | trial extension, plan changes and suspend/reactivate, all audited |
+| `GET /api/verify/{receipt_code}` | — | public receipt & warranty lookup for the QR on printed receipts — whitelist-only payload (store, receipt no, date, total, item specs, masked IMEI, warranty status) |
 | `GET /api/health` | — | service + database status |
 
 ## Security notes

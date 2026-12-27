@@ -20,12 +20,13 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
-  const { settings } = useAuth();
+  const { user, settings } = useAuth();
   const counts = useSyncCounts();
   const alerts = useLowStockAlerts();
 
   const creditAccounts = useLiveQuery(() => db.credit_accounts.toArray(), [], []);
   const transfers = useLiveQuery(() => db.transfers.toArray(), [], []);
+  const openShifts = useLiveQuery(() => db.cash_drawer_shifts.where('status').equals('open').toArray(), [], []);
 
   useEffect(() => {
     if (!open) return;
@@ -44,6 +45,28 @@ export function NotificationBell() {
   }, [open]);
 
   const items: BellItem[] = [];
+
+  if (user!.role !== 'cashier') {
+    items.push({
+      id: 'daily-digest',
+      icon: CalendarClock,
+      label: 'Daily digest ready to send',
+      detail: 'Revenue, net profit and follow-ups in one WhatsApp message',
+      tone: 'sky',
+      to: '/digest',
+    });
+    const todayKey = new Date().toISOString().slice(0, 10);
+    for (const shift of (openShifts ?? []).filter((s) => s.opened_at.slice(0, 10) < todayKey).slice(0, 4)) {
+      items.push({
+        id: `shift-${shift.id}`,
+        icon: AlertTriangle,
+        label: `Drawer still open: ${shift.staff_name}`,
+        detail: `Opened ${shift.opened_at.slice(0, 10)} — reconcile before close of business`,
+        tone: 'red',
+        to: '/shifts',
+      });
+    }
+  }
 
   for (const alert of alerts) {
     items.push({

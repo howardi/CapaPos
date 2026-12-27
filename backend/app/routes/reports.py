@@ -46,7 +46,25 @@ async def summary(
 
     sale_count = await db.sales.count_documents(query)
 
+    expense_total = 0.0
+    async for expense in db.expenses.find({"date": {"$gte": from_ts, "$lte": to_ts}, "deleted": {"$ne": True}}):
+        expense_total += float(expense.get("amount") or 0)
+
+    # Repair parts COGS is tied to the ticket creation date (parts are pulled
+    # from stock when added to a ticket); revenue counts payments actually
+    # received inside the window, mirroring the Z-Report.
+    repair_parts_cogs = 0.0
+    repair_revenue = 0.0
+    async for ticket in db.repair_tickets.find({"status": {"$ne": "cancelled"}}):
+        if from_ts <= (ticket.get("created_at") or "") <= to_ts:
+            for part in ticket.get("parts_used") or []:
+                repair_parts_cogs += float(part.get("unit_cost") or 0) * int(part.get("quantity") or 0)
+        for payment in ticket.get("payments") or []:
+            if from_ts <= (payment.get("created_at") or "") <= to_ts:
+                repair_revenue += float(payment.get("amount") or 0)
+
     can_view_profit = user["role"] in ("owner_admin", "store_manager")
+    true_gross = gross_profit - repair_parts_cogs
     return {
         "from": from_ts,
         "to": to_ts,
@@ -55,4 +73,9 @@ async def summary(
         "total_sales": total_sales,
         "gross_profit": gross_profit if can_view_profit else None,
         "payments_by_method": by_payment,
+        "repair_revenue": round(repair_revenue, 2) if can_view_profit else None,
+        "repair_parts_cogs": round(repair_parts_cogs, 2) if can_view_profit else None,
+        "total_expenses": round(expense_total, 2) if can_view_profit else None,
+        "true_gross_profit": round(true_gross, 2) if can_view_profit else None,
+        "true_net_profit": round(true_gross - expense_total, 2) if can_view_profit else None,
     }

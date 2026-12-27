@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
 from .db import connect, disconnect, ensure_indexes, get_db
-from .routes import auth, billing, integrations, inventory, reports, super_admin, sync, users
+from .routes import auth, billing, integrations, inventory, reports, super_admin, sync, users, verify
 from .security import now_iso
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -43,6 +43,7 @@ app.include_router(reports.router)
 app.include_router(integrations.router)
 app.include_router(billing.router)
 app.include_router(super_admin.router)
+app.include_router(verify.router)
 
 
 @app.get("/api/health")
