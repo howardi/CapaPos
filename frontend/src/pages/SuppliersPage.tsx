@@ -37,7 +37,7 @@ import {
   updateSupplier,
   type ReceivePOUnit,
 } from '../db/dexie';
-import { whatsappLink } from '../lib/whatsapp';
+import { phonePlaceholder, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
@@ -651,7 +651,7 @@ export function SuppliersPage() {
               {supplier.phone}
             </a>
             <a
-              href={whatsappLink(supplier.phone, `Hello ${supplier.name}, this is ${settings.store_name}.`)}
+              href={whatsappLink(supplier.phone, `Hello ${supplier.name}, this is ${settings.store_name}.`, settings)}
               target="_blank"
               rel="noreferrer"
               className="text-emerald-400 hover:text-emerald-300"
@@ -786,7 +786,7 @@ export function SuppliersPage() {
           {supplierPhoneOf(order) && (
             <a
               className="btn-ghost !px-2 !py-1 text-xs text-emerald-400"
-              href={whatsappLink(supplierPhoneOf(order), poWhatsAppText(order, settings.store_name, settings))}
+              href={whatsappLink(supplierPhoneOf(order), poWhatsAppText(order, settings.store_name, settings), settings)}
               target="_blank"
               rel="noreferrer"
               title="Send PO via WhatsApp"
@@ -906,7 +906,7 @@ export function SuppliersPage() {
                     <div className="text-[11px] text-slate-500">{supplier.specialty ?? ''}</div>
                   </div>
                   <a
-                    href={whatsappLink(supplier.phone, `Hello ${supplier.name}, this is ${settings.store_name}.`)}
+                    href={whatsappLink(supplier.phone, `Hello ${supplier.name}, this is ${settings.store_name}.`, settings)}
                     target="_blank"
                     rel="noreferrer"
                     className="shrink-0 text-emerald-400"
@@ -991,7 +991,7 @@ export function SuppliersPage() {
                   {supplierPhoneOf(order) && (
                     <a
                       className="btn-ghost !px-2 !py-1 text-xs text-emerald-400"
-                      href={whatsappLink(supplierPhoneOf(order), poWhatsAppText(order, settings.store_name, settings))}
+                      href={whatsappLink(supplierPhoneOf(order), poWhatsAppText(order, settings.store_name, settings), settings)}
                       target="_blank"
                       rel="noreferrer"
                     >
@@ -1048,7 +1048,7 @@ export function SuppliersPage() {
               value={supplierPhone}
               onChange={(e) => setSupplierPhone(e.target.value)}
               className="input w-full"
-              placeholder="0803 123 4567"
+              placeholder={phonePlaceholder(settings)}
               list="supplier-phone-suggestions"
             />
             <datalist id="supplier-phone-suggestions">

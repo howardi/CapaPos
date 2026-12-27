@@ -42,7 +42,7 @@ import {
   updateRepairTicketDetails,
   updateRepairTicketStatus,
 } from '../db/dexie';
-import { buildRepairStatusMessage, whatsappLink } from '../lib/whatsapp';
+import { buildRepairStatusMessage, phonePlaceholder, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
@@ -576,7 +576,7 @@ export function RepairsPage() {
   }
 
   function statusAlertHref(ticket: RepairTicket): string {
-    return whatsappLink(ticket.customer_phone, buildRepairStatusMessage({ settings, ticket }));
+    return whatsappLink(ticket.customer_phone, buildRepairStatusMessage({ settings, ticket }), settings);
   }
 
   function productStock(productId?: string): number {
@@ -956,7 +956,7 @@ export function RepairsPage() {
           </div>
           <div>
             <label className="label">Customer phone *</label>
-            <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} className="input w-full" placeholder="0803 123 4567" />
+            <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} className="input w-full" placeholder={phonePlaceholder(settings)} />
           </div>
           <div>
             <label className="label">Device type</label>

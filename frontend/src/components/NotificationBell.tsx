@@ -6,6 +6,7 @@ import { db, creditAccountDisplayStatus } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useSyncCounts } from '../context/SyncContext';
 import { useLowStockAlerts } from '../lib/lowStock';
+import { startOfDayIso } from '../lib/utils';
 
 interface BellItem {
   id: string;
@@ -55,8 +56,8 @@ export function NotificationBell() {
       tone: 'sky',
       to: '/digest',
     });
-    const todayKey = new Date().toISOString().slice(0, 10);
-    for (const shift of (openShifts ?? []).filter((s) => s.opened_at.slice(0, 10) < todayKey).slice(0, 4)) {
+    const dayStart = startOfDayIso();
+    for (const shift of (openShifts ?? []).filter((s) => s.opened_at < dayStart).slice(0, 4)) {
       items.push({
         id: `shift-${shift.id}`,
         icon: AlertTriangle,

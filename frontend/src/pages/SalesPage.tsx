@@ -296,7 +296,7 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
         <div className="mb-3 flex justify-end">
           <a
             className="btn-secondary !px-3 !py-1.5 text-xs"
-            href={whatsappLink(phone, buildSaleWhatsAppMessage({ settings, sale, credit }))}
+            href={whatsappLink(phone, buildSaleWhatsAppMessage({ settings, sale, credit }), settings)}
             target="_blank"
             rel="noreferrer"
           >

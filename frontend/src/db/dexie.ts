@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type {
   AuditLogEntry,
+  AuthCacheEntry,
   BillingTransaction,
   CashDrawerShift,
   CreditAccount,
@@ -43,7 +44,7 @@ import type {
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { builtInTemplates } from '../lib/receiptTemplates';
 import { defaultPosCustomerTypes } from '../lib/customerTypes';
-import { nowIso, receiptNo, uuid } from '../lib/utils';
+import { localDateKey, nowIso, receiptNo, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
 
@@ -87,6 +88,7 @@ export class CapaPosDB extends Dexie {
   stock_ledger!: Table<StockLedgerEntry, string>;
   transfers!: Table<Transfer, string>;
   users_offline!: Table<OfflineUser, string>;
+  auth_cache!: Table<AuthCacheEntry, string>;
   sync_queue!: Table<SyncEvent, string>;
   settings!: Table<StoreSettings, string>;
   meta!: Table<{ key: string; value: string }, string>;
@@ -196,6 +198,12 @@ export class CapaPosDB extends Dexie {
     // v11: customers gain a structured type (walk_in / dealer / corporate / ...).
     this.version(11).stores({
       customers: 'id, name, phone, customer_type, created_at, updated_at',
+    });
+
+    // v12: offline sign-in cache. One row per profile this device can unlock without
+    // a network: hashed PIN material, a PBKDF2 password verifier and a refresh token.
+    this.version(12).stores({
+      auth_cache: 'user_id, username, email, tenant_id, cached_at',
     });
   }
 }
@@ -470,7 +478,7 @@ export interface NewTransferInput {
 }
 
 function transferReference(): string {
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const stamp = localDateKey().replace(/-/g, '');
   const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
   return `TRF-${stamp}-${rand}`;
 }
@@ -2418,6 +2426,76 @@ export async function saveOfflineUsers(users: OfflineUser[]): Promise<void> {
       }
     }
   });
+}
+
+/* ---------------------------------- offline auth cache ---------------------------------- */
+
+export async function cacheAuthProfile(entry: AuthCacheEntry): Promise<void> {
+  await db.auth_cache.put(entry);
+}
+
+export async function getCachedAuthProfile(userId: string): Promise<AuthCacheEntry | undefined> {
+  return db.auth_cache.get(userId);
+}
+
+/** Profiles this device can unlock with no network, most recently cached first. */
+export async function listCachedAuthProfiles(): Promise<AuthCacheEntry[]> {
+  const rows = await db.auth_cache.toArray();
+  return rows.sort((a, b) => (b.cached_at || '').localeCompare(a.cached_at || ''));
+}
+
+/** Match by username or email, either capitalisation, for typed instead of tapped ids. */
+export async function findCachedAuthProfile(
+  identifier: string,
+): Promise<AuthCacheEntry | undefined> {
+  const needle = identifier.trim().toLowerCase();
+  if (!needle) return undefined;
+  return db.auth_cache
+    .where('username')
+    .equalsIgnoreCase(needle)
+    .or('email')
+    .equalsIgnoreCase(needle)
+    .first();
+}
+
+export async function saveCachedAuthTokens(
+  userId: string,
+  tokens: { refresh_token: string; refresh_expires_at: string },
+): Promise<void> {
+  await db.auth_cache.update(userId, tokens);
+}
+
+/** Successful unlock: reset the counter and note when the device was last used. */
+export async function touchCachedAuthProfile(userId: string): Promise<void> {
+  await db.auth_cache.update(userId, { last_used_at: nowIso(), failed_attempts: 0 });
+}
+
+export async function recordCachedAuthFailure(userId: string): Promise<number> {
+  const entry = await db.auth_cache.get(userId);
+  const attempts = (entry?.failed_attempts ?? 0) + 1;
+  if (entry) await db.auth_cache.update(userId, { failed_attempts: attempts });
+  return attempts;
+}
+
+export async function clearAuthCacheFor(userId: string): Promise<void> {
+  await db.auth_cache.delete(userId);
+}
+
+/** Drop every cached credential and PIN hash on this device. */
+export async function clearAuthCache(): Promise<void> {
+  await db.transaction('rw', [db.auth_cache, db.users_offline], async () => {
+    await Promise.all([db.auth_cache.clear(), db.users_offline.clear()]);
+  });
+}
+
+/**
+ * Hand this device back empty: credentials, queued changes and all local business data.
+ * Anything not yet pushed is lost, so callers must confirm that with the operator first.
+ */
+export async function wipeDeviceCache(): Promise<void> {
+  // Cleared through db.tables rather than a hand-kept list, so an entity added later
+  // cannot silently survive a wipe.
+  await Promise.all(db.tables.map((table) => table.clear()));
 }
 
 /* ---------------------------------- sync queue helpers ---------------------------------- */

@@ -16,6 +16,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { updateSettings } from '../db/dexie';
+import { phonePlaceholder } from '../lib/whatsapp';
 import { api } from '../services/api';
 import { BrandLogo } from '../components/BrandLogo';
 import { CURRENCIES, type ReceiptFormat } from '../lib/types';
@@ -177,7 +178,7 @@ export function OnboardingPage() {
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label className="label">Phone</label>
-                    <input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0803 000 0000" />
+                    <input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder={phonePlaceholder(settings)} />
                   </div>
                   <div>
                     <label className="label">Email</label>

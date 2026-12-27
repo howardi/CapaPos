@@ -21,7 +21,7 @@ import type {
   VendorCreditDirection,
   VendorCreditPayment,
 } from '../lib/types';
-import { formatDate, formatDateTime } from '../lib/utils';
+import { formatDate, formatDateTime, localDateKey } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -32,7 +32,7 @@ import {
   recordVendorCreditPayment,
   vendorCreditDisplayStatus,
 } from '../db/dexie';
-import { whatsappLink } from '../lib/whatsapp';
+import { phonePlaceholder, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 
@@ -248,6 +248,7 @@ export function VendorCreditPanel() {
               href={whatsappLink(
                 record.vendor_phone,
                 vendorSummaryMessage(record, settings.store_name, settings, hideFinancials),
+                settings,
               )}
               target="_blank"
               rel="noreferrer"
@@ -549,6 +550,7 @@ export function VendorCreditPanel() {
                     href={whatsappLink(
                 record.vendor_phone,
                 vendorSummaryMessage(record, settings.store_name, settings, hideFinancials),
+                settings,
               )}
                     target="_blank"
                     rel="noreferrer"
@@ -893,7 +895,7 @@ function RecordItemModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
   const [weAddInventory, setWeAddInventory] = useState(false);
   const [theyDeductInventory, setTheyDeductInventory] = useState(false);
   const [deposit, setDeposit] = useState('');
-  const [dateCollected, setDateCollected] = useState(new Date().toISOString().slice(0, 10));
+  const [dateCollected, setDateCollected] = useState(localDateKey());
   const [dueDate, setDueDate] = useState('');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1047,7 +1049,7 @@ function RecordItemModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
               <label className="label">Vendor phone (WhatsApp) *</label>
               <input
                 className="input"
-                placeholder="e.g. 0803 123 4567"
+                placeholder={phonePlaceholder(settings)}
                 value={vendorPhone}
                 onChange={(e) => setVendorPhone(e.target.value)}
               />
@@ -1187,7 +1189,7 @@ function VendorPaymentModal({
       if (sendWhatsApp) {
         const directionLabel = direction === 'we_paid_them' ? 'we paid you' : 'you paid us';
         const message = `Hello ${record.vendor_name},\n${directionLabel} ${formatCurrency(payment.amount, settings)} (${method}) for the items collected. Thank you! — ${settings.store_name}`;
-        window.open(whatsappLink(record.vendor_phone, message), '_blank');
+        window.open(whatsappLink(record.vendor_phone, message, settings), '_blank');
       }
       onSaved(`Payment of ${formatCurrency(payment.amount, settings)} recorded for ${record.vendor_name}`);
     } catch (error) {

@@ -137,5 +137,5 @@ export function isRenewalNeeded(sub: Subscription | null | undefined): boolean {
 }
 
 export function formatNaira(amount: number): string {
-  return `₦${amount.toLocaleString('en-NG')}`;
+  return `₦${amount.toLocaleString(undefined)}`;
 }

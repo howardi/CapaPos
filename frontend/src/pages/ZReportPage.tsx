@@ -4,7 +4,7 @@ import { Download, FileBarChart2, Printer } from 'lucide-react';
 import { db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { EmptyState } from '../components/EmptyState';
-import { endOfDayIso, formatDate, formatDateTime, startOfDayIso } from '../lib/utils';
+import { endOfDayIso, formatDate, formatDateTime, localDateKey, startOfDayIso } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { PaymentMethod, Sale } from '../lib/types';
@@ -14,7 +14,7 @@ export function ZReportPage() {
   const { user, settings } = useAuth();
     const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   const canViewProfit = user!.role !== 'cashier';
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateKey();
   const [fromDate, setFromDate] = useState(today);
   const [toDate, setToDate] = useState(today);
   const [width80, setWidth80] = useState(true);

@@ -94,7 +94,12 @@ python -m app.seed            # creates the default owner_admin user
 uvicorn app.main:app --reload --port 8000
 ```
 
-Default admin from seed: username `admin`, password `ChangeMe123!`, PIN `1234` (change via `.env` before seeding).
+Seeding is opt-in and idempotent: the API only creates an owner when `BOOTSTRAP_ADMIN_PASSWORD`
+(or the legacy `ADMIN_PASSWORD`) is set in `.env`, and the same check runs on boot, so a
+deployment can log in on any device the moment it is up. Re-running it never resets a password
+the operator rotated, and `BOOTSTRAP_ADMIN_PIN` is mandatory in production — a blank PIN there
+skips the seed instead of creating a guessable offline unlock. Public beta stores still sign
+themselves up at `/register`.
 
 **Google Sheets sync (optional):** set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI` in `.env` (OAuth web client from console.cloud.google.com; redirect URI must match exactly). Tokens are stored server-side only and never synced to clients. When unconfigured, the app still works — Excel import/export is fully offline and the Google card shows a "not configured" notice.
 

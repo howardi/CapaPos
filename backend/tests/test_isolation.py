@@ -38,6 +38,8 @@ import httpx  # noqa: E402
 
 from app.db import connect, disconnect, ensure_indexes, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.seed import seed_admin  # noqa: E402
+from app.security import hash_password, verify_password  # noqa: E402
 
 PASS = 0
 FAIL = 0
@@ -243,6 +245,43 @@ async def run() -> int:
             and await db.settings.count_documents({"tenant_id": tenant_b}) == 1,
         )
 
+        # ---------- online login: email or username, plus silent refresh ----------
+        email_login = await client.post(
+            "/api/auth/login", json={"username": "bravo@example.test", "password": b["password"]}
+        )
+        check("login accepts the owner's email", email_login.status_code == 200, str(email_login.status_code))
+        upper_login = await client.post(
+            "/api/auth/login", json={"username": b["user"]["username"].upper(), "password": b["password"]}
+        )
+        check("login ignores capitalisation", upper_login.status_code == 200, str(upper_login.status_code))
+        login_body = email_login.json()
+        check(
+            "login returns the scoping an offline cache needs",
+            login_body["user"]["tenant_id"] == tenant_b and bool(login_body["user"]["branch_id"]),
+            str(login_body["user"]),
+        )
+        check("login returns a refresh token", bool(login_body.get("refresh_token")))
+        check(
+            "offline profiles carry the fields the client caches",
+            all(k in login_body["offline_users"][0] for k in ("email", "tenant_id", "branch_id", "pin_hash")),
+            str(login_body["offline_users"][0]),
+        )
+        wrong = await client.post(
+            "/api/auth/login", json={"username": "bravo@example.test", "password": "NotThePassword1"}
+        )
+        check("email login still verifies the password", wrong.status_code == 401, str(wrong.status_code))
+
+        refreshed = await client.post("/api/auth/refresh", json={"refresh_token": b["refresh_token"]})
+        check("refresh reissues a session with no password", refreshed.status_code == 200, str(refreshed.status_code))
+        check("refresh keeps the same owner and tenant", refreshed.json()["user"]["id"] == b["user"]["id"])
+        check("refresh hands back fresh offline profiles", bool(refreshed.json()["offline_users"]))
+        forged_me = await client.get(
+            "/api/auth/me", headers={"Authorization": f"Bearer {b['refresh_token']}"}
+        )
+        check("a refresh token cannot authorize an API call", forged_me.status_code == 401, str(forged_me.status_code))
+        junk = await client.post("/api/auth/refresh", json={"refresh_token": f"junk-{uid('jwt')}"})
+        check("a bogus refresh token is rejected", junk.status_code == 401, str(junk.status_code))
+
         # ---------- pull scoping ----------
         pull_a = await pull(client_a)
         pull_b = await pull(client_b)
@@ -429,6 +468,53 @@ async def run() -> int:
             if count:
                 untagged.append(f"{name}:{count}")
         check("every written document carries a tenant_id", not untagged, str(untagged))
+
+        # ---------- bootstrap seed is safe to run on every boot ----------
+        creds = {
+            "username": "iso-bootstrap",
+            "email": "bootstrap@example.test",
+            "password": "BootstrapPass!1",
+            "pin": "13579",
+            "store_name": "Bootstrap Store",
+            "currency_code": "USD",
+            "super_admin": True,
+        }
+        first = await seed_admin(db, creds)
+        second = await seed_admin(db, creds)
+        seeded = await db.users.find_one({"username": creds["username"]})
+        check("the seed creates the owner once", first == "seeded" and second == "skipped", f"{first}/{second}")
+        check(
+            "a repeat run does not duplicate the account",
+            await db.users.count_documents({"username": creds["username"]}) == 1,
+        )
+        check("the seeded owner can log in", (await client.post(
+            "/api/auth/login", json={"username": creds["email"], "password": creds["password"]}
+        )).status_code == 200)
+        check("the seeded owner is scoped to its own tenant", bool(seeded.get("tenant_id")))
+        check("the seed grants super admin when asked", seeded.get("is_super_admin") is True)
+        boot_doc = await db.settings.find_one({"_id": f"{seeded['tenant_id']}::MAIN"})
+        check("the seed creates the store settings", boot_doc is not None)
+        check(
+            "the seed honours a non-Nigerian currency",
+            boot_doc["currency_code"] == "USD" and boot_doc["currency_symbol"] == "$",
+            str(boot_doc and [boot_doc["currency_code"], boot_doc["currency_symbol"]]),
+        )
+        check(
+            "a repeat run does not duplicate the settings doc",
+            await db.settings.count_documents({"tenant_id": seeded["tenant_id"]}) == 1,
+        )
+        check(
+            "the seeded tenant gets a trial subscription",
+            (await db.subscriptions.find_one({"tenant_id": seeded["tenant_id"]})) is not None,
+        )
+        # The operator may have changed the password since the first boot; a restart has
+        # to leave it alone rather than re-seed the original.
+        await db.users.update_one({"_id": seeded["_id"]}, {"$set": {"password_hash": hash_password("RotatedPass!2")}})
+        await seed_admin(db, creds)
+        check(
+            "a reboot never resets a rotated password",
+            verify_password("RotatedPass!2", (await db.users.find_one({"_id": seeded["_id"]}))["password_hash"]),
+        )
 
         await client_a.aclose()
         await client_b.aclose()

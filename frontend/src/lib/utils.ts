@@ -14,7 +14,7 @@ export function nowIso(): string {
 }
 
 export function formatMoney(amount: number, symbol = '₦', decimals = 2): string {
-  const formatted = Math.abs(amount).toLocaleString('en-NG', {
+  const formatted = Math.abs(amount).toLocaleString(undefined, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
@@ -45,8 +45,17 @@ export function formatDateTime(iso?: string): string {
   });
 }
 
+/**
+ * Calendar date as YYYY-MM-DD in the device's own timezone. Timestamps stay UTC ISO-8601,
+ * but "today" for a till — receipt numbers, date pickers, due dates — is a local concept.
+ */
+export function localDateKey(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export function receiptNo(branchId: string): string {
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const stamp = localDateKey().replace(/-/g, '');
   const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
   return `RCP-${branchId.slice(0, 4).toUpperCase()}-${stamp}-${rand}`;
 }
@@ -92,6 +101,70 @@ export async function sha256Hex(text: string): Promise<string> {
 export async function pinHashMatches(pin: string, salt: string, expectedHash: string): Promise<boolean> {
   const digest = await sha256Hex(`${salt}:${pin}`);
   return digest === expectedHash;
+}
+
+/**
+ * OWASP's 2023 floor for PBKDF2-SHA256. High enough that a stolen device is not a
+ * practical offline password search, low enough that unlocking stays under a second
+ * on a budget Android till.
+ */
+export const PBKDF2_ITERATIONS = 210_000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function pbkdf2Hex(password: string, saltHex: string, iterations: number): Promise<string> {
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, [
+    'deriveBits',
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: new Uint8Array(hexToBytes(saltHex)),
+      iterations,
+    },
+    baseKey,
+    256,
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+function hexToBytes(hex: string): number[] {
+  const pairs = hex.match(/.{1,2}/g) ?? [];
+  return pairs.map((pair) => parseInt(pair, 16));
+}
+
+export function randomSaltHex(byteLength = 16): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+/** Salted derivation of the password that lets a device check it with no server. */
+export async function derivePasswordVerifier(
+  password: string,
+  saltHex = randomSaltHex(),
+  iterations = PBKDF2_ITERATIONS,
+): Promise<{ salt: string; hash: string; iterations: number }> {
+  return { salt: saltHex, hash: await pbkdf2Hex(password, saltHex, iterations), iterations };
+}
+
+/**
+ * Compared by recomputing rather than by timing-sensitive string equality: the salt and
+ * iteration count come from the cache, so the only secret here is the password itself.
+ */
+export async function verifyPasswordVerifier(
+  password: string,
+  saltHex: string,
+  expectedHash: string,
+  iterations = PBKDF2_ITERATIONS,
+): Promise<boolean> {
+  if (!saltHex || !expectedHash) return false;
+  return (await pbkdf2Hex(password, saltHex, iterations)) === expectedHash;
 }
 
 export function uniqueBy<T>(items: T[], key: (item: T) => string): T[] {

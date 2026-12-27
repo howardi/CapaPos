@@ -19,7 +19,7 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { formatCurrency } from '../utils/currency';
-import { formatDateTime } from '../lib/utils';
+import { formatDateTime, localDateKey } from '../lib/utils';
 import type { CashDrawerShift } from '../lib/types';
 
 interface CashEvent {
@@ -31,6 +31,11 @@ interface CashEvent {
 
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/** Calendar month (YYYY-MM) in the till's own timezone; stored timestamps are UTC. */
+function monthOf(iso?: string | null): string {
+  return iso ? localDateKey(new Date(iso)).slice(0, 7) : '';
 }
 
 function lookbackIso(days = 60): string {
@@ -148,7 +153,7 @@ function DrawerPanel() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
   const isManager = user!.role !== 'cashier';
-  const month = new Date().toISOString().slice(0, 7);
+  const month = localDateKey().slice(0, 7);
   const events = useCashEvents();
   const [floatInput, setFloatInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -167,7 +172,7 @@ function DrawerPanel() {
 
   const openShifts = useMemo(() => (shifts ?? []).filter((shift) => shift.status === 'open'), [shifts]);
   const closedThisMonth = useMemo(
-    () => (shifts ?? []).filter((shift) => shift.status === 'closed' && (shift.closed_at ?? '').startsWith(month)),
+    () => (shifts ?? []).filter((shift) => shift.status === 'closed' && monthOf(shift.closed_at) === month),
     [shifts, month],
   );
   const monthVariance = closedThisMonth.reduce((sum, shift) => sum + shift.variance, 0);
@@ -682,7 +687,7 @@ interface CommissionRow {
 function CommissionReport() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateKey();
   const [month, setMonth] = useState(today.slice(0, 7));
 
   const rules = settings.commission_rules ?? [];
@@ -692,7 +697,7 @@ function CommissionReport() {
 
   const sales = useLiveQuery(async () => {
     const all = await db.sales.toArray();
-    return all.filter((sale) => sale.status === 'completed' && sale.created_at.startsWith(month));
+    return all.filter((sale) => sale.status === 'completed' && monthOf(sale.created_at) === month);
   }, [month], []);
 
   const tickets = useLiveQuery(async () => {
@@ -700,7 +705,7 @@ function CommissionReport() {
     return all.filter(
       (ticket) =>
         ticket.status !== 'cancelled' &&
-        (ticket.payments ?? []).some((payment) => payment.created_at.startsWith(month)),
+        (ticket.payments ?? []).some((payment) => monthOf(payment.created_at) === month),
     );
   }, [month], []);
 
@@ -714,7 +719,7 @@ function CommissionReport() {
       // Credit the technician when one is assigned, otherwise the person who collected payment.
       const owner = ticket.assigned_technician || ticket.received_by;
       const collected = (ticket.payments ?? [])
-        .filter((payment) => payment.created_at.startsWith(month))
+        .filter((payment) => monthOf(payment.created_at) === month)
         .reduce((sum, payment) => sum + payment.amount, 0);
       if (collected > 0) repairBase.set(owner, (repairBase.get(owner) ?? 0) + collected);
     }

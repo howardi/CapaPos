@@ -9,7 +9,7 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { formatCurrency } from '../utils/currency';
-import { formatDate } from '../lib/utils';
+import { formatDate, localDateKey } from '../lib/utils';
 import type { Expense } from '../lib/types';
 
 const CATEGORY_SUGGESTIONS = [
@@ -27,7 +27,7 @@ const CATEGORY_SUGGESTIONS = [
 export function ExpensesPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateKey();
   const [month, setMonth] = useState(today.slice(0, 7));
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');

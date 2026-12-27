@@ -510,7 +510,7 @@ export interface VerifiedReceiptItem {
 }
 
 export interface VerifiedReceipt {
-  store: { name: string; logo_url: string; phone: string };
+  store: { name: string; logo_url: string; phone: string; dial_code?: string; currency_code?: string };
   receipt_no: string;
   purchased_at: string;
   currency_symbol: string;
@@ -570,7 +570,10 @@ export interface OfflineUser {
   id: string;
   username: string;
   display_name: string;
+  email?: string;
   role: Role;
+  tenant_id?: string;
+  branch_id?: string;
   is_super_admin?: boolean;
   pin_salt: string;
   pin_hash: string;
@@ -603,6 +606,7 @@ export interface StoreSettings {
   model_stock_thresholds?: Record<string, number>;
   currency_code: string;
   currency_decimal_places?: number;
+  dial_code?: string;
   vendor_credit_cashier_visible?: boolean;
   vendor_credit_hide_financials?: boolean;
   repair_default_warranty_days?: number;
@@ -619,6 +623,9 @@ export interface StoreSettings {
 }
 
 export type ThemePreference = 'dark' | 'light' | 'system';
+
+/** The slice of settings needed to turn a typed-in phone number into an international one. */
+export type PhoneContext = Pick<StoreSettings, 'currency_code'> & Partial<Pick<StoreSettings, 'dial_code'>>;
 
 export type ReceiptFormat = 'thermal_58mm' | 'thermal_80mm' | 'invoice_a4';
 export type FontScale = 'Compact' | 'Normal' | 'Large';
@@ -717,12 +724,43 @@ export interface AuthUser {
   id: string;
   username: string;
   display_name: string;
+  email?: string;
   role: Role;
+  tenant_id?: string;
+  branch_id?: string;
   is_super_admin?: boolean;
+}
+
+/**
+ * What one device keeps after an online sign-in so the same operator can unlock it
+ * later with no network at all. `verifier_hash` is a PBKDF2 derivation of the
+ * password, never the password itself.
+ */
+export interface AuthCacheEntry {
+  user_id: string;
+  username: string;
+  display_name: string;
+  email: string;
+  role: Role;
+  is_super_admin: boolean;
+  tenant_id: string;
+  branch_id: string;
+  pin_salt: string;
+  pin_hash: string;
+  verifier_salt: string;
+  verifier_hash: string;
+  pbkdf2_iterations: number;
+  refresh_token: string;
+  refresh_expires_at: string;
+  cached_at: string;
+  last_used_at: string;
+  failed_attempts: number;
 }
 
 export interface LoginResponse {
   access_token: string;
+  refresh_token?: string;
+  refresh_expires_at?: string;
   token_type: string;
   user: AuthUser;
   offline_users: OfflineUser[];

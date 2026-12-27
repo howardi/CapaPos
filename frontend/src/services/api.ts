@@ -37,11 +37,13 @@ export class ApiError extends Error {
 type AuthStore = {
   token: string | null;
   onUnauthorized: () => void;
+  refreshSession: (() => Promise<boolean>) | null;
 };
 
 const authStore: AuthStore = {
   token: null,
   onUnauthorized: () => {},
+  refreshSession: null,
 };
 
 export function setAuthToken(token: string | null): void {
@@ -52,7 +54,16 @@ export function setUnauthorizedHandler(handler: () => void): void {
   authStore.onUnauthorized = handler;
 }
 
-async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 15000): Promise<T> {
+/**
+ * Installs the callback used the first time a call comes back 401. Returning true means
+ * the handler swapped in a fresh access token, so the original request is replayed; the
+ * offline session therefore survives a midnight expiry without the operator noticing.
+ */
+export function setRefreshHandler(handler: (() => Promise<boolean>) | null): void {
+  authStore.refreshSession = handler;
+}
+
+async function sendRequest<T>(path: string, options: RequestInit, timeoutMs: number, canRefresh: boolean): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -66,6 +77,9 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
       },
     });
     if (response.status === 401) {
+      if (canRefresh && authStore.refreshSession && (await authStore.refreshSession())) {
+        return sendRequest<T>(path, options, timeoutMs, false);
+      }
       authStore.onUnauthorized();
       throw new ApiError(401, 'Session expired. Please log in again.');
     }
@@ -92,16 +106,32 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
   }
 }
 
+async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 15000): Promise<T> {
+  return sendRequest<T>(path, options, timeoutMs, true);
+}
+
+/** The auth endpoints themselves: a 401 there is the answer, not a token worth renewing. */
+async function credentialRequest<T>(path: string, options: RequestInit, timeoutMs = 15000): Promise<T> {
+  return sendRequest<T>(path, options, timeoutMs, false);
+}
+
 export const api = {
   login(username: string, password: string): Promise<LoginResponse> {
-    return request<LoginResponse>('/api/auth/login', {
+    return credentialRequest<LoginResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
   },
 
+  refresh(refreshToken: string): Promise<LoginResponse> {
+    return credentialRequest<LoginResponse>('/api/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    }, 20000);
+  },
+
   register(body: RegisterRequest): Promise<RegisterResponse> {
-    return request<RegisterResponse>('/api/auth/register', {
+    return credentialRequest<RegisterResponse>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(body),
     }, 20000);

@@ -26,8 +26,14 @@ Role = Literal["cashier", "store_manager", "owner_admin"]
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    # Carries either a username or an email: staff on a shared tablet rarely remember
+    # which of the two the shop registered.
+    username: str = Field(min_length=1, max_length=160)
     password: str = Field(min_length=1, max_length=128)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=10, max_length=2048)
 
 
 class RegisterRequest(BaseModel):

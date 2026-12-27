@@ -1,10 +1,12 @@
 """Seed the database with one self-owned store: an owner_admin login plus settings.
 
-Stores normally sign up at /register, so this exists only for a private single-store
-installation. It refuses to run without explicit ADMIN_* credentials — a shared
-database must never end up with a guessable owner account.
+Stores normally sign up at /register, so this exists for a private installation that
+wants its first owner to already exist when the app boots. Credentials come from the
+environment only — no password is ever committed, and a production boot with a blank
+PIN refuses to create a guessable account.
 
-Usage: ADMIN_USERNAME=... ADMIN_PASSWORD=... ADMIN_PIN=... python -m app.seed
+Usage: BOOTSTRAP_ADMIN_EMAIL=... BOOTSTRAP_ADMIN_PASSWORD=... BOOTSTRAP_ADMIN_PIN=... python -m app.seed
+Legacy ADMIN_USERNAME/ADMIN_PASSWORD/ADMIN_PIN names still work.
 """
 
 import asyncio
@@ -14,136 +16,147 @@ from pymongo.errors import ConnectionFailure
 
 from .config import get_settings
 from .db import connect, disconnect, ensure_indexes, get_db
+from .plans import FOUNDING_BETA_TRIAL_DAYS
+from .routes.auth import _new_store_settings
 from .routes.billing import _ensure_subscription
 from .security import hash_password, is_valid_pin, make_pin_hash, new_id, now_iso, settings_doc_id
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger("capapos.seed")
 
+# Only ever used off-production, where a throwaway PIN beats an extra setup step.
+FALLBACK_PIN = "1234"
 
-def _store_settings(tenant_id: str, store_name: str) -> dict:
-    ts = now_iso()
+
+def resolve_credentials() -> dict | None:
+    """Read the bootstrap owner from env, or return None when seeding is not configured."""
+    settings = get_settings()
+    password = (settings.bootstrap_admin_password or settings.admin_password).strip()
+    if not password:
+        return None
+
+    username = (settings.bootstrap_admin_username or settings.admin_username).strip()
+    if not username:
+        raise SystemExit("BOOTSTRAP_ADMIN_USERNAME (or ADMIN_USERNAME) is required alongside the password")
+    if len(password) < 8:
+        raise SystemExit("BOOTSTRAP_ADMIN_PASSWORD must be at least 8 characters")
+
+    pin = (settings.bootstrap_admin_pin or settings.admin_pin).strip()
+    if not pin:
+        if settings.is_production:
+            logger.error(
+                "Refusing to seed in production without BOOTSTRAP_ADMIN_PIN: a shared "
+                "database must not end up with a guessable offline PIN."
+            )
+            return None
+        pin = FALLBACK_PIN
+    if not is_valid_pin(pin):
+        raise SystemExit("BOOTSTRAP_ADMIN_PIN must be 4-6 digits")
+
+    email = settings.bootstrap_admin_email.strip()
     return {
-        # The client keeps 'MAIN' as its visible id (it is the IndexedDB primary key),
-        # so the tenant has to live in the Mongo _id for stores to stay separate.
-        "_id": settings_doc_id(tenant_id, "MAIN"),
-        "id": "MAIN",
-        "tenant_id": tenant_id,
-        "branch_id": "MAIN",
-        "branch_name": "Main Branch",
-        "store_name": store_name,
-        "store_logo_url": "",
-        "tagline": "",
-        "address": "",
-        "phone": "",
-        "phone_secondary": "",
-        "email": "",
-        "website": "",
-        "tax_reg_no": "",
-        "currency_symbol": "₦",
-        "currency_code": "NGN",
-        "currency_decimal_places": 2,
-        "bank_accounts": [],
-        "receipt_templates": [],
-        "receipt_footer": "Thank you for shopping with us!",
-        "warranty_terms": "Warranty covers manufacturer defects only.",
-        "google_sheet_id": "",
-        "print": {
-            "format": "thermal_58mm",
-            "auto_print": False,
-            "copies": 1,
-            "show_logo": True,
-            "show_tagline": True,
-            "show_address": True,
-            "show_phone": True,
-            "show_email": True,
-            "show_website_or_social": True,
-            "show_tax_reg_no": True,
-            "show_cashier_name": True,
-            "show_customer_info": True,
-            "show_imei_and_serial": True,
-            "show_warranty_terms": True,
-            "show_qr_code": True,
-            "show_trade_in_details": True,
-            "show_signature_line": True,
-            "show_bank_details_58": False,
-            "show_bank_details_80": False,
-            "show_bank_details_a4": True,
-            "show_bank_only_for_transfer_or_credit": False,
-            "margin_mm": 4,
-            "font_scale": "Normal",
-        },
-        "theme": "dark",
-        "auto_lock_minutes": 15,
-        "allow_negative_stock": False,
-        "max_cashier_discount_pct": None,
-        "min_model_stock": 2,
-        "model_stock_thresholds": {},
-        "created_at": ts,
-        "updated_at": ts,
+        "username": username,
+        "email": email or username,
+        "password": password,
+        "pin": pin,
+        "store_name": settings.bootstrap_admin_store_name.strip() or "My Store",
+        "currency_code": (settings.bootstrap_admin_currency_code.strip() or "NGN").upper(),
+        "super_admin": settings.bootstrap_admin_super_admin,
     }
 
 
-async def seed() -> None:
-    settings = get_settings()
-    username = settings.admin_username.strip()
-    password = settings.admin_password
-    pin = settings.admin_pin
-    if not (username and password and pin):
-        logger.error(
-            "Nothing to do: seeding needs ADMIN_USERNAME, ADMIN_PASSWORD and ADMIN_PIN set. "
-            "Public beta stores create their account at /register instead."
-        )
-        return
-    if len(password) < 8:
-        raise SystemExit("ADMIN_PASSWORD must be at least 8 characters")
-    if not is_valid_pin(pin):
-        raise SystemExit("ADMIN_PIN must be 4-6 digits")
+async def seed_admin(db, creds: dict) -> str:
+    """Create the bootstrap owner and its store, or repair a partial earlier run.
 
-    await connect()
-    await ensure_indexes()
-    db = get_db()
-
-    existing = await db.users.find_one({"username": username})
+    Safe on every boot: an existing username is reused and only missing fields are
+    backfilled, so a restart never resets a password the operator has since changed.
+    """
+    existing = await db.users.find_one({"username": creds["username"]})
+    tenant_id = (existing or {}).get("tenant_id") or ""
     if existing:
-        tenant_id = existing.get("tenant_id") or ""
-        logger.info("Admin user '%s' already exists (tenant %s)", username, tenant_id or "unset")
+        logger.info("Admin user '%s' already exists (tenant %s)", creds["username"], tenant_id or "unset")
         if not tenant_id:
             tenant_id = new_id()
-            await db.users.update_one({"_id": existing["_id"]}, {"$set": {"tenant_id": tenant_id}})
-            logger.info("Backfilled tenant %s for '%s'", tenant_id, username)
+            await db.users.update_one(
+                {"_id": existing["_id"]},
+                {"$set": {"tenant_id": tenant_id, "updated_at": now_iso()}},
+            )
+            logger.info("Backfilled tenant %s for '%s'", tenant_id, creds["username"])
+
+        patch: dict[str, object] = {}
+        if creds["email"] and not existing.get("email"):
+            patch["email"] = creds["email"]
+        if creds["super_admin"] and not existing.get("is_super_admin"):
+            patch["is_super_admin"] = True
+        if patch:
+            patch["updated_at"] = now_iso()
+            await db.users.update_one({"_id": existing["_id"]}, {"$set": patch})
+            logger.info("Updated %s for '%s'", ", ".join(sorted(patch)), creds["username"])
     else:
         tenant_id = new_id()
-        ts = now_iso()
         uid = new_id()
-        salt, pin_hash = make_pin_hash(pin)
+        salt, pin_hash = make_pin_hash(creds["pin"])
+        ts = now_iso()
         await db.users.insert_one(
             {
                 "_id": uid,
                 "id": uid,
                 "tenant_id": tenant_id,
-                "username": username,
+                "username": creds["username"],
                 "display_name": "Owner Admin",
+                "email": creds["email"],
                 "role": "owner_admin",
-                "password_hash": hash_password(password),
+                "password_hash": hash_password(creds["password"]),
                 "pin_salt": salt,
                 "pin_hash": pin_hash,
+                "is_super_admin": creds["super_admin"],
                 "active": True,
                 "created_at": ts,
                 "updated_at": ts,
             }
         )
-        logger.info("Created owner_admin user '%s' for tenant %s", username, tenant_id)
+        logger.info("Created owner_admin user '%s' for tenant %s", creds["username"], tenant_id)
 
     if await db.settings.find_one({"_id": settings_doc_id(tenant_id, "MAIN")}):
         logger.info("Store settings already exist, skipping")
     else:
-        await db.settings.insert_one(_store_settings(tenant_id, "My Store"))
-        logger.info("Created default store settings")
+        await db.settings.insert_one(
+            _new_store_settings(tenant_id, creds["store_name"], creds["currency_code"])
+        )
+        logger.info("Created store settings for %s in %s", creds["store_name"], creds["currency_code"])
 
-    await _ensure_subscription(db, tenant_id)
-    await disconnect()
-    logger.info("Seed complete")
+    await _ensure_subscription(db, tenant_id, FOUNDING_BETA_TRIAL_DAYS)
+    return "skipped" if existing else "seeded"
+
+
+async def seed_on_startup() -> None:
+    """Boot-time seed check: one Atlas read when configured, no-op otherwise."""
+    settings = get_settings()
+    if not settings.bootstrap_on_startup:
+        return
+    try:
+        creds = resolve_credentials()
+    except SystemExit as exc:
+        logger.error("Bootstrap seed misconfigured: %s", exc)
+        return
+    if creds is None:
+        return
+    logger.info("Bootstrap admin %s", await seed_admin(get_db(), creds))
+
+
+async def seed() -> None:
+    creds = resolve_credentials()
+    if creds is None:
+        logger.info("Nothing to do: no bootstrap password set. Public beta stores sign up at /register.")
+        return
+
+    await connect()
+    await ensure_indexes()
+    try:
+        result = await seed_admin(get_db(), creds)
+    finally:
+        await disconnect()
+    logger.info("Seed %s", result)
 
 
 if __name__ == "__main__":

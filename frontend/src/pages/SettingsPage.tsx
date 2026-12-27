@@ -1,15 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CreditCard, Download, KeyRound, LayoutTemplate, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
-import { db, exportBackup, logAudit, restoreBackup, updateSettings } from '../db/dexie';
+import { CreditCard, Download, Eraser, KeyRound, LayoutTemplate, LogOut, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { db, exportBackup, listCachedAuthProfiles, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
-import { uuid } from '../lib/utils';
+import { formatDateTime, uuid } from '../lib/utils';
 import { api } from '../services/api';
+import { dialCodeForCurrency } from '../lib/whatsapp';
 import { useAuth } from '../context/AuthContext';
 import { useSubscription } from '../context/SubscriptionContext';
 import { useToast } from '../context/ToastContext';
-import { useSyncState } from '../context/SyncContext';
+import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
@@ -17,7 +18,7 @@ import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 import { ResponsiveTable } from '../components/ResponsiveTable';
 import { SubscriptionPage } from './SubscriptionPage';
 import { DEFAULT_PRINT_SETTINGS, CURRENCIES } from '../lib/types';
-import type { BankAccount, CommissionRule, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
+import type { AuthCacheEntry, BankAccount, CommissionRule, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
 export function SettingsPage() {
   const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail' | 'customers' | 'billing'>('store');
@@ -92,6 +93,7 @@ export function SettingsPage() {
       {tab === 'store' ? (
         <div className="space-y-4">
           <StoreSettingsForm />
+          <DeviceAuthCard />
           <BackupCard />
         </div>
       ) : tab === 'printing' ? (
@@ -158,6 +160,7 @@ function StoreSettingsForm() {
     currency_code: settings.currency_code ?? 'NGN',
     currency_symbol: settings.currency_symbol,
     currency_decimal_places: settings.currency_decimal_places ?? 2,
+    dial_code: settings.dial_code ?? '',
     bank_accounts: settings.bank_accounts ?? [],
     receipt_footer: settings.receipt_footer,
     warranty_terms: settings.warranty_terms,
@@ -182,6 +185,7 @@ function StoreSettingsForm() {
       currency_code: def.code,
       currency_symbol: def.symbol,
       currency_decimal_places: def.decimal_places,
+      dial_code: dialCodeForCurrency(def.code) || current.dial_code,
     }));
   }
 
@@ -326,6 +330,20 @@ function StoreSettingsForm() {
           ))}
           <option value="custom">Custom currency…</option>
         </select>
+      </div>
+      <div>
+        <label className="label">Country dial code</label>
+        <input
+          className="input"
+          value={form.dial_code}
+          onChange={(e) => set('dial_code', e.target.value.replace(/[^\d]/g, '').slice(0, 5))}
+          placeholder="e.g. 234, 1, 44, 233"
+          inputMode="numeric"
+        />
+        <p className="mt-1 text-[11px] leading-snug text-slate-500">
+          Used only when a number is typed in local form (0803…, 020…) — WhatsApp links get this code in front of
+          it. Choosing a currency fills it in automatically; numbers saved with their own +code are never changed.
+        </p>
       </div>
       {form.currency_code === 'custom' && (
         <div className="grid grid-cols-2 gap-3 sm:col-span-2">
@@ -1035,6 +1053,138 @@ function BackupCard() {
         </p>
         <p className="mt-2 text-xs text-slate-500">
           Pending (unsynced) events in the backup will sync to the server on the next sync. This cannot be undone.
+        </p>
+      </Modal>
+    </>
+  );
+}
+
+function DeviceAuthCard() {
+  const { user, offline, signOut } = useAuth();
+  const counts = useSyncCounts();
+  const syncState = useSyncState();
+  const [wiping, setWiping] = useState(false);
+  const profiles = useLiveQuery(() => listCachedAuthProfiles(), []);
+  const legacyCount = useLiveQuery(() => db.users_offline.count(), []);
+
+  const unlockMethods = (entry: AuthCacheEntry) =>
+    [entry.pin_hash ? 'PIN' : '', entry.verifier_hash ? 'password' : ''].filter(Boolean).join(' + ') || '—';
+
+  return (
+    <>
+      <div className="card p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+              <Smartphone className="h-4 w-4 text-emerald-400" /> This Device &amp; Offline Sign-In
+            </h3>
+            <p className="mt-1 text-xs text-slate-400">
+              {offline
+                ? 'You are running an offline session. Signing in again with your email or username while connected upgrades it silently — nothing you have queued is lost.'
+                : syncState.online
+                  ? 'Connected. Signing in here caches your PIN and an encrypted password verifier so this till keeps working with no internet.'
+                  : 'Network unreachable — changes are queued locally and upload by themselves when the connection returns.'}
+            </p>
+          </div>
+          <div className="flex flex-col items-stretch gap-2 sm:min-w-[260px]">
+            <button className="btn-secondary w-full" onClick={() => void signOut()}>
+              <LogOut className="h-4 w-4" /> Sign Out (Keep Offline Cache)
+            </button>
+            <button className="btn-danger w-full" onClick={() => setWiping(true)}>
+              <Eraser className="h-4 w-4" /> Wipe Device Cache &amp; Sign Out
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-lg bg-navy-800 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wide text-slate-500">Session</div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-slate-200">
+              {offline ? (
+                <>
+                  <KeyRound className="h-3.5 w-3.5 text-amber-300" /> Offline
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Online
+                </>
+              )}
+            </div>
+            <div className="truncate text-[11px] text-slate-500">{user?.display_name}</div>
+          </div>
+          <div className="rounded-lg bg-navy-800 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wide text-slate-500">Queued changes</div>
+            <div className="mt-0.5 text-sm font-semibold text-slate-200">
+              {counts.pending} pending{counts.conflicts > 0 ? `, ${counts.conflicts} conflicting` : ''}
+            </div>
+            <div className="text-[11px] text-slate-500">Last sync {formatDateTime(syncState.lastSyncAt ?? undefined)}</div>
+          </div>
+          <div className="rounded-lg bg-navy-800 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wide text-slate-500">Cached profiles</div>
+            <div className="mt-0.5 text-sm font-semibold text-slate-200">
+              {(profiles?.length ?? 0) + (legacyCount ?? 0) > 0
+                ? `${profiles?.length ?? 0} full${legacyCount ? ` + ${legacyCount} PIN-only` : ''}`
+                : 'None yet'}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              {profiles?.length ? `Newest ${formatDateTime(profiles[0].cached_at)}` : 'Sign in online once'}
+            </div>
+          </div>
+        </div>
+
+        {profiles && profiles.length > 0 && (
+          <ul className="mt-3 divide-y divide-navy-700 rounded-lg border border-navy-700">
+            {profiles.map((entry) => (
+              <li key={entry.user_id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-xs">
+                <span className="font-medium text-slate-200">{entry.display_name}</span>
+                <span className="text-slate-500">{entry.role.replace('_', ' ')}</span>
+                <span className="text-emerald-300">{unlockMethods(entry)}</span>
+                {entry.failed_attempts > 0 && (
+                  <span className="text-amber-300">{entry.failed_attempts} failed attempt{entry.failed_attempts === 1 ? '' : 's'}</span>
+                )}
+                <span className="ml-auto text-slate-500">Last used {formatDateTime(entry.last_used_at)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <Modal
+        open={wiping}
+        onClose={() => setWiping(false)}
+        title="Wipe this device?"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button className="btn-ghost" onClick={() => setWiping(false)}>
+              Cancel
+            </button>
+            <button
+              className="btn-danger"
+              onClick={() => {
+                setWiping(false);
+                void signOut({ wipeDevice: true });
+              }}
+            >
+              <Eraser className="h-4 w-4" /> Wipe and sign out
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm text-slate-300">
+          This erases <strong className="text-amber-300">everything UchPOS holds on this device</strong> — local
+          products, sales, customers, audit history, the sync queue and every cached sign-in profile — then signs you
+          out. It cannot be undone.
+        </p>
+        {counts.pending > 0 && (
+          <p className="mt-3 rounded-lg border border-red-500/30 bg-red-950/50 px-3 py-2 text-xs text-red-300">
+            <span className="font-semibold">{counts.pending}</span> change{counts.pending === 1 ? '' : 's'} ha
+            {counts.pending === 1 ? 's' : 've'} not reached the server yet. Wiping now discards them permanently — go to
+            the Sync Center and push first, or choose Sign Out (Keep Offline Cache) instead.
+          </p>
+        )}
+        <p className="mt-3 text-xs text-slate-500">
+          If you are only handing the till to another staff member, &ldquo;Sign Out (Keep Offline Cache)&rdquo; is
+          enough — the next person unlocks with their own PIN and this device keeps working offline.
         </p>
       </Modal>
     </>

@@ -200,6 +200,10 @@ export function VerifyPage() {
                     href={whatsappLink(
                       receipt.store.phone,
                       `Hello, I am asking about receipt ${receipt.receipt_no} (${receipt.store.name}).`,
+                      {
+                        currency_code: receipt.store.currency_code ?? '',
+                        dial_code: receipt.store.dial_code,
+                      },
                     )}
                     target="_blank"
                     rel="noopener noreferrer"

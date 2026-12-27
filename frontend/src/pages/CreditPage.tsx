@@ -205,6 +205,7 @@ export function CreditPage() {
                   href={whatsappLink(
                     row.account.customer_phone,
                     buildCreditReminderMessage({ settings, account: row.account }),
+                    settings,
                   )}
                   target="_blank"
                   rel="noreferrer"
@@ -235,6 +236,7 @@ export function CreditPage() {
                   href={whatsappLink(
                     row.account.customer_phone,
                     buildCreditReminderMessage({ settings, account: row.account }),
+                    settings,
                   )}
                   target="_blank"
                   rel="noreferrer"
@@ -675,7 +677,7 @@ function StatementModal({ account, onClose }: { account: CreditAccount; onClose:
             {whatsappPhone && (
               <a
                 className="btn-secondary !px-3 !py-1.5 text-xs"
-                href={whatsappLink(whatsappPhone, buildCreditStatementMessage(statementArgs))}
+                href={whatsappLink(whatsappPhone, buildCreditStatementMessage(statementArgs), settings)}
                 target="_blank"
                 rel="noreferrer"
                 title="Send statement on WhatsApp"
@@ -686,7 +688,7 @@ function StatementModal({ account, onClose }: { account: CreditAccount; onClose:
             {whatsappPhone && account.remaining_balance > 0 && (
               <a
                 className="btn-secondary !px-3 !py-1.5 text-xs"
-                href={whatsappLink(whatsappPhone, buildCreditReminderMessage(statementArgs))}
+                href={whatsappLink(whatsappPhone, buildCreditReminderMessage(statementArgs), settings)}
                 target="_blank"
                 rel="noreferrer"
                 title="Send payment reminder on WhatsApp"

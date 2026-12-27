@@ -1,12 +1,14 @@
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pymongo.errors import DuplicateKeyError
 
 from ..db import get_db
-from ..models import LoginRequest, RegisterRequest
+from ..models import LoginRequest, RefreshRequest, RegisterRequest
 from ..plans import FOUNDING_BETA_TRIAL_DAYS
 from ..security import (
+    create_refresh_token,
     create_token,
     current_user,
     hash_password,
@@ -14,6 +16,7 @@ from ..security import (
     make_pin_hash,
     new_id,
     now_iso,
+    read_refresh_token,
     settings_doc_id,
     user_is_super_admin,
     verify_password,
@@ -39,7 +42,10 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
         "id": user["id"],
         "username": user["username"],
         "display_name": user.get("display_name", user["username"]),
+        "email": user.get("email", ""),
         "role": user["role"],
+        "tenant_id": user.get("tenant_id") or "",
+        "branch_id": user.get("branch_id") or "MAIN",
         "is_super_admin": user_is_super_admin(user),
     }
 
@@ -49,7 +55,10 @@ def _offline_user(user: dict[str, Any]) -> dict[str, Any]:
         "id": user["_id"],
         "username": user["username"],
         "display_name": user.get("display_name", user["username"]),
+        "email": user.get("email", ""),
         "role": user["role"],
+        "tenant_id": user.get("tenant_id") or "",
+        "branch_id": user.get("branch_id") or "MAIN",
         "is_super_admin": user_is_super_admin(user),
         "pin_salt": user.get("pin_salt", ""),
         "pin_hash": user.get("pin_hash", ""),
@@ -97,6 +106,8 @@ async def _login_payload(db, user: dict[str, Any]) -> dict[str, Any]:
         async for u in db.users.find({"tenant_id": tenant_id, "active": {"$ne": False}}):
             if u.get("pin_hash"):
                 offline_users.append(_offline_user(u))
+    if not any(u["id"] == user["_id"] for u in offline_users):
+        offline_users.append(_offline_user(user))
 
     settings_out = None
     if tenant_id:
@@ -105,8 +116,11 @@ async def _login_payload(db, user: dict[str, Any]) -> dict[str, Any]:
             settings_doc.pop("_id", None)
             settings_out = settings_doc
 
+    refresh_token, refresh_expires_at = create_refresh_token(user)
     return {
         "access_token": create_token(user),
+        "refresh_token": refresh_token,
+        "refresh_expires_at": refresh_expires_at,
         "token_type": "bearer",
         "user": _public_user(user),
         "offline_users": offline_users,
@@ -115,15 +129,55 @@ async def _login_payload(db, user: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _find_login_candidates(db, identifier: str) -> list[dict[str, Any]]:
+    """Staff may present a username or an email, in any capitalisation.
+
+    Both fields are looked up case-insensitively and several rows can come back, because
+    emails are not unique across tenants; the caller verifies the password against each.
+    """
+    ident = identifier.strip()
+    if not ident:
+        return []
+    pattern = f"^{re.escape(ident)}$"
+    docs: list[dict[str, Any]] = []
+    async for u in db.users.find(
+        {"$or": [{"username": {"$regex": pattern, "$options": "i"}}, {"email": {"$regex": pattern, "$options": "i"}}]}
+    ).limit(10):
+        docs.append(u)
+    docs.sort(key=lambda u: 0 if (u.get("username") or "").lower() == ident.lower() else 1)
+    return docs
+
+
 @router.post("/login")
 async def login(body: LoginRequest) -> dict[str, Any]:
     db = get_db()
-    user = await db.users.find_one({"username": body.username})
-    if user is None or not verify_password(body.password, user.get("password_hash", "")):
+    user = None
+    for candidate in await _find_login_candidates(db, body.username):
+        if verify_password(body.password, candidate.get("password_hash", "")):
+            user = candidate
+            break
+    if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
     if not user.get("active", True):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated")
 
+    return await _login_payload(db, user)
+
+
+@router.post("/refresh")
+async def refresh(body: RefreshRequest) -> dict[str, Any]:
+    """Exchange a stored refresh token for a live session, no password required.
+
+    This is what lets a terminal that unlocked offline with a PIN resume syncing after
+    its access token expired, instead of dumping the operator back at a login wall.
+    """
+    db = get_db()
+    user_id = read_refresh_token(body.refresh_token)
+    user = await db.users.find_one({"_id": user_id})
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User no longer exists")
+    if not user.get("active", True):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated")
     return await _login_payload(db, user)
 
 

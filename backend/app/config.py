@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     jwt_secret: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 1440
+    # A cached offline session uses this to mint a new access token silently, so it has to
+    # outlive a shop's typical stretch without connectivity.
+    refresh_token_expire_days: int = 30
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     # Alias so a deployer can set either CORS_ORIGINS or CORS_ALLOWED_ORIGINS.
     cors_allowed_origins: str = ""
@@ -23,6 +26,20 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = ""
     admin_pin: str = ""
+
+    # Same account, spelled the way an operator reaching for an env file would expect.
+    # BOOTSTRAP_ADMIN_* wins over the legacy ADMIN_* names.
+    bootstrap_admin_username: str = ""
+    bootstrap_admin_email: str = ""
+    bootstrap_admin_password: str = ""
+    bootstrap_admin_pin: str = ""
+    bootstrap_admin_store_name: str = ""
+    bootstrap_admin_currency_code: str = "NGN"
+    # Grants platform-level super admin, not just ownership of the seeded store.
+    bootstrap_admin_super_admin: bool = False
+    # A seed check on boot costs one Atlas read and only does anything when a bootstrap
+    # password is set, so hosting the first login from the web process stays cheap.
+    bootstrap_on_startup: bool = True
 
     # Each create_index is a round trip; on a serverless cold start that dominates
     # latency, so index builds run once from a shell instead of on every boot.

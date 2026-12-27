@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CreditCard,
   Crown,
+  Eraser,
   FileBarChart2,
   FileSpreadsheet,
   History,
@@ -95,7 +96,7 @@ const PAGE_TITLES: Record<string, string> = {
 };
 
 export function Layout() {
-  const { user, offline, lock, logout, settings } = useAuth();
+  const { user, offline, lock, signOut, settings } = useAuth();
   const location = useLocation();
   const counts = useSyncCounts();
   const syncState = useSyncState();
@@ -103,7 +104,7 @@ export function Layout() {
   const lowStockAlerts = useLowStockAlerts();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [signOutOpen, setSignOutOpen] = useState(false);
 
   const isOnline = syncState.online && !offline;
 
@@ -199,7 +200,7 @@ export function Layout() {
               <div className="truncate text-xs font-semibold text-slate-200">{user?.display_name}</div>
               <div className="truncate text-[10px] text-slate-500">
                 {user?.role.replace('_', ' ')}
-                {isOnline ? '' : ' • offline'}
+                {offline ? ' • offline session' : isOnline ? '' : ' • network offline'}
               </div>
             </div>
           )}
@@ -210,16 +211,10 @@ export function Layout() {
           </button>
           <button
             className="btn-ghost flex-1"
-            onClick={() => {
-              if (counts.pending > 0) {
-                setConfirmLogout(true);
-              } else {
-                logout();
-              }
-            }}
-            title={collapsed ? 'Logout' : undefined}
+            onClick={() => setSignOutOpen(true)}
+            title={collapsed ? 'Sign out' : undefined}
           >
-            <LogOut className="h-4 w-4" /> {!collapsed && 'Logout'}
+            <LogOut className="h-4 w-4" /> {!collapsed && 'Sign out'}
           </button>
         </div>
       </div>
@@ -297,27 +292,58 @@ export function Layout() {
         </main>
       </div>
 
-      {confirmLogout && (
+      {signOutOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setConfirmLogout(false);
+            if (e.target === e.currentTarget) setSignOutOpen(false);
           }}
         >
           <div className="card w-full max-w-md p-6">
-            <h2 className="text-base font-semibold text-slate-100">Unsaved changes pending sync</h2>
-            <p className="mt-2 text-sm text-slate-400">
-              You have <span className="font-semibold text-amber-300">{counts.pending}</span> local change
-              {counts.pending === 1 ? '' : 's'} that {counts.pending === 1 ? 'has' : 'have'} not been synced to
-              the server yet. Logging out will keep them queued on this device, but they will only upload the
-              next time this device syncs.
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button className="btn-secondary" onClick={() => setConfirmLogout(false)}>
-                Stay signed in
+            <h2 className="text-base font-semibold text-slate-100">Sign out of this device?</h2>
+            {counts.pending > 0 && (
+              <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-950/50 px-3 py-2 text-xs text-amber-300">
+                You have <span className="font-semibold">{counts.pending}</span> local change
+                {counts.pending === 1 ? '' : 's'} not yet synced. Wiping the cache discards them permanently —
+                sign out keeping the cache, or sync first.
+              </p>
+            )}
+            <div className="mt-5 space-y-3">
+              <button
+                className="btn-secondary w-full justify-between"
+                onClick={() => {
+                  setSignOutOpen(false);
+                  void signOut();
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <LogOut className="h-4 w-4" />
+                  Sign Out (Keep Offline Cache)
+                </span>
+                <span className="text-[11px] font-normal text-slate-400">this till stays unlockable</span>
               </button>
-              <button className="btn-danger" onClick={logout}>
-                <LogOut className="h-4 w-4" /> Logout anyway
+              <button
+                className="btn-danger w-full justify-between"
+                onClick={() => {
+                  setSignOutOpen(false);
+                  void signOut({ wipeDevice: true });
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <Eraser className="h-4 w-4" />
+                  Wipe Device Cache &amp; Sign Out
+                </span>
+                <span className="text-[11px] font-normal">removes all local data</span>
+              </button>
+            </div>
+            <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
+              Keeping the cache leaves this device able to sign you in offline with your PIN or password, and
+              any queued sales upload automatically next time it connects. Wiping erases every local record, the
+              offline sign-in profiles and the sync queue — only do this on a device you are handing over.
+            </p>
+            <div className="mt-5 flex justify-end">
+              <button className="btn-ghost" onClick={() => setSignOutOpen(false)}>
+                Stay signed in
               </button>
             </div>
           </div>

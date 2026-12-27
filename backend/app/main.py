@@ -8,6 +8,7 @@ from .config import get_settings
 from .db import connect, disconnect, ensure_indexes, get_db, init_client
 from .routes import auth, billing, integrations, inventory, reports, super_admin, sync, users, verify
 from .security import now_iso
+from .seed import seed_on_startup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger("capapos")
@@ -19,6 +20,9 @@ async def lifespan(app: FastAPI):
         await connect()
         if settings.ensure_indexes_on_boot:
             await ensure_indexes()
+        # Last step of boot, inside the same guard: an unconfigured or failing seed
+        # must never keep the API from starting and serving /api/health.
+        await seed_on_startup()
     except Exception:  # noqa: BLE001 - boot without DB so /api/health can report status
         logger.exception("MongoDB unavailable at startup; /api/health will report database status")
     yield

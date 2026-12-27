@@ -15,7 +15,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useLowStockAlerts } from '../lib/lowStock';
 import { formatCurrency } from '../utils/currency';
-import { formatDate } from '../lib/utils';
+import { formatDate, localDateKey } from '../lib/utils';
 import {
   buildCreditReminderMessage,
   buildDailyDigestMessage,
@@ -25,12 +25,12 @@ import {
 } from '../lib/whatsapp';
 import type { CreditAccount, VendorCredit } from '../lib/types';
 
-const dayOf = (iso?: string) => (iso ?? '').slice(0, 10);
+const dayOf = (iso?: string) => (iso ? localDateKey(new Date(iso)) : '');
 
 export function DigestPage() {
   const { settings } = useAuth();
   const { toast } = useToast();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateKey();
   const [date, setDate] = useState(today);
   const [phoneDraft, setPhoneDraft] = useState('');
   const [copied, setCopied] = useState(false);
@@ -149,7 +149,7 @@ export function DigestPage() {
     () => buildDailyDigestMessage({ settings, data: digest }),
     [settings, digest],
   );
-  const digestLink = phone ? whatsappLink(phone, digestText) : '';
+  const digestLink = phone ? whatsappLink(phone, digestText, settings) : '';
 
   async function copySummary() {
     try {
@@ -255,7 +255,7 @@ export function DigestPage() {
               name={account.customer_name}
               meta={`${account.installment_plan} · due ${formatDate(account.due_date)} · ${daysLate(account.due_date)} days late`}
               amount={account.remaining_balance}
-              href={whatsappLink(account.customer_phone, buildCreditReminderMessage({ settings, account }))}
+              href={whatsappLink(account.customer_phone, buildCreditReminderMessage({ settings, account }), settings)}
             />
           ))}
         </ReminderCard>
@@ -285,6 +285,7 @@ export function DigestPage() {
                   amount: record.net_balance,
                   dueDate: record.due_date,
                 }),
+                settings,
               )}
             />
           ))}
@@ -302,7 +303,7 @@ export function DigestPage() {
               name={ticket.customer_name}
               meta={`${ticket.model} · #${ticket.ticket_number} · ready since ${formatDate(ticket.updated_at)}`}
               amount={ticket.balance_due}
-              href={whatsappLink(ticket.customer_phone, buildPickupReminderMessage({ settings, ticket }))}
+              href={whatsappLink(ticket.customer_phone, buildPickupReminderMessage({ settings, ticket }), settings)}
             />
           ))}
         </ReminderCard>
@@ -323,6 +324,7 @@ export function DigestPage() {
               href={whatsappLink(
                 record.vendor_phone,
                 `Hello ${record.vendor_name}, this is ${settings.store_name} confirming the ${formatCurrency(-record.net_balance, settings)} we owe you. When can we settle?`,
+                settings,
               )}
             />
           ))}

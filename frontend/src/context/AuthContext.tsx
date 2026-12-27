@@ -1,11 +1,28 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AuthUser, LoginResponse, OfflineUser, RegisterRequest, StoreSettings } from '../lib/types';
-import { pinHashMatches } from '../lib/utils';
-import { db, ensureSettings, saveOfflineUsers } from '../db/dexie';
-import { api, setAuthToken, setUnauthorizedHandler } from '../services/api';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { AuthCacheEntry, AuthUser, LoginResponse, OfflineUser, RegisterRequest, StoreSettings } from '../lib/types';
+import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier } from '../lib/utils';
+import {
+  cacheAuthProfile,
+  db,
+  ensureSettings,
+  findCachedAuthProfile,
+  getCachedAuthProfile,
+  recordCachedAuthFailure,
+  saveCachedAuthTokens,
+  saveOfflineUsers,
+  touchCachedAuthProfile,
+  wipeDeviceCache,
+} from '../db/dexie';
+import { api, setAuthToken, setRefreshHandler, setUnauthorizedHandler } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
 
 const SESSION_KEY = 'capapos_session';
+
+/** Past this many wrong offline credentials the message points at the other unlock method. */
+const WARN_AFTER_FAILED_ATTEMPTS = 3;
+
+/** How often an offline session tries to trade its cached refresh token for a live one. */
+const REAUTH_POLL_MS = 45_000;
 
 interface Session {
   token: string | null;
@@ -16,11 +33,14 @@ interface Session {
 interface AuthContextValue {
   user: AuthUser | null;
   offline: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  isOfflineSession: boolean;
+  login: (identifier: string, password: string) => Promise<void>;
   register: (body: RegisterRequest) => Promise<void>;
-  offlineLogin: (userId: string, pin: string) => Promise<void>;
+  offlineLogin: (identifier: string, pin: string) => Promise<void>;
+  offlinePasswordLogin: (identifier: string, password: string) => Promise<void>;
   lock: () => void;
   logout: () => void;
+  signOut: (options?: { wipeDevice?: boolean }) => Promise<void>;
   settings: StoreSettings;
   refreshSettings: () => Promise<StoreSettings>;
 }
@@ -46,12 +66,44 @@ function loadSession(): Session {
   return { token: null, user: null, offline: false };
 }
 
+function profileToUser(entry: AuthCacheEntry): AuthUser {
+  return {
+    id: entry.user_id,
+    username: entry.username,
+    display_name: entry.display_name,
+    email: entry.email,
+    role: entry.role,
+    tenant_id: entry.tenant_id,
+    branch_id: entry.branch_id,
+    is_super_admin: entry.is_super_admin,
+  };
+}
+
+/** User id first (a tapped profile tile), then a typed username or email. */
+async function resolveCachedProfile(identifier: string): Promise<AuthCacheEntry | undefined> {
+  const key = identifier.trim();
+  if (!key) return undefined;
+  return (await getCachedAuthProfile(key)) ?? (await findCachedAuthProfile(key));
+}
+
+/** Counts the miss so the login screen can point at a stale cache. */
+async function failedCredential(userId: string, message: string): Promise<Error> {
+  const attempts = await recordCachedAuthFailure(userId);
+  if (attempts >= WARN_AFTER_FAILED_ATTEMPTS) {
+    return new Error(`${message}. ${attempts} failed attempts on this device — try the other unlock method.`);
+  }
+  return new Error(message);
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session>(loadSession);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const currentUserId = useRef<string | null>(session.user?.id ?? null);
+  const refreshInFlight = useRef<Promise<boolean> | null>(null);
 
   const persist = useCallback((next: Session) => {
     setSession(next);
+    currentUserId.current = next.user?.id ?? null;
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify(next));
     } catch {
@@ -69,18 +121,104 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refreshSettings();
   }, [refreshSettings]);
 
+  /**
+   * Turns a cached refresh token into a live access token with no password prompt, which is
+   * what lets a terminal that unlocked offline keep working once the network is back.
+   */
+  const runRefresh = useCallback(async (): Promise<boolean> => {
+    const userId = currentUserId.current;
+    if (!userId || !navigator.onLine) return false;
+    const cached = await getCachedAuthProfile(userId);
+    if (!cached?.refresh_token) return false;
+    if (cached.refresh_expires_at && cached.refresh_expires_at <= nowIso()) return false;
+    try {
+      const response = await api.refresh(cached.refresh_token);
+      setAuthToken(response.access_token);
+      await saveCachedAuthTokens(userId, {
+        refresh_token: response.refresh_token ?? '',
+        refresh_expires_at: response.refresh_expires_at ?? '',
+      });
+      persist({ token: response.access_token, user: response.user, offline: false });
+      return true;
+    } catch {
+      // A revoked or expired refresh token must not cost the operator their offline work:
+      // the local session and queued changes stay put, and PIN unlock still opens the app.
+      return false;
+    }
+  }, [persist]);
+
+  const reauth = useCallback(async (): Promise<boolean> => {
+    // Several requests can 401 against one dead token; they share a single refresh.
+    if (refreshInFlight.current) return refreshInFlight.current;
+    const attempt = runRefresh();
+    refreshInFlight.current = attempt;
+    try {
+      return await attempt;
+    } finally {
+      refreshInFlight.current = null;
+    }
+  }, [runRefresh]);
+
   useEffect(() => {
     setAuthToken(session.token);
     syncEngine.start(() => session.user !== null && session.token !== null);
     setUnauthorizedHandler(() => {
-      // Token expired server-side: drop to PIN unlock / re-login but keep local data.
+      // Nothing left to refresh with: drop to PIN unlock / re-login but keep local data.
       persist({ token: null, user: null, offline: false });
     });
+    setRefreshHandler(() => reauth());
     return () => syncEngine.stop();
-  }, [session.token, session.user, persist]);
+  }, [session.token, session.user, persist, reauth]);
+
+  useEffect(() => {
+    if (!session.user) return undefined;
+    const revive = () => {
+      // Coming back online is when an offline session becomes a real one again.
+      void reauth().then(() => syncEngine.syncNow());
+    };
+    window.addEventListener('online', revive);
+    // A server that wakes up while the device never left the network fires no `online` event,
+    // so an offline session has to ask for its token back on a timer or the queue never drains.
+    // Booting straight into an offline session also tries once immediately.
+    if (session.offline) revive();
+    const timer = session.offline ? setInterval(revive, REAUTH_POLL_MS) : null;
+    return () => {
+      window.removeEventListener('online', revive);
+      if (timer !== null) clearInterval(timer);
+    };
+  }, [session.user, session.offline, reauth]);
+
+  const cacheCredentials = useCallback(async (response: LoginResponse, password: string) => {
+    const me = response.user;
+    if (!me?.id) return;
+    const previous = await getCachedAuthProfile(me.id);
+    const local = response.offline_users.find((u) => u.id === me.id);
+    const verifier = await derivePasswordVerifier(password);
+    const entry: AuthCacheEntry = {
+      user_id: me.id,
+      username: me.username,
+      display_name: me.display_name || me.username,
+      email: me.email ?? previous?.email ?? '',
+      role: me.role,
+      is_super_admin: Boolean(me.is_super_admin),
+      tenant_id: me.tenant_id ?? previous?.tenant_id ?? '',
+      branch_id: me.branch_id ?? previous?.branch_id ?? 'MAIN',
+      pin_salt: local?.pin_salt ?? previous?.pin_salt ?? '',
+      pin_hash: local?.pin_hash ?? previous?.pin_hash ?? '',
+      verifier_salt: verifier.salt,
+      verifier_hash: verifier.hash,
+      pbkdf2_iterations: verifier.iterations,
+      refresh_token: response.refresh_token ?? '',
+      refresh_expires_at: response.refresh_expires_at ?? '',
+      cached_at: nowIso(),
+      last_used_at: nowIso(),
+      failed_attempts: 0,
+    };
+    await cacheAuthProfile(entry);
+  }, []);
 
   const adoptSession = useCallback(
-    async (response: LoginResponse) => {
+    async (response: LoginResponse, password: string | null) => {
       setAuthToken(response.access_token);
       if (response.settings) {
         const existing = await db.settings.get(response.settings.id);
@@ -91,16 +229,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await saveOfflineUsers(response.offline_users as OfflineUser[]);
       await db.meta.put({ key: 'last_synced_at', value: response.server_time });
       persist({ token: response.access_token, user: response.user, offline: false });
+      if (password) {
+        await cacheCredentials(response, password);
+      } else if (response.refresh_token && response.user?.id) {
+        await saveCachedAuthTokens(response.user.id, {
+          refresh_token: response.refresh_token,
+          refresh_expires_at: response.refresh_expires_at ?? '',
+        });
+      }
       await refreshSettings();
+      // Signing in also pulls the tenant's data, which is what makes this device usable offline.
       void syncEngine.syncNow();
     },
-    [persist, refreshSettings],
+    [cacheCredentials, persist, refreshSettings],
   );
 
   const login = useCallback(
-    async (username: string, password: string) => {
-      const response = await api.login(username.trim(), password);
-      await adoptSession(response);
+    async (identifier: string, password: string) => {
+      const response = await api.login(identifier.trim(), password);
+      await adoptSession(response, password);
     },
     [adoptSession],
   );
@@ -108,31 +255,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (body: RegisterRequest) => {
       const response = await api.register(body);
-      await adoptSession(response);
+      await adoptSession(response, body.password);
     },
     [adoptSession],
   );
 
   const offlineLogin = useCallback(
-    async (userId: string, pin: string) => {
-      const cached = await db.users_offline.get(userId);
-      if (!cached || !cached.pin_hash) {
-        throw new Error('No offline profile for this user. Connect to the internet and log in once.');
+    async (identifier: string, pin: string) => {
+      const entry = await resolveCachedProfile(identifier);
+      if (entry?.pin_hash) {
+        if (!(await pinHashMatches(pin, entry.pin_salt, entry.pin_hash))) {
+          throw await failedCredential(entry.user_id, 'Incorrect PIN');
+        }
+        await touchCachedAuthProfile(entry.user_id);
+        persist({ token: session.token, user: profileToUser(entry), offline: true });
+        return;
       }
-      if (!(await pinHashMatches(pin, cached.pin_salt, cached.pin_hash))) {
+
+      // Profiles cached before this device had an auth cache still hold a usable PIN hash.
+      const key = identifier.trim();
+      const legacy =
+        (await db.users_offline.get(key)) ??
+        (await db.users_offline.filter((u) => u.username.toLowerCase() === key.toLowerCase()).first());
+      if (!legacy?.pin_hash) {
+        throw new Error('No offline profile for this user on this device. Log in online here once.');
+      }
+      if (!(await pinHashMatches(pin, legacy.pin_salt, legacy.pin_hash))) {
         throw new Error('Incorrect PIN');
       }
       persist({
         token: session.token,
         user: {
-          id: cached.id,
-          username: cached.username,
-          display_name: cached.display_name,
-          role: cached.role,
-          is_super_admin: cached.is_super_admin,
+          id: legacy.id,
+          username: legacy.username,
+          display_name: legacy.display_name,
+          email: legacy.email,
+          role: legacy.role,
+          tenant_id: legacy.tenant_id,
+          branch_id: legacy.branch_id,
+          is_super_admin: legacy.is_super_admin,
         },
         offline: true,
       });
+    },
+    [persist, session.token],
+  );
+
+  const offlinePasswordLogin = useCallback(
+    async (identifier: string, password: string) => {
+      const entry = await resolveCachedProfile(identifier);
+      if (!entry?.verifier_hash) {
+        throw new Error('This device has no offline password cache for that account. Log in online here once.');
+      }
+      const ok = await verifyPasswordVerifier(
+        password,
+        entry.verifier_salt,
+        entry.verifier_hash,
+        entry.pbkdf2_iterations,
+      );
+      if (!ok) throw await failedCredential(entry.user_id, 'Incorrect password');
+      await touchCachedAuthProfile(entry.user_id);
+      persist({ token: session.token, user: profileToUser(entry), offline: true });
     },
     [persist, session.token],
   );
@@ -141,10 +324,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     persist({ token: session.token, user: null, offline: false });
   }, [persist, session.token]);
 
+  /**
+   * `wipeDevice: false` leaves every offline credential and queued change on this device, so
+   * the next shift unlocks with a PIN straight away. `true` hands the terminal back empty.
+   */
+  const signOut = useCallback(
+    async ({ wipeDevice = false }: { wipeDevice?: boolean } = {}) => {
+      setAuthToken(null);
+      if (wipeDevice) await wipeDeviceCache();
+      persist({ token: null, user: null, offline: false });
+      setSettings(null);
+      void refreshSettings();
+    },
+    [persist, refreshSettings],
+  );
+
   const logout = useCallback(() => {
-    setAuthToken(null);
-    persist({ token: null, user: null, offline: false });
-  }, [persist]);
+    void signOut();
+  }, [signOut]);
 
   const value = useMemo<AuthContextValue | null>(
     () =>
@@ -152,16 +349,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ? {
             user: session.user,
             offline: session.offline,
+            isOfflineSession: session.offline,
             login,
             register,
             offlineLogin,
+            offlinePasswordLogin,
             lock,
             logout,
+            signOut,
             settings,
             refreshSettings,
           }
         : null,
-    [settings, session, login, register, offlineLogin, lock, logout, refreshSettings],
+    [
+      settings,
+      session,
+      login,
+      register,
+      offlineLogin,
+      offlinePasswordLogin,
+      lock,
+      logout,
+      signOut,
+      refreshSettings,
+    ],
   );
 
   if (!value) {

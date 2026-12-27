@@ -16,6 +16,7 @@ import {
   customerTypeLabel,
 } from '../lib/customerTypes';
 import { formatDate, formatDateTime, warrantyStatus } from '../lib/utils';
+import { phonePlaceholder } from '../lib/whatsapp';
 import { formatCurrency } from '../utils/currency';
 
 interface TradeInRow extends TradeInDetail {
@@ -618,7 +619,7 @@ function CustomerFormModal({
         </div>
         <div>
           <label className="label">Phone</label>
-          <input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0803 123 4567" />
+          <input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder={phonePlaceholder(settings)} />
         </div>
         <div>
           <label className="label">Email</label>

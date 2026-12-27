@@ -16,7 +16,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import { formatDateTime, startOfDayIso } from '../lib/utils';
+import { formatDateTime, localDateKey, startOfDayIso } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import type { Sale } from '../lib/types';
 
@@ -39,7 +39,7 @@ export function DashboardPage() {
   }, []);
 
   const todayExpenses = useLiveQuery(async () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDateKey();
     return db.expenses.where('date').equals(today).filter((e) => !e.deleted).toArray();
   }, []);
 

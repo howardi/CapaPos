@@ -71,6 +71,31 @@ def create_token(user: dict[str, Any]) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
+def create_refresh_token(user: dict[str, Any]) -> tuple[str, str]:
+    """Long-lived credential that only mints access tokens.
+
+    A terminal that signed in once should be able to re-establish its session after
+    weeks offline (or after the 24h access token expires) without the operator
+    retyping a password, which is what keeps an offline session usable.
+    """
+    settings = get_settings()
+    expires = datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_expire_days)
+    payload = {"sub": user["id"], "role": user["role"], "type": "refresh", "exp": expires}
+    token = jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+    return token, expires.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def read_refresh_token(token: str) -> str:
+    settings = get_settings()
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token expired")
+    if payload.get("type") != "refresh":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not a refresh token")
+    return str(payload.get("sub") or "")
+
+
 async def current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict[str, Any]:
@@ -83,6 +108,8 @@ async def current_user(
         )
     except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    if payload.get("type") == "refresh":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token cannot authorize an API call")
     db = get_db()
     user = await db.users.find_one({"_id": payload["sub"]})
     if user is None:

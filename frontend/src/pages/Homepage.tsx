@@ -151,7 +151,7 @@ const RESOURCE_CARDS = [
 ];
 
 function naira(value: number): string {
-  return `₦${value.toLocaleString('en-NG')}`;
+  return `₦${value.toLocaleString(undefined)}`;
 }
 
 function scrollToSection(id: string) {

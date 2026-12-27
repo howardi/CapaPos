@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard, ChevronUp, Package, Truck, Building2 } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import type { CreditAccount, Customer, CustomerType, InstallmentPlan, Payment, PaymentMethod, PriceTier, Product, ReceiptFormat, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
-import { pinHashMatches, uuid } from '../lib/utils';
+import { localDateKey, pinHashMatches, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -42,7 +42,7 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
   ]);
   const whatsappPhone = credit?.customer_phone || customer?.phone || '';
   const whatsappHref = whatsappPhone
-    ? whatsappLink(whatsappPhone, buildSaleWhatsAppMessage({ settings, sale, credit }))
+    ? whatsappLink(whatsappPhone, buildSaleWhatsAppMessage({ settings, sale, credit }), settings)
     : '';
 
   useEffect(() => {
@@ -163,7 +163,7 @@ function readCartSnapshot(): PosSnapshot | null {
 function defaultDueDate(): string {
   const date = new Date();
   date.setDate(date.getDate() + 30);
-  return date.toISOString().slice(0, 10);
+  return localDateKey(date);
 }
 
 interface ManagerApproval {

@@ -5,7 +5,7 @@ import { FileDown, Lock, Search } from 'lucide-react';
 import { db } from '../db/dexie';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import type { AuditLogEntry } from '../lib/types';
-import { formatDateTime } from '../lib/utils';
+import { formatDateTime, localDateKey } from '../lib/utils';
 
 const ACTION_STYLES: Record<string, string> = {
   price_override: 'bg-amber-500/15 text-amber-300',
@@ -43,8 +43,11 @@ export function AuditPage() {
         if (!haystack.includes(q)) return false;
       }
       if (entityType && entry.entity_type !== entityType) return false;
-      if (fromDate && entry.created_at.slice(0, 10) < fromDate) return false;
-      if (toDate && entry.created_at.slice(0, 10) > toDate) return false;
+      if (fromDate || toDate) {
+        const day = localDateKey(new Date(entry.created_at));
+        if (fromDate && day < fromDate) return false;
+        if (toDate && day > toDate) return false;
+      }
       return true;
     });
   }, [entries, query, entityType, fromDate, toDate]);

@@ -1,15 +1,54 @@
-import type { CreditAccount, RepairTicket, Sale, StoreSettings } from './types';
+import type { CreditAccount, PhoneContext, RepairTicket, Sale, StoreSettings } from './types';
 import { formatCurrency } from '../utils/currency';
 
-export function normalizeNigerianPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
-  if (digits.startsWith('234')) return digits;
-  if (digits.startsWith('0')) return `234${digits.slice(1)}`;
-  return digits;
+/**
+ * Currencies that belong to exactly one country can supply a dial code when the store
+ * has not set one; multi-country currencies (EUR, CHF…) are left out so we never guess.
+ */
+const CURRENCY_DIAL_CODES: Record<string, string> = {
+  NGN: '234',
+  GHS: '233',
+  KES: '254',
+  ZAR: '27',
+  GBP: '44',
+  USD: '1',
+  CAD: '1',
+};
+
+export function dialCodeForCurrency(code?: string): string {
+  return CURRENCY_DIAL_CODES[(code ?? '').toUpperCase()] ?? '';
 }
 
-export function whatsappLink(phone: string, text: string): string {
-  return `https://wa.me/${normalizeNigerianPhone(phone)}?text=${encodeURIComponent(text)}`;
+export function resolveDialCode(ctx?: PhoneContext): string {
+  const explicit = (ctx?.dial_code ?? '').replace(/\D/g, '');
+  return explicit || dialCodeForCurrency(ctx?.currency_code);
+}
+
+/**
+ * Digits only, in the international form wa.me expects. A leading `+` means the number is
+ * already country-coded and is trusted as typed; a bare national number gets the store's dial
+ * code added only when we can resolve one, otherwise it is left untouched.
+ */
+export function toWhatsAppNumber(phone: string, ctx?: PhoneContext): string {
+  const trimmed = (phone ?? '').trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  if (trimmed.startsWith('+')) return digits;
+  if (digits.startsWith('00')) return digits.slice(2);
+  const dial = resolveDialCode(ctx);
+  if (!dial) return digits;
+  if (digits.startsWith('0')) return dial + digits.slice(1);
+  if (digits.startsWith(dial)) return digits;
+  return dial + digits;
+}
+
+export function whatsappLink(phone: string, text: string, ctx?: PhoneContext): string {
+  return `https://wa.me/${toWhatsAppNumber(phone, ctx)}?text=${encodeURIComponent(text)}`;
+}
+
+export function phonePlaceholder(ctx?: PhoneContext): string {
+  const dial = resolveDialCode(ctx);
+  return dial ? `+${dial} followed by the local number` : '+country code followed by the local number';
 }
 
 function formatDate(iso: string): string {

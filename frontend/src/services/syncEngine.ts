@@ -102,6 +102,26 @@ class SyncEngine {
     return this.state;
   }
 
+  /**
+   * navigator.onLine only reports a network cable/Wi-Fi, so it still says true when the API
+   * is asleep or the LAN is dead. The sign-in screen needs the truthful answer to pick which
+   * unlock method to show, so it asks the server directly.
+   */
+  async probeReachability(): Promise<boolean> {
+    if (!navigator.onLine) {
+      this.setState({ online: false });
+      return false;
+    }
+    try {
+      await api.health();
+      this.setState({ online: true });
+      return true;
+    } catch {
+      this.setState({ online: false });
+      return false;
+    }
+  }
+
   async syncNow(): Promise<void> {
     if (!navigator.onLine) {
       this.setState({ phase: 'error', lastError: 'You are offline' });
@@ -135,7 +155,11 @@ class SyncEngine {
       if (serverTime) await setMeta('last_synced_at', serverTime);
       this.consecutiveFailures = 0;
       this.nextAttemptAt = 0;
-      this.setState({ phase: 'idle', lastSyncAt: serverTime || this.state.lastSyncAt });
+      this.setState({
+        online: true,
+        phase: 'idle',
+        lastSyncAt: serverTime || this.state.lastSyncAt,
+      });
     } catch (error) {
       this.consecutiveFailures += 1;
       this.setState({
