@@ -14,6 +14,7 @@ EntityType = Literal[
     "credit_payment",
     "vendor_credit",
     "vendor_credit_payment",
+    "creditor_payment",
     "audit_log",
     "repair_ticket",
     "supplier",

@@ -340,6 +340,23 @@ export interface VendorCreditPayment {
   created_at: string;
 }
 
+export interface CreditorPayment {
+  id: string;
+  purchase_order_id: string;
+  po_number: string;
+  supplier_id: string;
+  supplier_name: string;
+  amount: number;
+  method: string;
+  reference?: string;
+  paid_on: string;
+  note?: string;
+  recorded_by: string;
+  recorded_by_name?: string;
+  branch_id: string;
+  created_at: string;
+}
+
 export type RepairDeviceType = 'Phone' | 'iPhone' | 'Tablet' | 'Laptop' | 'MacBook' | 'Desktop' | 'Other';
 
 export type RepairStatus =
@@ -543,6 +560,7 @@ export type SyncEntityType =
   | 'credit_payment'
   | 'vendor_credit'
   | 'vendor_credit_payment'
+  | 'creditor_payment'
   | 'audit_log'
   | 'repair_ticket'
   | 'supplier'
@@ -797,6 +815,7 @@ export interface PullPayload {
   credit_payments: CreditPayment[];
   vendor_credits: VendorCredit[];
   vendor_credit_payments: VendorCreditPayment[];
+  creditor_payments: CreditorPayment[];
   audit_logs: AuditLogEntry[];
   repair_tickets: RepairTicket[];
   suppliers: Supplier[];

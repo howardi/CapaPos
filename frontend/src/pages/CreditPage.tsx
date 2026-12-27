@@ -16,13 +16,14 @@ import { formatDate, formatDateTime } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { creditAccountDisplayStatus, db, recordCreditPayment, updateCreditAccount } from '../db/dexie';
+import { creditAccountDisplayStatus, db, listPartyBalances, recordCreditPayment, updateCreditAccount } from '../db/dexie';
 import { buildCreditReminderMessage, buildCreditStatementMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 import { StoreHeader } from '../components/StoreHeader';
 import { VendorCreditPanel } from './VendorCreditPanel';
+import { CreditorsPanel, TwoWayLedgerPanel } from './CreditorPanel';
 
 const PLAN_OPTIONS: InstallmentPlan[] = ['Custom', 'Weekly', 'Bi-Weekly', 'Monthly'];
 
@@ -42,7 +43,7 @@ export function CreditPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
   const isManager = user!.role !== 'cashier';
-  const [tab, setTab] = useState<'customer' | 'vendor'>('customer');
+  const [tab, setTab] = useState<'debtors' | 'creditors' | 'twoway' | 'vendor'>('debtors');
   const [paying, setPaying] = useState<CreditAccount | null>(null);
   const [editing, setEditing] = useState<CreditAccount | null>(null);
   const [waiving, setWaiving] = useState<CreditAccount | null>(null);
@@ -50,6 +51,7 @@ export function CreditPage() {
 
   const accounts = useLiveQuery(() => db.credit_accounts.orderBy('created_at').reverse().toArray(), [], []);
   const payments = useLiveQuery(() => db.credit_payments.orderBy('created_at').reverse().toArray(), [], []);
+  const balances = useLiveQuery(() => listPartyBalances(), [], []);
   const paymentsByAccount = useMemo(() => {
     const map = new Map<string, CreditPayment[]>();
     for (const payment of payments ?? []) {
@@ -78,6 +80,23 @@ export function CreditPage() {
   });
 
   const totalOutstanding = round2((rows ?? []).reduce((sum, row) => sum + row.account.remaining_balance, 0));
+
+  // Receivable is customer instalments plus any vendor balance tipped our way; payable
+  // is unsettled purchase orders plus the vendor records where they hold more than we do.
+  const payableBills = useMemo(() => (balances ?? []).filter((b) => b.direction === 'payable'), [balances]);
+  const vendorReceivable = round2(
+    (balances ?? []).filter((b) => b.direction === 'receivable').reduce((sum, b) => sum + b.amount, 0),
+  );
+  const totalPayable = round2(payableBills.reduce((sum, b) => sum + b.amount, 0));
+  const totalReceivable = round2(totalOutstanding + vendorReceivable);
+  const netPosition = round2(totalReceivable - totalPayable);
+
+  const tabButtons: { id: typeof tab; label: string; show: boolean }[] = [
+    { id: 'debtors', label: 'Customer Credit (Debtors)', show: true },
+    { id: 'creditors', label: 'Creditors / Payables', show: isManager },
+    { id: 'twoway', label: 'Two-Way Ledger', show: isManager },
+    { id: 'vendor', label: 'Vendor Credit & Items Collected', show: isManager || (settings.vendor_credit_cashier_visible ?? true) },
+  ];
 
   const creditColumns: Column<CreditRow>[] = [
     {
@@ -145,29 +164,61 @@ export function CreditPage() {
 
   return (
     <div className="space-y-5">
+      {isManager && (
+        <div className="grid gap-4 sm:grid-cols-3">
+          <div className="card p-4">
+            <div className="text-[11px] uppercase tracking-wide text-slate-500">Total receivable</div>
+            <div className="text-2xl font-bold text-emerald-400">{formatCurrency(totalReceivable, settings)}</div>
+            <div className="mt-0.5 truncate text-[11px] text-slate-500">
+              {formatCurrency(totalOutstanding, settings)} from customers · {formatCurrency(vendorReceivable, settings)}{' '}
+              from vendors
+            </div>
+          </div>
+          <div className="card p-4">
+            <div className="text-[11px] uppercase tracking-wide text-slate-500">Total payable</div>
+            <div className="text-2xl font-bold text-red-300">{formatCurrency(totalPayable, settings)}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              {payableBills.length} open bill{payableBills.length === 1 ? '' : 's'} with suppliers and dealers
+            </div>
+          </div>
+          <div className="card p-4">
+            <div className="text-[11px] uppercase tracking-wide text-slate-500">Net position</div>
+            <div
+              className={`text-2xl font-bold ${
+                netPosition > 0 ? 'text-emerald-400' : netPosition < 0 ? 'text-red-300' : 'text-slate-200'
+              }`}
+            >
+              {formatCurrency(netPosition, settings)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              {netPosition >= 0 ? 'Receivable − payable: the shop is net owed' : 'Receivable − payable: the shop is net in debt'}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-1.5 rounded-lg bg-navy-800 p-1 sm:w-fit">
-        <button
-          className={`rounded-md px-3 py-1.5 text-xs font-medium ${
-            tab === 'customer' ? 'bg-navy-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'
-          }`}
-          onClick={() => setTab('customer')}
-        >
-          Customer Credit
-        </button>
-        {(isManager || (settings.vendor_credit_cashier_visible ?? true)) && (
-          <button
-            className={`rounded-md px-3 py-1.5 text-xs font-medium ${
-              tab === 'vendor' ? 'bg-navy-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'
-            }`}
-            onClick={() => setTab('vendor')}
-          >
-            Vendor Credit &amp; Items Collected
-          </button>
-        )}
+        {tabButtons
+          .filter((option) => option.show)
+          .map((option) => (
+            <button
+              key={option.id}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                tab === option.id ? 'bg-navy-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+              }`}
+              onClick={() => setTab(option.id)}
+            >
+              {option.label}
+            </button>
+          ))}
       </div>
 
       {tab === 'vendor' ? (
         <VendorCreditPanel />
+      ) : tab === 'creditors' ? (
+        <CreditorsPanel balances={balances ?? []} />
+      ) : tab === 'twoway' ? (
+        <TwoWayLedgerPanel balances={balances ?? []} />
       ) : (
         <>
       <div className="grid gap-4 sm:grid-cols-3">

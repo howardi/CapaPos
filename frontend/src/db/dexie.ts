@@ -6,6 +6,7 @@ import type {
   CashDrawerShift,
   CreditAccount,
   CreditPayment,
+  CreditorPayment,
   Customer,
   CustomerType,
   Expense,
@@ -96,6 +97,7 @@ export class CapaPosDB extends Dexie {
   credit_payments!: Table<CreditPayment, string>;
   vendor_credits!: Table<VendorCredit, string>;
   vendor_credit_payments!: Table<VendorCreditPayment, string>;
+  creditor_payments!: Table<CreditorPayment, string>;
   audit_logs!: Table<AuditLogEntry, string>;
   repair_tickets!: Table<RepairTicket, string>;
   suppliers!: Table<Supplier, string>;
@@ -204,6 +206,11 @@ export class CapaPosDB extends Dexie {
     // a network: hashed PIN material, a PBKDF2 password verifier and a refresh token.
     this.version(12).stores({
       auth_cache: 'user_id, username, email, tenant_id, cached_at',
+    });
+
+    // v13: payables. Settlements recorded against a purchase order's outstanding cost.
+    this.version(13).stores({
+      creditor_payments: 'id, purchase_order_id, supplier_id, branch_id, paid_on, created_at',
     });
   }
 }
@@ -2244,6 +2251,176 @@ export async function receivePurchaseOrderItems(
   return order;
 }
 
+/* ---------------------------------- payables & two-way balances ---------------------------------- */
+
+export interface PartyBalance {
+  id: string;
+  source: 'purchase_order' | 'vendor_credit';
+  direction: 'payable' | 'receivable';
+  party_name: string;
+  party_phone: string;
+  reference: string;
+  branch_id: string;
+  bill_total: number;
+  paid_so_far: number;
+  amount: number;
+  due_date?: string;
+  created_at: string;
+}
+
+/**
+ * Identity key for a supplier/dealer across the two modules: purchase orders carry a
+ * supplier_id, vendor credits only carry a name and phone, so the phone wins and the
+ * name is the fallback.
+ */
+export function partyKey(name: string, phone: string): string {
+  let digits = (phone ?? '').replace(/\D/g, '');
+  if (digits.startsWith('234')) digits = digits.slice(3);
+  else if (digits.startsWith('0')) digits = digits.slice(1);
+  return digits.length >= 7 ? `p:${digits}` : `n:${(name ?? '').trim().toLowerCase()}`;
+}
+
+/**
+ * Every open bill between the shop and its creditors: unpaid purchase orders plus the
+ * two-way vendor records, in whichever direction the net balance actually falls.
+ * Vendor rows already have their own settlements baked into net_balance, which is why
+ * they settle through recordVendorCreditPayment rather than a creditor payment.
+ */
+export async function listPartyBalances(): Promise<PartyBalance[]> {
+  const [orders, payments, credits, suppliers] = await Promise.all([
+    db.purchase_orders.toArray(),
+    db.creditor_payments.toArray(),
+    db.vendor_credits.toArray(),
+    db.suppliers.toArray(),
+  ]);
+  const phoneById = new Map(suppliers.map((supplier) => [supplier.id, supplier.phone]));
+  const paidByOrder = new Map<string, number>();
+  for (const payment of payments) {
+    paidByOrder.set(
+      payment.purchase_order_id,
+      round2((paidByOrder.get(payment.purchase_order_id) ?? 0) + payment.amount),
+    );
+  }
+
+  const rows: PartyBalance[] = [];
+  for (const order of orders) {
+    if (order.status === 'draft' || order.status === 'cancelled') continue;
+    const settled = paidByOrder.get(order.id) ?? 0;
+    const owed = round2(order.total_cost - settled);
+    if (owed <= 0.004) continue;
+    rows.push({
+      id: order.id,
+      source: 'purchase_order',
+      direction: 'payable',
+      party_name: order.supplier_name,
+      party_phone: phoneById.get(order.supplier_id) ?? '',
+      reference: order.po_number,
+      branch_id: order.branch_id,
+      bill_total: round2(order.total_cost),
+      paid_so_far: settled,
+      amount: owed,
+      created_at: order.created_at,
+    });
+  }
+  for (const credit of credits) {
+    if (credit.status === 'returned' || Math.abs(credit.net_balance) <= 0.004) continue;
+    const payable = credit.net_balance < 0;
+    const amount = round2(Math.abs(credit.net_balance));
+    rows.push({
+      id: credit.id,
+      source: 'vendor_credit',
+      direction: payable ? 'payable' : 'receivable',
+      party_name: credit.vendor_name,
+      party_phone: credit.vendor_phone,
+      reference: 'Items collected',
+      branch_id: credit.branch_id,
+      bill_total: round2(amount + credit.amount_paid),
+      paid_so_far: round2(credit.amount_paid),
+      amount,
+      due_date: credit.due_date,
+      created_at: credit.created_at,
+    });
+  }
+  return rows.sort((a, b) => b.amount - a.amount);
+}
+
+export interface RecordCreditorPaymentInput {
+  purchaseOrderId: string;
+  amount: number;
+  method: string;
+  reference?: string;
+  paidOn: string;
+  note?: string;
+  recordedBy: string;
+  recordedByName?: string;
+  branchId: string;
+}
+
+export async function recordCreditorPayment(input: RecordCreditorPaymentInput): Promise<CreditorPayment> {
+  if (!(input.amount > 0)) throw new CapaPosError('Payment amount must be greater than zero');
+  const ts = nowIso();
+  let payment!: CreditorPayment;
+  await db.transaction(
+    'rw',
+    [db.purchase_orders, db.creditor_payments, db.audit_logs, db.sync_queue],
+    async () => {
+      const order = await db.purchase_orders.get(input.purchaseOrderId);
+      if (!order) throw new CapaPosError('Purchase order not found');
+      if (order.status === 'cancelled') throw new CapaPosError('This purchase order was cancelled');
+      const existing = await db.creditor_payments
+        .where('purchase_order_id')
+        .equals(order.id)
+        .toArray();
+      const settled = round2(existing.reduce((sum, p) => sum + p.amount, 0));
+      const outstanding = round2(order.total_cost - settled);
+      if (input.amount > outstanding + 0.004) {
+        throw new CapaPosError(
+          `Payment exceeds the outstanding balance of ${outstanding.toFixed(2)} on PO ${order.po_number}`,
+        );
+      }
+      payment = {
+        id: uuid(),
+        purchase_order_id: order.id,
+        po_number: order.po_number,
+        supplier_id: order.supplier_id,
+        supplier_name: order.supplier_name,
+        amount: round2(input.amount),
+        method: input.method,
+        reference: input.reference?.trim() || undefined,
+        paid_on: input.paidOn,
+        note: input.note?.trim() || undefined,
+        recorded_by: input.recordedBy,
+        recorded_by_name: input.recordedByName,
+        branch_id: input.branchId,
+        created_at: ts,
+      };
+      await db.creditor_payments.put(payment);
+      await enqueue('creditor_payment', 'create', { ...payment });
+      await logAudit({
+        action: 'creditor_payment',
+        entity_type: 'purchase_order',
+        entity_id: order.id,
+        after: {
+          po_number: order.po_number,
+          amount: payment.amount,
+          method: payment.method,
+          reference: payment.reference,
+          paid_on: payment.paid_on,
+          balance_after: round2(outstanding - payment.amount),
+        },
+        actorId: input.recordedBy,
+        actorName: input.recordedByName ?? '',
+      });
+    },
+  );
+  return payment;
+}
+
+export async function listCreditorPayments(orderId: string): Promise<CreditorPayment[]> {
+  const rows = await db.creditor_payments.where('purchase_order_id').equals(orderId).toArray();
+  return rows.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
 /* ---------------------------------- audit trail (append-only) ---------------------------------- */
 
 export interface AuditInput {
@@ -2608,6 +2785,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.credit_payments,
       db.vendor_credits,
       db.vendor_credit_payments,
+      db.creditor_payments,
       db.audit_logs,
       db.repair_tickets,
       db.suppliers,
@@ -2677,6 +2855,11 @@ export async function applyPull(pull: PullPayload): Promise<void> {
         const existing = await db.vendor_credit_payments.get(payment.id);
         if (!existing) await db.vendor_credit_payments.put(payment);
       }
+      for (const payment of safe(pull.creditor_payments)) {
+        if (protectedIds.has(payment.id)) continue;
+        const existing = await db.creditor_payments.get(payment.id);
+        if (!existing) await db.creditor_payments.put(payment);
+      }
       for (const ticket of safe(pull.repair_tickets)) await upsertIfNewer(db.repair_tickets, ticket);
       for (const supplier of safe(pull.suppliers)) await upsertIfNewer(db.suppliers, supplier);
       for (const order of safe(pull.purchase_orders)) await upsertIfNewer(db.purchase_orders, order);
@@ -2741,6 +2924,7 @@ export interface BackupFile {
   credit_payments: CreditPayment[];
   vendor_credits: VendorCredit[];
   vendor_credit_payments: VendorCreditPayment[];
+  creditor_payments: CreditorPayment[];
   audit_logs: AuditLogEntry[];
   repair_tickets: RepairTicket[];
   suppliers: Supplier[];
@@ -2765,6 +2949,7 @@ export async function exportBackup(): Promise<BackupFile> {
     credit_payments,
     vendor_credits,
     vendor_credit_payments,
+    creditor_payments,
     audit_logs,
     repair_tickets,
     suppliers,
@@ -2786,6 +2971,7 @@ export async function exportBackup(): Promise<BackupFile> {
     db.credit_payments.toArray(),
     db.vendor_credits.toArray(),
     db.vendor_credit_payments.toArray(),
+    db.creditor_payments.toArray(),
     db.audit_logs.toArray(),
     db.repair_tickets.toArray(),
     db.suppliers.toArray(),
@@ -2795,7 +2981,7 @@ export async function exportBackup(): Promise<BackupFile> {
   ]);
   return {
     app: 'UchPOS',
-    format_version: 6,
+    format_version: 7,
     exported_at: new Date().toISOString(),
     products,
     serialized_units,
@@ -2811,6 +2997,7 @@ export async function exportBackup(): Promise<BackupFile> {
     credit_payments,
     vendor_credits,
     vendor_credit_payments,
+    creditor_payments,
     audit_logs,
     repair_tickets,
     suppliers,
@@ -2825,7 +3012,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
     throw new CapaPosError('Not a UchPOS backup file');
   }
-  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 6) {
+  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 7) {
     throw new CapaPosError('Unsupported backup format version');
   }
   const list = (key: keyof BackupFile): never[] =>
@@ -2848,6 +3035,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
       db.credit_payments,
       db.vendor_credits,
       db.vendor_credit_payments,
+      db.creditor_payments,
       db.audit_logs,
       db.repair_tickets,
       db.suppliers,
@@ -2871,6 +3059,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.credit_payments.clear(),
         db.vendor_credits.clear(),
         db.vendor_credit_payments.clear(),
+        db.creditor_payments.clear(),
         db.audit_logs.clear(),
         db.repair_tickets.clear(),
         db.suppliers.clear(),
@@ -2893,6 +3082,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.credit_payments.bulkAdd(list('credit_payments')),
         db.vendor_credits.bulkAdd(list('vendor_credits')),
         db.vendor_credit_payments.bulkAdd(list('vendor_credit_payments')),
+        db.creditor_payments.bulkAdd(list('creditor_payments')),
         db.audit_logs.bulkAdd(list('audit_logs')),
         db.repair_tickets.bulkAdd(list('repair_tickets')),
         db.suppliers.bulkAdd(list('suppliers')),

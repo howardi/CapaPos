@@ -53,6 +53,7 @@ TENANTED_COLLECTIONS = (
     "settings", "events", "audit_logs", "credit_accounts", "credit_payments",
     "vendor_credits", "vendor_credit_payments", "repair_tickets", "suppliers",
     "purchase_orders", "expenses", "cash_drawer_shifts", "transfers", "subscriptions",
+    "creditor_payments",
 )
 
 
@@ -445,6 +446,48 @@ async def run() -> int:
             "the next delta pull still carries the backdated record",
             any(c["id"] == backdated_id for c in delta["customers"]),
             str([c["name"] for c in delta["customers"]]),
+        )
+
+        # ---------- creditor payments (payables) ----------
+        po_id, settle_id = uid("po"), uid("cre")
+        res_po = await push(client_a, [event("purchase_order", "create", {
+            "id": po_id, "po_number": uid("PO"), "branch_id": "MAIN",
+            "supplier_id": uid("sup"), "supplier_name": "Alpha Dealer",
+            "items": [{
+                "name": "Bulk Charger", "sku_or_model": "CHG-B", "is_serialized": False,
+                "ordered_qty": 2, "received_qty": 0, "unit_cost": 25000,
+            }],
+            "shipping_other_cost": 0, "total_cost": 50000, "status": "ordered",
+            "created_at": ts(), "updated_at": ts(),
+        })])
+        check("A can raise a purchase order", list(res_po.values())[0]["status"] == "applied", str(list(res_po.values())))
+        res_settle = await push(client_a, [event("creditor_payment", "create", {
+            "id": settle_id, "purchase_order_id": po_id, "po_number": "PO-A",
+            "supplier_id": "sup-a", "supplier_name": "Alpha Dealer", "amount": 20000,
+            "method": "Bank Transfer", "reference": "TRX-001", "paid_on": ts()[:10],
+            "branch_id": "MAIN", "created_at": ts(),
+        })])
+        check("A can settle part of its own PO", list(res_settle.values())[0]["status"] == "applied", str(list(res_settle.values())))
+        res_cross = await push(client_b, [event("creditor_payment", "create", {
+            "id": uid("cre"), "purchase_order_id": po_id, "amount": 999, "method": "Cash",
+            "branch_id": "MAIN", "created_at": ts(),
+        })])
+        check("B cannot pay against A's PO", list(res_cross.values())[0]["status"] == "conflict", str(list(res_cross.values())))
+        check(
+            "a refused settlement leaves no document",
+            await db.creditor_payments.count_documents({"purchase_order_id": po_id, "tenant_id": tenant_b}) == 0,
+        )
+        pull_b = await pull(client_b)
+        check(
+            "creditor payments never cross tenants on pull",
+            all(p["purchase_order_id"] != po_id for p in pull_b["creditor_payments"]),
+            str(pull_b["creditor_payments"]),
+        )
+        pull_a = await pull(client_a)
+        check(
+            "A gets its own settlement back",
+            any(p["id"] == settle_id for p in pull_a["creditor_payments"]),
+            str([p["id"] for p in pull_a["creditor_payments"]]),
         )
 
         # ---------- auth walls ----------

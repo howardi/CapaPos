@@ -639,6 +639,49 @@ async def _apply_vendor_credit_payment(
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
+async def _apply_creditor_payment(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    """Settlement of a purchase order. Append-only, so a payment can never rewrite another."""
+    order_id = payload.get("purchase_order_id")
+    tenant_id = await resolve_tenant_id(db, user)
+    order = await db.purchase_orders.find_one({"_id": order_id, "tenant_id": tenant_id})
+    if order is None:
+        return _conflict(event.client_event_id, "Purchase order not found on the server")
+    amount = float(payload.get("amount") or 0)
+    if amount <= 0:
+        return _conflict(event.client_event_id, "Payment amount must be greater than zero")
+
+    payment_id = payload.get("id") or new_id()
+    if await db.creditor_payments.find_one({"_id": payment_id, "tenant_id": tenant_id}) is None:
+        doc = {
+            **payload,
+            "_id": payment_id,
+            "tenant_id": tenant_id,
+            "created_at": payload.get("created_at") or now_iso(),
+        }
+        try:
+            await db.creditor_payments.insert_one(doc)
+        except DuplicateKeyError:
+            pass
+
+    settled = 0.0
+    async for row in db.creditor_payments.find({"purchase_order_id": order_id, "tenant_id": tenant_id}):
+        settled += float(row.get("amount") or 0)
+    outstanding = round(float(order.get("total_cost") or 0) - settled, 2)
+    await log_audit(
+        db, user, "creditor_payment", "purchase_order", order_id,
+        after={
+            "po_number": order.get("po_number"),
+            "amount": round(amount, 2),
+            "method": payload.get("method"),
+            "outstanding": outstanding,
+        },
+        reason=payload.get("reference") or "",
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
 async def _apply_audit_log(
     db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
 ) -> SyncPushResult:
@@ -922,6 +965,8 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_vendor_credit(db, event, payload, user)
             elif event.entity_type == "vendor_credit_payment" and event.action == "create":
                 result = await _apply_vendor_credit_payment(db, event, payload, user)
+            elif event.entity_type == "creditor_payment" and event.action == "create":
+                result = await _apply_creditor_payment(db, event, payload, user)
             elif event.entity_type == "audit_log" and event.action == "create":
                 result = await _apply_audit_log(db, event, payload, user)
             elif event.entity_type == "repair_ticket" and event.action in ("create", "update"):
@@ -1115,7 +1160,7 @@ async def sync_pull(
             docs.append(doc)
         return docs
 
-    # Sixteen collections fetched one after another is sixteen Atlas round trips, which is
+    # Seventeen collections fetched one after another is seventeen Atlas round trips, which is
     # seconds on a cold serverless instance. Issued together a first sync stays well inside
     # the function's wall clock even for a fully stocked store.
     (
@@ -1130,6 +1175,7 @@ async def sync_pull(
         credit_payments,
         vendor_credits,
         vendor_credit_payments,
+        creditor_payments,
         repair_tickets,
         suppliers,
         purchase_orders,
@@ -1147,6 +1193,7 @@ async def sync_pull(
         _fetch("credit_payments"),
         _fetch("vendor_credits"),
         _fetch("vendor_credit_payments"),
+        _fetch("creditor_payments", ts_field="created_at"),
         _fetch("repair_tickets"),
         _fetch("suppliers"),
         _fetch("purchase_orders"),
@@ -1197,6 +1244,7 @@ async def sync_pull(
         "credit_payments": credit_payments,
         "vendor_credits": vendor_credits,
         "vendor_credit_payments": vendor_credit_payments,
+        "creditor_payments": creditor_payments,
         "audit_logs": audit_out,
         "repair_tickets": repair_tickets,
         "suppliers": suppliers,

@@ -58,6 +58,8 @@ function eventSummary(event: SyncEvent): string {
       return `Vendor credit ${(payload as { vendor_name?: string }).vendor_name ?? payload.id ?? ''}`;
     case 'vendor_credit_payment':
       return `Vendor payment ${payload.amount ?? ''} (${(payload as { vendor_credit_id?: string }).vendor_credit_id ?? ''})`;
+    case 'creditor_payment':
+      return `Paid creditor ${payload.amount ?? ''} (${(payload as { po_number?: string }).po_number ?? ''})`;
     case 'audit_log':
       return `Audit entry ${payload.action ?? payload.id ?? ''}`;
     case 'repair_ticket':

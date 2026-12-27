@@ -75,6 +75,7 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("credit_accounts", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("vendor_credits", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("vendor_credit_payments", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("creditor_payments", [("tenant_id", 1), ("created_at", 1)], {}),
     ("audit_logs", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("repair_tickets", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("suppliers", [("tenant_id", 1), ("updated_at", 1)], {}),
@@ -95,6 +96,7 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("credit_payments", "created_at", {}),
     ("vendor_credit_payments", [("vendor_credit_id", 1), ("created_at", 1)], {}),
     ("vendor_credit_payments", "created_at", {}),
+    ("creditor_payments", [("purchase_order_id", 1), ("created_at", 1)], {}),
     ("vendor_credits", "status", {}),
     ("audit_logs", "created_at", {}),
     ("stock_ledger", [("product_id", 1), ("created_at", 1)], {}),
@@ -125,7 +127,7 @@ _INDEXES += [
         "users", "products", "serialized_units", "sales", "credit_accounts",
         "vendor_credits", "vendor_credit_payments", "audit_logs", "repair_tickets",
         "suppliers", "purchase_orders", "expenses", "cash_drawer_shifts", "customers",
-        "transfers", "stock_ledger", "settings", "credit_payments",
+        "transfers", "stock_ledger", "settings", "credit_payments", "creditor_payments",
     )
 ]
 
