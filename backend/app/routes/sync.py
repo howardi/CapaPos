@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Any
 
@@ -1114,22 +1115,44 @@ async def sync_pull(
             docs.append(doc)
         return docs
 
-    products = await _fetch("products")
-    serialized_units = await _fetch("serialized_units")
-    sales = await _fetch("sales")
-    customers = await _fetch("customers")
-    stock_ledger = await _fetch("stock_ledger", ts_field="created_at")
-    settings = await _fetch("settings")
-    transfers = await _fetch("transfers")
-    credit_accounts = await _fetch("credit_accounts")
-    credit_payments = await _fetch("credit_payments")
-    vendor_credits = await _fetch("vendor_credits")
-    vendor_credit_payments = await _fetch("vendor_credit_payments")
-    repair_tickets = await _fetch("repair_tickets")
-    suppliers = await _fetch("suppliers")
-    purchase_orders = await _fetch("purchase_orders")
-    expenses = await _fetch("expenses")
-    cash_drawer_shifts = await _fetch("cash_drawer_shifts")
+    # Sixteen collections fetched one after another is sixteen Atlas round trips, which is
+    # seconds on a cold serverless instance. Issued together a first sync stays well inside
+    # the function's wall clock even for a fully stocked store.
+    (
+        products,
+        serialized_units,
+        sales,
+        customers,
+        stock_ledger,
+        settings,
+        transfers,
+        credit_accounts,
+        credit_payments,
+        vendor_credits,
+        vendor_credit_payments,
+        repair_tickets,
+        suppliers,
+        purchase_orders,
+        expenses,
+        cash_drawer_shifts,
+    ) = await asyncio.gather(
+        _fetch("products"),
+        _fetch("serialized_units"),
+        _fetch("sales"),
+        _fetch("customers"),
+        _fetch("stock_ledger", ts_field="created_at"),
+        _fetch("settings"),
+        _fetch("transfers"),
+        _fetch("credit_accounts"),
+        _fetch("credit_payments"),
+        _fetch("vendor_credits"),
+        _fetch("vendor_credit_payments"),
+        _fetch("repair_tickets"),
+        _fetch("suppliers"),
+        _fetch("purchase_orders"),
+        _fetch("expenses"),
+        _fetch("cash_drawer_shifts"),
+    )
 
     if user["role"] == "cashier":
         users_out: list[dict[str, Any]] = []
@@ -1147,6 +1170,7 @@ async def sync_pull(
         expenses = []
         cash_drawer_shifts = []
     else:
+        raw_users, audit_out = await asyncio.gather(_fetch("users"), _fetch("audit_logs"))
         users_out = [
             {
                 "id": u.get("id") or "",
@@ -1156,9 +1180,8 @@ async def sync_pull(
                 "active": bool(u.get("active", True)),
                 "updated_at": u.get("updated_at") or "",
             }
-            for u in await _fetch("users")
+            for u in raw_users
         ]
-        audit_out = await _fetch("audit_logs")
 
     return {
         "server_time": pulled_at,
