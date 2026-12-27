@@ -35,22 +35,22 @@ const HERO_FEATURES = [
   {
     icon: ScanLine,
     title: 'IMEI & Serial Tracking',
-    body: 'Every device scanned in at intake and out at sale — full lifecycle from box to warranty claim.',
+    body: 'Track every phone & laptop from intake to sale with full device warranty history.',
   },
   {
     icon: RefreshCw,
     title: 'Offline-First Sync',
-    body: 'Keep selling when the network drops. Sales queue locally and reconcile the moment you are back.',
+    body: 'Sell with zero internet. Auto-syncs to MongoDB when network reconnects.',
   },
   {
     icon: CreditCard,
     title: 'Two-Way Credit Ledger',
-    body: 'Installments, balances and overdue alerts for customers — plus what you owe your vendors.',
+    body: 'Track customer installments and vendor items collected with net balance tracking.',
   },
   {
     icon: Wrench,
     title: 'Repairs & Job Tickets',
-    body: 'Job cards, parts drawn from stock, deposits and pickup receipts your customers can trust.',
+    body: 'Intake, diagnostics, spare parts deduction, and instant WhatsApp pickup alerts.',
   },
 ];
 
@@ -348,12 +348,12 @@ export function Homepage() {
         <nav className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <BrandLogo variant="compact" />
 
-          <div className="hidden items-center gap-1 lg:flex">
+          <div className="hidden items-center md:flex">
             {NAV_LINKS.map((link) => (
               <button
                 key={link.id}
                 onClick={() => go(link.id)}
-                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-navy-800 hover:text-slate-100"
+                className="rounded-lg px-2 py-2 text-[13px] font-medium text-slate-300 transition-colors hover:bg-navy-800 hover:text-slate-100 lg:px-3 lg:text-sm"
               >
                 {link.label}
               </button>
@@ -383,7 +383,7 @@ export function Homepage() {
             </Link>
             <button
               onClick={() => setMenuOpen((open) => !open)}
-              className="btn-ghost !min-h-[44px] !px-2.5 lg:hidden"
+              className="btn-ghost !min-h-[44px] !px-2.5 md:hidden"
               aria-label="Open navigation menu"
               aria-expanded={menuOpen}
             >
@@ -393,7 +393,7 @@ export function Homepage() {
         </nav>
 
         {menuOpen && (
-          <div className="border-t border-slate-800 bg-white px-4 pb-4 pt-2 dark:bg-[#0B1120] lg:hidden">
+          <div className="border-t border-slate-800 bg-white px-4 pb-4 pt-2 dark:bg-[#0B1120] md:hidden">
             <div className="space-y-1">
               {NAV_LINKS.map((link) => (
                 <button
@@ -432,8 +432,8 @@ export function Homepage() {
               Built for Real Shops. <span className="text-emerald-500">Online or Offline.</span>
             </h1>
             <p className="mt-5 max-w-xl text-base text-slate-300 sm:text-lg">
-              UchPOS runs your phones-and-gadgets store end to end — IMEI-level stock, repairs, credit ledgers and
-              Z-reports that keep working when the network does not.
+              The ultimate POS and inventory system for phone, laptop, and repair stores. Track IMEI &amp; serials,
+              manage multi-branch stock, and run sales seamlessly with zero internet required.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
               <Link to="/register" className="btn-primary">
