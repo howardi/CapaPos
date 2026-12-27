@@ -76,7 +76,7 @@ export function InventoryPage() {
   const tabButton = (id: typeof tab, label: string, Icon: typeof Smartphone, short?: string) => (
     <button
       onClick={() => setTab(id)}
-      className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+      className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-medium transition-colors sm:gap-2 sm:px-3 sm:text-sm ${
         tab === id ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
       }`}
     >
@@ -99,7 +99,7 @@ export function InventoryPage() {
         {tabButton('accessories', 'Accessories', Boxes)}
         <button
           onClick={() => setTab('lowstock')}
-          className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+          className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-medium transition-colors sm:gap-2 sm:px-3 sm:text-sm ${
             tab === 'lowstock' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
           }`}
         >
