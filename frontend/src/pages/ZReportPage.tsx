@@ -86,12 +86,14 @@ export function ZReportPage() {
     const gross = completed.reduce((sum, s) => sum + s.total, 0);
     const profit = completed.reduce(
       (sum, s) =>
-        sum + s.items.reduce((acc, i) => acc + (i.unit_price - i.cost_price) * i.qty, 0) - s.discount_amount,
+        sum +
+        s.items.reduce((acc, i) => acc + ((i.unit_price ?? 0) - (i.cost_price ?? 0)) * (i.qty ?? 0), 0) -
+        (s.discount_amount ?? 0),
       0,
     );
     const categoryOf = (type: 'serialized' | 'accessory') =>
       completed.reduce(
-        (sum, s) => sum + s.items.filter((i) => i.type === type).reduce((acc, i) => acc + i.unit_price * i.qty, 0),
+        (sum, s) => sum + s.items.filter((i) => i.type === type).reduce((acc, i) => acc + (i.unit_price ?? 0) * (i.qty ?? 0), 0),
         0,
       );
     const tradeIns = completed.flatMap((s) => s.trade_ins ?? []);
@@ -160,9 +162,9 @@ export function ZReportPage() {
         formatDateTime(sale.created_at),
         sale.sold_by_name ?? '',
         sale.customer_name ?? '',
-        sale.items.filter((i) => i.type === 'serialized').reduce((a, i) => a + i.unit_price * i.qty, 0).toFixed(2),
-        sale.items.filter((i) => i.type === 'accessory').reduce((a, i) => a + i.unit_price * i.qty, 0).toFixed(2),
-        sale.discount_amount.toFixed(2),
+        sale.items.filter((i) => i.type === 'serialized').reduce((a, i) => a + (i.unit_price ?? 0) * (i.qty ?? 0), 0).toFixed(2),
+        sale.items.filter((i) => i.type === 'accessory').reduce((a, i) => a + (i.unit_price ?? 0) * (i.qty ?? 0), 0).toFixed(2),
+        (sale.discount_amount ?? 0).toFixed(2),
         amount(sale, 'Cash').toFixed(2),
         amount(sale, 'Bank Transfer').toFixed(2),
         amount(sale, 'POS Card').toFixed(2),

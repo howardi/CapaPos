@@ -411,7 +411,7 @@ function ReturnModal({
   const discountShare =
     sale.subtotal > 0
       ? selections.filter((s) => s.selected).reduce((sum, s) => sum + s.item.unit_price * s.item.qty, 0) *
-        (sale.discount_amount / sale.subtotal)
+        (sale.discount_amount ?? 0) / (sale.subtotal ?? 0)
       : 0;
   const netRefund = round2(refundTotal - discountShare);
 

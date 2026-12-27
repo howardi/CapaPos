@@ -62,8 +62,8 @@ export function DashboardPage() {
     todaySales?.reduce(
       (sum, s) =>
         sum +
-        s.items.reduce((acc, i) => acc + (i.unit_price - i.cost_price) * i.qty, 0) -
-        s.discount_amount,
+        s.items.reduce((acc, i) => acc + ((i.unit_price ?? 0) - (i.cost_price ?? 0)) * (i.qty ?? 0), 0) -
+        (s.discount_amount ?? 0),
       0,
     ) ?? 0;
   const repairPartsCogsToday =
