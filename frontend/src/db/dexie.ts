@@ -45,7 +45,21 @@ import type {
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { builtInTemplates } from '../lib/receiptTemplates';
 import { defaultPosCustomerTypes } from '../lib/customerTypes';
-import { diffRecords, docUpdatedAt, recordIdFor, SYNC_COLLECTIONS as SYNC_TABLE_NAMES } from '../lib/syncConflicts';
+import {
+  diffRecords,
+  docUpdatedAt,
+  recordIdFor,
+  SYNC_COLLECTIONS as SYNC_TABLE_NAMES,
+} from '../lib/syncConflicts';
+import {
+  phoneKey,
+  type ImportKind,
+  type ImportedCustomer,
+  type ImportedProduct,
+  type ImportedSupplier,
+  type ImportedUnit,
+  type ImportRow,
+} from '../lib/dataImport';
 import { localDateKey, nowIso, receiptNo, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
@@ -241,10 +255,17 @@ export function computeTotals(
 }
 
 /**
- * Trade price for a customer tier. Derived from cost plus the shop's wholesale
- * margin and capped at the retail price, so a dealer line can never exceed list.
+ * Trade price for a customer tier. The owner's own trade figure wins when the product
+ * carries one; otherwise it is derived from cost plus the shop's wholesale margin. Both
+ * are capped at the retail price, so a dealer line can never exceed list.
  */
-export function wholesalePrice(costPrice: number, sellingPrice: number, marginPct: number): number {
+export function wholesalePrice(
+  costPrice: number,
+  sellingPrice: number,
+  marginPct: number,
+  explicit?: number,
+): number {
+  if (explicit && explicit > 0) return round2(Math.min(explicit, sellingPrice));
   if (costPrice <= 0) return round2(sellingPrice * 0.9);
   const margin = Math.max(Math.min(marginPct, 100), 0);
   return round2(Math.min(costPrice * (1 + margin / 100), sellingPrice));
@@ -2347,7 +2368,7 @@ export async function listPartyBalances(): Promise<PartyBalance[]> {
       direction: payable ? 'payable' : 'receivable',
       party_name: credit.vendor_name,
       party_phone: credit.vendor_phone,
-      reference: 'Items collected',
+      reference: credit.is_opening_balance ? 'Opening balance' : 'Items collected',
       branch_id: credit.branch_id,
       bill_total: round2(amount + credit.amount_paid),
       paid_so_far: round2(credit.amount_paid),
@@ -3246,4 +3267,416 @@ export async function restoreBackup(raw: unknown): Promise<void> {
       ]);
     },
   );
+}
+
+/* ---------------------------------- bulk data import ---------------------------------- */
+
+export type ImportMode = 'skip' | 'update';
+
+export interface ImportOutcome {
+  added: number;
+  updated: number;
+  skipped: number;
+  /** Products or devices whose on-hand figure moved through the stock ledger. */
+  restocked: number;
+  /** Opening balances that became a real receivable or payable. */
+  receivables: number;
+  payables: number;
+}
+
+/** Marks the ledger rows an import creates, so a re-import cannot double them up. */
+const IMPORT_OPENING_NOTE = 'Imported opening balance';
+
+/** Ledger movements come from a sheet correcting a count, not from an opening balance. */
+const IMPORT_LEDGER_NOTE = 'Bulk import stock correction';
+
+function emptyOutcome(): ImportOutcome {
+  return { added: 0, updated: 0, skipped: 0, restocked: 0, receivables: 0, payables: 0 };
+}
+
+function dueInDays(days: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+async function importProductRows(
+  rows: ImportRow[],
+  mode: ImportMode,
+  branchId: string,
+  out: ImportOutcome,
+): Promise<void> {
+  await db.transaction('rw', [db.products, db.stock_ledger, db.sync_queue], async () => {
+    for (const row of rows) {
+      const record = row.record as ImportedProduct;
+      const existing = row.existingId ? await db.products.get(row.existingId) : undefined;
+      const ts = nowIso();
+      if (!existing) {
+        const product: Product = { ...record, id: uuid(), branch_id: branchId, created_at: ts, updated_at: ts };
+        await db.products.put(product);
+        await enqueue('product', 'create', { ...product });
+        out.added += 1;
+        continue;
+      }
+      if (mode === 'skip') {
+        out.skipped += 1;
+        continue;
+      }
+      // Never let an imported count undo stock that has already been sold.
+      const wanted = record.quantity_on_hand;
+      const applied = wanted < 0 ? existing.quantity_on_hand : wanted;
+      const updated: Product = {
+        ...existing,
+        ...record,
+        quantity_on_hand: applied,
+        id: existing.id,
+        branch_id: existing.branch_id,
+        created_at: existing.created_at,
+        updated_at: ts,
+      };
+      await db.products.put(updated);
+      // The server ignores quantity_on_hand on a product update, so the movement is
+      // carried by a ledger entry instead — the only path the sync model accepts.
+      await enqueue('product', 'update', { ...updated });
+      const change = round2(applied - existing.quantity_on_hand);
+      if (change !== 0) {
+        const entry: StockLedgerEntry = {
+          id: uuid(),
+          product_id: existing.id,
+          change,
+          reason: 'adjustment',
+          reference: IMPORT_LEDGER_NOTE,
+          branch_id: existing.branch_id,
+          created_at: ts,
+        };
+        await db.stock_ledger.put(entry);
+        await enqueue('stock_ledger', 'adjust', { ...entry });
+        out.restocked += 1;
+      }
+      out.updated += 1;
+    }
+  });
+}
+
+async function importUnitRows(
+  rows: ImportRow[],
+  mode: ImportMode,
+  branchId: string,
+  out: ImportOutcome,
+): Promise<void> {
+  const created: SerializedUnit[] = [];
+  await db.transaction('rw', [db.serialized_units, db.sync_queue], async () => {
+    for (const row of rows) {
+      const record = row.record as ImportedUnit;
+      const existing = row.existingId ? await db.serialized_units.get(row.existingId) : undefined;
+      const ts = nowIso();
+      if (!existing) {
+        created.push({
+          ...record,
+          id: uuid(),
+          status: 'in_stock',
+          branch_id: branchId,
+          created_at: ts,
+          updated_at: ts,
+        });
+        out.added += 1;
+        continue;
+      }
+      if (mode === 'skip') {
+        out.skipped += 1;
+        continue;
+      }
+      // A device that has been sold or transferred keeps its history; only its prices and
+      // condition notes are corrected by the sheet.
+      const updated: SerializedUnit = {
+        ...existing,
+        brand: record.brand,
+        model: record.model,
+        storage: record.storage,
+        ram: record.ram,
+        color: record.color,
+        imei_2: record.imei_2,
+        serial_number: record.serial_number,
+        condition: record.condition,
+        battery_health_pct: record.battery_health_pct,
+        carrier_lock_status: record.carrier_lock_status,
+        cost_price: record.cost_price,
+        selling_price: record.selling_price,
+        warranty_months: record.warranty_months,
+        updated_at: ts,
+      };
+      await db.serialized_units.put(updated);
+      await enqueue('serialized_unit', 'update', { ...updated });
+      out.updated += 1;
+    }
+    if (created.length > 0) {
+      await db.serialized_units.bulkPut(created);
+      for (const unit of created) await enqueue('serialized_unit', 'create', { ...unit });
+    }
+  });
+}
+
+async function openReceivable(
+  customer: Customer,
+  amount: number,
+  dueDate: string | undefined,
+  branchId: string,
+  actorId: string,
+  actorName: string,
+  settings: StoreSettings,
+): Promise<boolean> {
+  const already = await db.credit_accounts
+    .filter((account) => account.is_opening_balance === true && account.customer_id === customer.id)
+    .count();
+  if (already > 0) return false;
+  const ts = nowIso();
+  const account: CreditAccount = {
+    id: uuid(),
+    sale_id: '',
+    is_opening_balance: true,
+    customer_id: customer.id,
+    customer_name: customer.name,
+    customer_phone: customer.phone ?? '',
+    total_amount: round2(amount),
+    down_payment_amount: 0,
+    waived_amount: 0,
+    remaining_balance: round2(amount),
+    installment_plan: 'Custom',
+    due_date: dueDate || dueInDays(30),
+    payment_status: 'partial',
+    created_by: actorId,
+    created_by_name: actorName,
+    branch_id: branchId,
+    currency_code: settings.currency_code ?? 'NGN',
+    currency_symbol: settings.currency_symbol || '₦',
+    created_at: ts,
+    updated_at: ts,
+  };
+  await db.credit_accounts.put(account);
+  await enqueue('credit_account', 'create', { ...account });
+  return true;
+}
+
+async function importCustomerRows(
+  rows: ImportRow[],
+  mode: ImportMode,
+  branchId: string,
+  actorId: string,
+  actorName: string,
+  out: ImportOutcome,
+): Promise<void> {
+  // Read the currency stamps before opening the transaction: touching db.settings inside
+  // a scoped write transaction throws, because that object store is not part of it.
+  const settings = await ensureSettings();
+  await db.transaction(
+    'rw',
+    [db.customers, db.credit_accounts, db.sync_queue],
+    async () => {
+      for (const row of rows) {
+        const { opening_balance, due_date, ...fields } = row.record as ImportedCustomer;
+        const existing = row.existingId ? await db.customers.get(row.existingId) : undefined;
+        const ts = nowIso();
+        if (!existing) {
+          const customer: Customer = {
+            ...fields,
+            customer_type: fields.customer_type ?? 'walk_in',
+            credit_limit: round2(fields.credit_limit ?? 0),
+            id: uuid(),
+            created_at: ts,
+            updated_at: ts,
+          };
+          await db.customers.put(customer);
+          await enqueue('customer', 'create', { ...customer });
+          out.added += 1;
+          if (opening_balance && opening_balance > 0) {
+            if (await openReceivable(customer, opening_balance, due_date, branchId, actorId, actorName, settings)) {
+              out.receivables += 1;
+            }
+          }
+          continue;
+        }
+        if (mode === 'skip') {
+          out.skipped += 1;
+          continue;
+        }
+        // Blank cells in the sheet must not erase what the shop already knows.
+        const merged: Customer = {
+          ...existing,
+          name: fields.name || existing.name,
+          ...(fields.phone ? { phone: fields.phone } : {}),
+          ...(fields.email ? { email: fields.email } : {}),
+          ...(fields.address ? { address: fields.address } : {}),
+          ...(fields.company_name ? { company_name: fields.company_name } : {}),
+          ...(fields.customer_type ? { customer_type: fields.customer_type } : {}),
+          ...(fields.default_price_tier ? { default_price_tier: fields.default_price_tier } : {}),
+          ...(fields.notes ? { notes: fields.notes } : {}),
+          credit_limit: fields.credit_limit ? round2(fields.credit_limit) : existing.credit_limit ?? 0,
+          id: existing.id,
+          created_at: existing.created_at,
+          updated_at: ts,
+        };
+        await db.customers.put(merged);
+        await enqueue('customer', 'update', { ...merged });
+        out.updated += 1;
+        if (opening_balance && opening_balance > 0) {
+          if (await openReceivable(merged, opening_balance, due_date, branchId, actorId, actorName, settings)) {
+            out.receivables += 1;
+          }
+        }
+      }
+    },
+  );
+}
+
+async function openPayable(
+  supplier: Supplier,
+  amount: number,
+  actorId: string,
+  actorName: string,
+): Promise<boolean> {
+  const key = phoneKey(supplier.phone);
+  const already = await db.vendor_credits
+    .filter(
+      (credit) =>
+        credit.is_opening_balance === true &&
+        (key ? phoneKey(credit.vendor_phone) === key : credit.vendor_name === supplier.name),
+    )
+    .count();
+  if (already > 0) return false;
+  const ts = nowIso();
+  const value = round2(amount);
+  // Goods the shop took and has not paid for is exactly what an opening payable means,
+  // so it enters the two-way ledger that way rather than as a second kind of debt.
+  const record: VendorCredit = {
+    id: uuid(),
+    branch_id: supplier.branch_id,
+    vendor_name: supplier.name,
+    vendor_phone: supplier.phone,
+    direction: 'collected_by_us',
+    item_we_collected: {
+      item_type: 'accessory',
+      item_name: IMPORT_OPENING_NOTE,
+      condition: 'n/a',
+      quantity: 1,
+      unit_cost: value,
+      total_value: value,
+    },
+    deposit_amount: 0,
+    amount_paid: 0,
+    net_balance: round2(0 - value - 0),
+    date_collected: ts,
+    status: 'unpaid',
+    notes: IMPORT_OPENING_NOTE,
+    recorded_by: actorId,
+    recorded_by_name: actorName,
+    is_opening_balance: true,
+    created_at: ts,
+    updated_at: ts,
+  };
+  await db.vendor_credits.put(record);
+  await enqueue('vendor_credit', 'create', { ...record });
+  return true;
+}
+
+async function importSupplierRows(
+  rows: ImportRow[],
+  mode: ImportMode,
+  branchId: string,
+  actorId: string,
+  actorName: string,
+  out: ImportOutcome,
+): Promise<void> {
+  await db.transaction(
+    'rw',
+    [db.suppliers, db.vendor_credits, db.sync_queue],
+    async () => {
+      for (const row of rows) {
+        const { opening_payable, ...fields } = row.record as ImportedSupplier;
+        const existing = row.existingId ? await db.suppliers.get(row.existingId) : undefined;
+        const ts = nowIso();
+        if (!existing) {
+          const supplier: Supplier = {
+            id: uuid(),
+            branch_id: branchId,
+            name: fields.name,
+            phone: fields.phone,
+            ...(fields.email ? { email: fields.email } : {}),
+            ...(fields.address ? { address: fields.address } : {}),
+            ...(fields.specialty ? { specialty: fields.specialty } : {}),
+            ...(fields.notes ? { notes: fields.notes } : {}),
+            created_at: ts,
+            updated_at: ts,
+          };
+          await db.suppliers.put(supplier);
+          await enqueue('supplier', 'create', { ...supplier });
+          out.added += 1;
+          if (opening_payable && opening_payable > 0) {
+            if (await openPayable(supplier, opening_payable, actorId, actorName)) out.payables += 1;
+          }
+          continue;
+        }
+        if (mode === 'skip') {
+          out.skipped += 1;
+          continue;
+        }
+        const merged: Supplier = {
+          ...existing,
+          name: fields.name || existing.name,
+          phone: fields.phone || existing.phone,
+          ...(fields.email ? { email: fields.email } : {}),
+          ...(fields.address ? { address: fields.address } : {}),
+          ...(fields.specialty ? { specialty: fields.specialty } : {}),
+          ...(fields.notes ? { notes: fields.notes } : {}),
+          id: existing.id,
+          created_at: existing.created_at,
+          updated_at: ts,
+        };
+        await db.suppliers.put(merged);
+        await enqueue('supplier', 'update', { ...merged });
+        out.updated += 1;
+        if (opening_payable && opening_payable > 0) {
+          if (await openPayable(merged, opening_payable, actorId, actorName)) out.payables += 1;
+        }
+      }
+    },
+  );
+}
+
+/**
+ * Writes a mapped sheet into the local store in one transaction per kind, queueing every
+ * row for Atlas. Nothing here needs the network: an offline till imports into IndexedDB
+ * and the outbox drains when it reconnects.
+ */
+export async function runDataImport(opts: {
+  kind: ImportKind;
+  rows: ImportRow[];
+  mode: ImportMode;
+  branchId: string;
+  actorId: string;
+  actorName: string;
+  source: string;
+}): Promise<ImportOutcome> {
+  const rows = opts.rows.filter((row) => row.ok);
+  const out = emptyOutcome();
+  if (opts.kind === 'accessory') {
+    await importProductRows(rows, opts.mode, opts.branchId, out);
+  } else if (opts.kind === 'serialized') {
+    await importUnitRows(rows, opts.mode, opts.branchId, out);
+  } else if (opts.kind === 'customer') {
+    await importCustomerRows(rows, opts.mode, opts.branchId, opts.actorId, opts.actorName, out);
+  } else {
+    await importSupplierRows(rows, opts.mode, opts.branchId, opts.actorId, opts.actorName, out);
+  }
+  if (out.added + out.updated + out.receivables + out.payables > 0) {
+    await logAudit({
+      action: 'data_imported',
+      entity_type: opts.kind,
+      entity_id: '',
+      after: { ...out, mode: opts.mode },
+      reason: `Imported ${rows.length} row${rows.length === 1 ? '' : 's'} from ${opts.source}`,
+      actorId: opts.actorId,
+      actorName: opts.actorName,
+    });
+  }
+  return out;
 }

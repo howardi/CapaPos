@@ -1,10 +1,15 @@
+import csv
+import io
 import json
 import logging
+import re
 import time
 import uuid
 from html import escape
 from typing import Any
+from urllib.parse import urlencode, urlparse
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -20,6 +25,10 @@ router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
+# The share-link proxy only ever talks to Google. Without this allow-list a caller
+# could point the endpoint at an internal address and use the server as a proxy.
+SHEET_FETCH_HOSTS = {"docs.google.com", "sheets.google.com", "content.google.com"}
+
 # OAuth state registry: only used to validate the redirect round-trip. The OAuth
 # token itself is stored in a private server-side collection (db.google_token)
 # keyed by tenant, and is NEVER part of the synced settings doc that gets pulled
@@ -29,6 +38,10 @@ _oauth_states: dict[str, tuple[str, float]] = {}
 
 class GSheetsRequest(BaseModel):
     sheet_id: str | None = None
+
+
+class SheetFetchRequest(BaseModel):
+    url: str
 
 
 def _is_configured() -> bool:
@@ -120,6 +133,54 @@ async def _linked_sheet_id(db, tenant_id: str, requested: str | None) -> str:
             detail="No linked Google Sheet. Export once to create one, or set the Sheet ID in Settings.",
         )
     return sheet_id
+
+
+def _google_csv_url(raw_url: str) -> str | None:
+    """
+    Turn any Google Sheets address (share/edit/direct link) into a CSV export URL on an
+    allowed host, or None when it is not a sheet link. Returning None is what keeps the
+    proxy from ever being asked for a host outside SHEET_FETCH_HOSTS.
+    """
+    value = raw_url.strip()
+    if not value:
+        return None
+    parsed = urlparse(value if re.match(r"^https?://", value, re.I) else f"https://{value}")
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in SHEET_FETCH_HOSTS:
+        return None
+    match = re.search(r"spreadsheets/d/([a-zA-Z0-9_-]+)", parsed.path)
+    if not match:
+        # Already a CSV export endpoint on an allowed host — pass it through untouched.
+        return value if re.search(r"format=csv|out:csv|output=csv", parsed.query + parsed.path, re.I) else None
+    gid = re.search(r"(?:^|[&#?])gid=([0-9]+)", f"{parsed.fragment}&{parsed.query}")
+    query = {"format": "csv", "gid": gid.group(1) if gid else "0"}
+    return f"https://docs.google.com/spreadsheets/d/{match.group(1)}/export?{urlencode(query)}"
+
+
+def _csv_tabs(text: str, name: str) -> list[dict[str, Any]]:
+    """Parse one CSV body into the {name, headers, rows} shape the import wizard expects."""
+    records = [row for row in csv.reader(io.StringIO(text, newline="")) if any(str(c).strip() for c in row)]
+    if len(records) < 2:
+        return []
+    headers = [str(h).strip().lower() for h in records[0]]
+    rows: list[list[str]] = []
+    for raw in records[1:]:
+        row = [""] * len(headers)
+        for i, value in enumerate(raw[: len(headers)]):
+            row[i] = "" if value is None else str(value).strip()
+        if any(row):
+            rows.append(row)
+    if not rows:
+        return []
+    return [{"name": name, "headers": headers, "rows": rows}]
+
+
+def _sheet_name_from(body: httpx.Response, fallback: str) -> str:
+    disposition = body.headers.get("content-disposition", "")
+    match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', disposition, re.I)
+    if not match:
+        return fallback
+    name = match.group(1).strip().rsplit(".", 1)[0]
+    return name[:60] or fallback
 
 
 async def _build_export_tabs(db, user: dict[str, Any], tenant_id: str) -> list[tuple[str, list[list[Any]]]]:
@@ -318,7 +379,7 @@ async def google_sheets_export(
                 sheet_id = None
         if not sheet_id:
             try:
-                sheet_id = await _linked_sheet_id(db, None)
+                sheet_id = await _linked_sheet_id(db, tenant_id, None)
                 service.spreadsheets().get(
                     spreadsheetId=sheet_id, fields="spreadsheetId"
                 ).execute()
@@ -373,23 +434,23 @@ async def google_sheets_import(
     user: dict[str, Any] = Depends(require_roles("store_manager", "owner_admin")),
 ) -> dict:
     db = get_db()
-    service = await _sheets_service(db)
+    tenant_id = await resolve_tenant_id(db, user)
+    service = await _sheets_service(db, tenant_id)
     try:
-        sheet_id = await _linked_sheet_id(db, (body.sheet_id if body else None))
+        sheet_id = await _linked_sheet_id(db, tenant_id, body.sheet_id if body else None)
         meta = (
             service.spreadsheets()
             .get(spreadsheetId=sheet_id, fields="sheets.properties.title")
             .execute()
         )
-        titles = [s["properties"]["title"] for s in meta.get("sheets", [])]
-        wanted = [t for t in ("Serialized Units", "Accessories") if t in titles]
-        if not wanted:
+        titles = [s["properties"]["title"] for s in meta.get("sheets", [])][:12]
+        if not titles:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="The linked sheet has no 'Serialized Units' or 'Accessories' tab.",
+                detail="The linked spreadsheet has no tabs to read.",
             )
         tabs: list[dict[str, Any]] = []
-        for title in wanted:
+        for title in titles:
             result = (
                 service.spreadsheets()
                 .values()
@@ -411,7 +472,13 @@ async def google_sheets_import(
                     row[i] = "" if cell is None else str(cell).strip()
                 if any(row):
                     rows.append(row)
-            tabs.append({"name": title, "headers": headers, "rows": rows})
+            if rows:
+                tabs.append({"name": title, "headers": headers, "rows": rows})
+        if not tabs:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="None of the tabs in the linked sheet have rows under their header.",
+            )
         return {"spreadsheet_id": sheet_id, "tabs": tabs}
     except HTTPException:
         raise
@@ -421,3 +488,66 @@ async def google_sheets_import(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Google Sheets import failed: {exc}",
         )
+
+
+@router.post("/sheets/fetch")
+async def sheets_fetch(
+    body: SheetFetchRequest,
+    user: dict[str, Any] = Depends(require_roles("store_manager", "owner_admin")),
+) -> dict:
+    """
+    Server-side read of a link-shared sheet. Google's CSV endpoints send no CORS
+    headers, so a browser cannot fetch them directly and the PWA has to come here.
+    """
+    target = _google_csv_url(body.url)
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That is not a Google Sheets link. Copy the address from the browser bar of the sheet.",
+        )
+    try:
+        # trust_env=False: a malformed NO_PROXY/HTTP_PROXY on the host would otherwise turn
+        # this into a 500, and a proxy has no business sitting between us and Google's CSV.
+        async with httpx.AsyncClient(timeout=25, follow_redirects=True, trust_env=False) as client:
+            response = await client.get(target)
+    except httpx.HTTPError as exc:
+        logger.warning("Google sheet fetch failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not reach Google right now. Check your connection and try again.",
+        )
+    # A redirect that leaves the allow-list would turn this endpoint into an open proxy.
+    if urlparse(str(response.url)).hostname not in SHEET_FETCH_HOSTS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That link leaves Google, so it cannot be read here.",
+        )
+    if response.status_code == 401:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Google refused the request. On the sheet click Share → Anyone with the link → Viewer, then try again.",
+        )
+    if response.status_code == 404:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No sheet at that address. Check the link — it must point at one tab of one spreadsheet.",
+        )
+    if response.status_code >= 300:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Google answered {response.status_code} for that sheet.",
+        )
+    text = response.text
+    if text.lstrip()[:1] == "<":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Google returned a sign-in page instead of data. On the sheet click "
+            "Share → Anyone with the link → Viewer, then try again.",
+        )
+    tabs = _csv_tabs(text, _sheet_name_from(response, "Sheet 1"))
+    if not tabs:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That sheet has no rows under the header. Share a link to one tab of the sheet.",
+        )
+    return {"tabs": tabs}

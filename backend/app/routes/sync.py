@@ -578,6 +578,54 @@ async def _apply_credit_payment(
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
+async def _apply_credit_account_create(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    """
+    An imported opening balance is a debt that predates any sale, so it arrives as its own
+    event with a blank sale_id instead of riding along inside a sale payload.
+    """
+    account_id = payload.get("id")
+    if not account_id:
+        return _conflict(event.client_event_id, "Credit account is missing 'id'")
+    tenant_id = await resolve_tenant_id(db, user)
+    existing = await db.credit_accounts.find_one({"_id": account_id})
+    if existing is not None and existing.get("tenant_id") != tenant_id:
+        return _conflict(event.client_event_id, "Refused: that credit account belongs to another store")
+
+    total = float(payload.get("total_amount") or 0)
+    down = float(payload.get("down_payment_amount") or 0)
+    paid = 0.0
+    cursor = db.credit_payments.find({"account_id": account_id, "tenant_id": tenant_id})
+    async for payment in cursor:
+        paid += float(payment.get("amount") or 0)
+    remaining = max(0.0, round(total - down - paid, 2))
+    doc = {
+        **payload,
+        "_id": account_id,
+        "id": account_id,
+        "tenant_id": tenant_id,
+        "remaining_balance": remaining,
+        "payment_status": "paid_off" if remaining <= 0 else "partial",
+        "updated_at": payload.get("updated_at") or now_iso(),
+    }
+    try:
+        await db.credit_accounts.replace_one({"_id": account_id}, doc, upsert=True)
+    except DuplicateKeyError:
+        return _conflict(event.client_event_id, "Duplicate credit account (sale already has an account)")
+    await log_audit(
+        db, user, "credit_account_opened", "credit_account", account_id,
+        after={
+            "sale_id": payload.get("sale_id") or "",
+            "total_amount": total,
+            "remaining_balance": remaining,
+            "customer_name": payload.get("customer_name") or "",
+        },
+        reason="Imported opening balance" if payload.get("is_opening_balance") else "",
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
 async def _apply_credit_account_update(
     db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
 ) -> SyncPushResult:
@@ -1062,6 +1110,8 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_stock_ledger(db, event, payload, user)
             elif event.entity_type == "credit_payment" and event.action == "create":
                 result = await _apply_credit_payment(db, event, payload, user)
+            elif event.entity_type == "credit_account" and event.action == "create":
+                result = await _apply_credit_account_create(db, event, payload, user)
             elif event.entity_type == "credit_account" and event.action == "update":
                 result = await _apply_credit_account_update(db, event, payload, user)
             elif event.entity_type == "vendor_credit" and event.action in ("create", "update"):

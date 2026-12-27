@@ -121,6 +121,8 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
 interface CartRow extends SaleItem {
   cart_key: string;
   catalog_price: number;
+  /** Owner's trade price from the price list, when the product carries one. */
+  wholesale_price?: number;
   /** True while the line price comes from the customer's wholesale tier. */
   tier_priced?: boolean;
 }
@@ -387,8 +389,10 @@ export function PosPage() {
   const creditLimit = activeCustomer?.credit_limit ?? 0;
   const creditHeadroom = round2(creditLimit - outstandingCredit);
 
-  function suggestedUnitPrice(costPrice: number, catalogPrice: number): number {
-    return priceTier === 'wholesale' ? wholesalePrice(costPrice, catalogPrice, wholesaleMargin) : catalogPrice;
+  function suggestedUnitPrice(costPrice: number, catalogPrice: number, explicit?: number): number {
+    return priceTier === 'wholesale'
+      ? wholesalePrice(costPrice, catalogPrice, wholesaleMargin, explicit)
+      : catalogPrice;
   }
 
   // Running-account buyers get the installment toggle pre-armed; a type that forbids credit clears it.
@@ -410,7 +414,7 @@ export function PosPage() {
       const next = current.map((row) => {
         if (!row.tier_priced && row.unit_price !== row.catalog_price) return row;
         const target = priceTier === 'wholesale'
-          ? wholesalePrice(row.cost_price, row.catalog_price, wholesaleMargin)
+          ? wholesalePrice(row.cost_price, row.catalog_price, wholesaleMargin, row.wholesale_price)
           : row.catalog_price;
         if (target === row.unit_price && !row.tier_priced) return row;
         changed = true;
@@ -440,7 +444,7 @@ export function PosPage() {
       toast('error', 'This device is already in the cart');
       return;
     }
-    const suggested = suggestedUnitPrice(item.cost_price, item.catalog_price);
+    const suggested = suggestedUnitPrice(item.cost_price, item.catalog_price, item.wholesale_price);
     const priced: Omit<CartRow, 'cart_key'> = {
       ...item,
       unit_price: suggested,
@@ -536,6 +540,7 @@ export function PosPage() {
         unit_price: exactProduct.selling_price,
         cost_price: exactProduct.cost_price,
         catalog_price: exactProduct.selling_price,
+        wholesale_price: exactProduct.wholesale_price,
       });
     } else if (unitResults && unitResults.length > 0) {
       const unit = unitResults[0];
@@ -561,6 +566,7 @@ export function PosPage() {
         unit_price: product.selling_price,
         cost_price: product.cost_price,
         catalog_price: product.selling_price,
+        wholesale_price: product.wholesale_price,
       });
     }
   }
@@ -620,7 +626,15 @@ export function PosPage() {
     }
     try {
       const sale = await checkoutSale({
-        items: cart.map(({ cart_key: _cartKey, catalog_price: _catalogPrice, tier_priced: _tierPriced, ...item }) => item),
+        items: cart.map(
+          ({
+            cart_key: _cartKey,
+            catalog_price: _catalogPrice,
+            wholesale_price: _wholesalePrice,
+            tier_priced: _tierPriced,
+            ...item
+          }) => item,
+        ),
         discountType,
         discountValue: Number(discountValue) || 0,
         payments: payments.map((p) => ({ ...p })),
@@ -1209,6 +1223,7 @@ export function PosPage() {
                       unit_price: product.selling_price,
                       cost_price: product.cost_price,
                       catalog_price: product.selling_price,
+                      wholesale_price: product.wholesale_price,
                     })
                   }
                 >
@@ -1358,6 +1373,7 @@ export function PosPage() {
                               unit_price: product.selling_price,
                               cost_price: product.cost_price,
                               catalog_price: product.selling_price,
+                              wholesale_price: product.wholesale_price,
                             })
                           }
                         >

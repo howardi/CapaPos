@@ -594,6 +594,78 @@ async def run() -> int:
             str([p["id"] for p in pull_a["creditor_payments"]]),
         )
 
+        # ---------- imported opening balances + the sheet proxy ----------
+        open_a, open_a2 = uid("ca"), uid("ca")
+        res_open = await push(client_a, [event("credit_account", "create", {
+            "id": open_a, "sale_id": "", "is_opening_balance": True,
+            "customer_id": uid("cus"), "customer_name": "Carried Over", "customer_phone": "+2348030000001",
+            "total_amount": 150000, "down_payment_amount": 0, "waived_amount": 0,
+            "remaining_balance": 150000, "installment_plan": "Custom", "due_date": ts()[:10],
+            "payment_status": "partial", "branch_id": "MAIN", "created_at": ts(), "updated_at": ts(),
+        })])
+        check("A can carry in an opening receivable", list(res_open.values())[0]["status"] == "applied", str(list(res_open.values())))
+        res_open2 = await push(client_a, [event("credit_account", "create", {
+            "id": open_a2, "sale_id": "", "is_opening_balance": True,
+            "customer_name": "Second Carry-Over", "total_amount": 90000, "down_payment_amount": 0,
+            "remaining_balance": 90000, "payment_status": "partial", "branch_id": "MAIN",
+            "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "a second blank-sale account is not a duplicate",
+            list(res_open2.values())[0]["status"] == "applied",
+            str(list(res_open2.values())),
+        )
+        res_open_b = await push(client_b, [event("credit_account", "create", {
+            "id": uid("ca"), "sale_id": "", "is_opening_balance": True,
+            "customer_name": "B's Carry-Over", "total_amount": 40000, "down_payment_amount": 0,
+            "remaining_balance": 40000, "payment_status": "partial", "branch_id": "MAIN",
+            "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "another store may carry in its own blank-sale account",
+            list(res_open_b.values())[0]["status"] == "applied",
+            str(list(res_open_b.values())),
+        )
+        sale_ref = uid("sal")
+        await push(client_a, [event("credit_account", "create", {
+            "id": uid("ca"), "sale_id": sale_ref, "customer_name": "On-credit sale",
+            "total_amount": 70000, "down_payment_amount": 10000, "remaining_balance": 60000,
+            "payment_status": "partial", "branch_id": "MAIN", "created_at": ts(), "updated_at": ts(),
+        })])
+        res_dup_sale = await push(client_a, [event("credit_account", "create", {
+            "id": uid("ca"), "sale_id": sale_ref, "customer_name": "Rival account",
+            "total_amount": 1, "down_payment_amount": 0, "remaining_balance": 1,
+            "payment_status": "partial", "branch_id": "MAIN", "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "one sale still gets only one credit account",
+            list(res_dup_sale.values())[0]["status"] == "conflict",
+            str(list(res_dup_sale.values())),
+        )
+        check(
+            "the opening balance is recomputed server-side",
+            abs(float((await db.credit_accounts.find_one({"_id": open_a}))["remaining_balance"]) - 150000) < 0.01,
+        )
+        pull_open = await pull(client_a)
+        check(
+            "opening receivables come back on pull",
+            any(a["id"] == open_a and a.get("is_opening_balance") for a in pull_open["credit_accounts"]),
+            str([a.get("id") for a in pull_open["credit_accounts"]]),
+        )
+        check(
+            "B never sees A's carried-over debt",
+            all(a["id"] != open_a for a in (await pull(client_b))["credit_accounts"]),
+        )
+
+        non_google = await client_a.post("/api/integrations/sheets/fetch", json={"url": "http://169.254.169.254/latest/meta-data"})
+        check("the sheet proxy refuses non-Google hosts", non_google.status_code == 400, str(non_google.status_code))
+        lookalike = await client_a.post("/api/integrations/sheets/fetch", json={"url": "https://docs.google.com.evil.com/spreadsheets/d/x/edit"})
+        check("a lookalike host is refused too", lookalike.status_code == 400, str(lookalike.status_code))
+        not_sheet = await client_a.post("/api/integrations/sheets/fetch", json={"url": "https://docs.google.com/document/d/x/edit"})
+        check("a non-sheet Google link is refused", not_sheet.status_code == 400, str(not_sheet.status_code))
+        anon_sheet = await client.post("/api/integrations/sheets/fetch", json={"url": "https://docs.google.com/spreadsheets/d/x/edit"})
+        check("the sheet proxy needs a token", anon_sheet.status_code in (401, 403), str(anon_sheet.status_code))
+
         # ---------- auth walls ----------
         anon = await client.get("/api/sync/pull")
         check("pull without a token is refused", anon.status_code in (401, 403), str(anon.status_code))

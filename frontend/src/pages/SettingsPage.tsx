@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CreditCard, Download, Eraser, KeyRound, LayoutTemplate, LogOut, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { CreditCard, Download, Eraser, FileUp, KeyRound, LayoutTemplate, LogOut, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { db, exportBackup, listCachedAuthProfiles, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
+import { IMPORT_KINDS, downloadTemplate, type ImportKind } from '../lib/dataImport';
 import { formatDateTime, uuid } from '../lib/utils';
 import { api } from '../services/api';
 import { dialCodeForCurrency } from '../lib/whatsapp';
@@ -13,6 +14,7 @@ import { useToast } from '../context/ToastContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { Modal } from '../components/Modal';
+import { DataImportModal } from '../components/DataImportModal';
 import { ReceiptView } from '../components/ReceiptView';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 import { ResponsiveTable } from '../components/ResponsiveTable';
@@ -94,6 +96,7 @@ export function SettingsPage() {
         <div className="space-y-4">
           <StoreSettingsForm />
           <DeviceAuthCard />
+          <DataImportCard />
           <BackupCard />
         </div>
       ) : tab === 'printing' ? (
@@ -936,6 +939,61 @@ function CustomerTypesForm() {
         </button>
       </div>
     </form>
+  );
+}
+
+function DataImportCard() {
+  const { user } = useAuth();
+  const [wizardKind, setWizardKind] = useState<ImportKind | null>(null);
+
+  if (user!.role === 'cashier') return null;
+
+  return (
+    <>
+      <div className="card space-y-4 p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold text-slate-200">Data Import &amp; Export</h3>
+            <p className="text-xs text-slate-400">
+              Load devices, products, customers and suppliers from an Excel/CSV file or a shared Google Sheet. Files
+              parse entirely on this device, so import works with no connection — rows save locally and queue for the
+              cloud. Download a blank template first to get the column names right.
+            </p>
+          </div>
+          <Link to="/import-export" className="btn-secondary">
+            <FileUp className="h-4 w-4" /> Export &amp; linked sheets
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {IMPORT_KINDS.map((kind) => (
+            <div key={kind.value} className="rounded-lg border border-navy-700 bg-navy-800/60 p-3">
+              <div className="text-xs font-medium text-slate-200">{kind.label}</div>
+              <div className="mt-0.5 text-[11px] text-slate-500">{kind.blurb}</div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button className="btn-primary !py-1 text-[11px]" onClick={() => setWizardKind(kind.value)}>
+                  <Upload className="h-3.5 w-3.5" /> Import
+                </button>
+                <button
+                  className="btn-secondary !py-1 text-[11px]"
+                  onClick={() => downloadTemplate(kind.value, 'xlsx')}
+                >
+                  <Download className="h-3.5 w-3.5" /> .xlsx template
+                </button>
+                <button
+                  className="btn-ghost !py-1 text-[11px]"
+                  onClick={() => downloadTemplate(kind.value, 'csv')}
+                >
+                  <Download className="h-3.5 w-3.5" /> .csv
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {wizardKind && <DataImportModal open defaultKind={wizardKind} onClose={() => setWizardKind(null)} />}
+    </>
   );
 }
 

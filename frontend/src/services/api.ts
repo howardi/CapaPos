@@ -1,3 +1,4 @@
+import type { ParsedTab } from '../lib/dataImport';
 import type {
   BillingTransaction,
   CheckoutInit,
@@ -222,6 +223,18 @@ export const api = {
       { method: 'POST', body: JSON.stringify(sheetId ? { sheet_id: sheetId } : {}) },
       60000,
     );
+  },
+
+  /**
+   * Reads a shared sheet through the server, which Google's CSV endpoints cannot answer to a
+   * browser directly because they send no CORS headers.
+   */
+  googleSheetsFetch(url: string): Promise<ParsedTab[]> {
+    return request<{ tabs: ParsedTab[] }>(
+      '/api/integrations/sheets/fetch',
+      { method: 'POST', body: JSON.stringify({ url }) },
+      30000,
+    ).then((result) => result.tabs);
   },
 
   billingPlans(): Promise<SubscriptionSnapshot> {

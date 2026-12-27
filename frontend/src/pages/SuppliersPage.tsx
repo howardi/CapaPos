@@ -7,6 +7,7 @@ import {
   Building2,
   CheckCircle2,
   FileSpreadsheet,
+  FileUp,
   MessageCircle,
   PackageCheck,
   Pencil,
@@ -40,6 +41,7 @@ import {
 import { phonePlaceholder, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { DataImportModal } from '../components/DataImportModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { StoreHeader } from '../components/StoreHeader';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
@@ -247,6 +249,7 @@ export function SuppliersPage() {
   const [tab, setTab] = useState<'suppliers' | 'orders'>('suppliers');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | POStatus>('all');
+  const [showImport, setShowImport] = useState(false);
 
   const suppliers = useLiveQuery(() => db.suppliers.orderBy('name').toArray(), [], []);
   const orders = useLiveQuery(() => db.purchase_orders.orderBy('created_at').reverse().toArray(), [], []);
@@ -828,23 +831,44 @@ export function SuppliersPage() {
         </div>
         <div className="flex-1" />
         {tab === 'suppliers' ? (
-          <button
-            className="btn-primary"
-            onClick={() => {
-              if (suppliersBlocked) {
-                toast(
-                  'warning',
-                  hardBlocked
-                    ? 'Renew your subscription to add suppliers.'
-                    : 'Suppliers & purchase orders are not included in your current plan. Upgrade to enable them.',
-                );
-                return;
-              }
-              openNewSupplier();
-            }}
-          >
-            <Plus className="h-4 w-4" /> New Supplier
-          </button>
+          <>
+            {isManager && (
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (suppliersBlocked) {
+                    toast(
+                      'warning',
+                      hardBlocked
+                        ? 'Renew your subscription to add suppliers.'
+                        : 'Suppliers & purchase orders are not included in your current plan. Upgrade to enable them.',
+                    );
+                    return;
+                  }
+                  setShowImport(true);
+                }}
+              >
+                <FileUp className="h-4 w-4" /> Import Excel / Sheet
+              </button>
+            )}
+            <button
+              className="btn-primary"
+              onClick={() => {
+                if (suppliersBlocked) {
+                  toast(
+                    'warning',
+                    hardBlocked
+                      ? 'Renew your subscription to add suppliers.'
+                      : 'Suppliers & purchase orders are not included in your current plan. Upgrade to enable them.',
+                  );
+                  return;
+                }
+                openNewSupplier();
+              }}
+            >
+              <Plus className="h-4 w-4" /> New Supplier
+            </button>
+          </>
         ) : (
           <>
             <button className="btn-secondary" onClick={exportOrdersXlsx}>
@@ -1008,6 +1032,10 @@ export function SuppliersPage() {
             )}
           />
         </div>
+      )}
+
+      {showImport && (
+        <DataImportModal open onClose={() => setShowImport(false)} defaultKind="supplier" />
       )}
 
       {/* Supplier modal */}

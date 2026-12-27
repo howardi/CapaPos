@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Phone, Plus, Repeat, Search, UserPlus, Users } from 'lucide-react';
+import { FileUp, Phone, Plus, Repeat, Search, UserPlus, Users } from 'lucide-react';
 import { createCustomer, db, round2, updateCustomer } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { DataImportModal } from '../components/DataImportModal';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
@@ -25,12 +26,13 @@ interface TradeInRow extends TradeInDetail {
 }
 
 export function CustomersPage() {
-  const { settings } = useAuth();
+  const { user, settings } = useAuth();
   const { toast } = useToast();
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<CustomerType | 'all'>('all');
   const [selected, setSelected] = useState<Customer | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
 
   const customers = useLiveQuery(() => db.customers.orderBy('name').toArray(), [], []);
@@ -54,6 +56,8 @@ export function CustomersPage() {
       return `${c.name} ${c.phone ?? ''} ${c.email ?? ''} ${c.company_name ?? ''}`.toLowerCase().includes(q);
     });
   }, [customers, search, typeFilter]);
+
+  const isManager = user!.role !== 'cashier';
 
   const summary = useMemo(() => {
     return new Map(
@@ -83,7 +87,9 @@ export function CustomersPage() {
     );
   }, [customers, sales, units]);
 
-  if (customers.length === 0) {
+  // Keeping the list view mounted while the wizard is open stops the first imported
+  // customer from swapping in the empty state and unmounting the summary screen.
+  if (customers.length === 0 && !showImport) {
     return (
       <>
         <EmptyState
@@ -91,9 +97,16 @@ export function CustomersPage() {
           title="No customers yet"
           description="Customers are saved automatically at checkout — or add them here with phone and email for warranty follow-ups."
           action={
-            <button className="btn-primary" onClick={() => setShowAdd(true)}>
-              <UserPlus className="h-4 w-4" /> Add Customer
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button className="btn-primary" onClick={() => setShowAdd(true)}>
+                <UserPlus className="h-4 w-4" /> Add Customer
+              </button>
+              {isManager && (
+                <button className="btn-secondary" onClick={() => setShowImport(true)}>
+                  <FileUp className="h-4 w-4" /> Import Excel / Sheet
+                </button>
+              )}
+            </div>
           }
         />
         <CustomerFormModal open={showAdd} onClose={() => setShowAdd(false)} />
@@ -181,9 +194,16 @@ export function CustomersPage() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
-            <Plus className="h-4 w-4" /> Add Customer
-          </button>
+          <div className="flex gap-2">
+            {isManager && (
+              <button className="btn-secondary !py-1.5 text-xs" onClick={() => setShowImport(true)}>
+                <FileUp className="h-4 w-4" /> Import Excel / Sheet
+              </button>
+            )}
+            <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
+              <Plus className="h-4 w-4" /> Add Customer
+            </button>
+          </div>
         </div>
         <div className="border-b border-navy-700 px-3 pb-2 pt-2">
           <CustomerTypeChips counts={typeCounts} value={typeFilter} onChange={setTypeFilter} />
@@ -234,6 +254,7 @@ export function CustomersPage() {
       </div>
 
       <CustomerFormModal open={showAdd} onClose={() => setShowAdd(false)} />
+      {showImport && <DataImportModal open onClose={() => setShowImport(false)} defaultKind="customer" />}
 
       {selected && (
         <CustomerDetailModal

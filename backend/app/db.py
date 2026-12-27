@@ -90,7 +90,12 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("sales", "created_at", {}),
     # Public QR verification looks up one receipt at a time.
     ("sales", "receipt_no", {}),
-    ("credit_accounts", "sale_id", {"unique": True}),
+    # One credit account per sale, inside a store. An imported opening balance has no
+    # sale behind it (blank sale_id), so the filter skips those instead of letting the
+    # first one block every later opening balance.
+    ("credit_accounts", [("tenant_id", 1), ("sale_id", 1)],
+     {"unique": True,
+      "partialFilterExpression": {"tenant_id": {"$type": "string"}, "sale_id": {"$gt": ""}}}),
     ("credit_accounts", "created_at", {}),
     ("credit_payments", [("account_id", 1), ("created_at", 1)], {}),
     ("credit_payments", "created_at", {}),
@@ -140,7 +145,7 @@ _LEGACY_INDEXES: dict[str, list[str]] = {
     "products": ["branch_id_1_sku_1", "branch_id_1_barcode_1", "updated_at_1"],
     "serialized_units": ["imei_1_1", "serial_number_1", "updated_at_1"],
     "sales": ["updated_at_1"],
-    "credit_accounts": ["updated_at_1"],
+    "credit_accounts": ["updated_at_1", "sale_id_1"],
     "credit_payments": ["updated_at_1"],
     "vendor_credits": ["updated_at_1"],
     "vendor_credit_payments": ["updated_at_1"],

@@ -11,6 +11,7 @@ import {
   Download,
   Edit3,
   FileSpreadsheet,
+  FileUp,
   PackagePlus,
   Pencil,
   Plus,
@@ -34,6 +35,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
+import { DataImportModal } from '../components/DataImportModal';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LabelModal, type LabelData } from '../components/LabelModal';
@@ -647,6 +649,7 @@ function SerializedTab() {
   const [status, setStatus] = useState('');
   const [lowBattery, setLowBattery] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [editing, setEditing] = useState<SerializedUnit | null>(null);
   const [removing, setRemoving] = useState<SerializedUnit | null>(null);
   const [label, setLabel] = useState<LabelData | null>(null);
@@ -674,7 +677,9 @@ function SerializedTab() {
     });
   }, [units, search, brand, condition, status, lowBattery]);
 
-  if (units.length === 0) {
+  // While the wizard is open the table view keeps rendering behind it: swapping to the
+  // empty state the moment the first imported row lands would unmount the summary screen.
+  if (units.length === 0 && !showImport) {
     return (
       <>
         <EmptyState
@@ -682,9 +687,16 @@ function SerializedTab() {
           title="No devices yet"
           description="Add your first serialized device — phone, tablet, laptop or desktop — by IMEI or serial number."
           action={
-            <button className="btn-primary" onClick={() => setShowAdd(true)}>
-              <PackagePlus className="h-4 w-4" /> Add First Device
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button className="btn-primary" onClick={() => setShowAdd(true)}>
+                <PackagePlus className="h-4 w-4" /> Add First Device
+              </button>
+              {canManage && (
+                <button className="btn-secondary" onClick={() => setShowImport(true)}>
+                  <FileUp className="h-4 w-4" /> Import Excel / Sheet
+                </button>
+              )}
+            </div>
           }
         />
         <AddStockModal open={showAdd} onClose={() => setShowAdd(false)} />
@@ -730,6 +742,11 @@ function SerializedTab() {
           <Battery className="h-3.5 w-3.5 text-amber-400" /> Battery &lt; 80%
         </label>
         <div className="hidden flex-1 lg:block" />
+        {canManage && (
+          <button className="btn-secondary !py-1.5 text-xs" onClick={() => setShowImport(true)}>
+            <FileUp className="h-4 w-4" /> Import Excel / Sheet
+          </button>
+        )}
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
           <PackagePlus className="h-4 w-4" /> Add Stock
         </button>
@@ -942,6 +959,7 @@ function SerializedTab() {
       />
 
       <AddStockModal open={showAdd} onClose={() => setShowAdd(false)} />
+      {showImport && <DataImportModal open onClose={() => setShowImport(false)} defaultKind="serialized" />}
       {editing && (
         <EditUnitModal
           unit={editing}
@@ -1240,6 +1258,7 @@ function AccessoriesTab() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [adjusting, setAdjusting] = useState<{ product: Product; mode: 'restock' | 'adjust' } | null>(null);
   const [label, setLabel] = useState<LabelData | null>(null);
@@ -1260,7 +1279,7 @@ function AccessoriesTab() {
     });
   }, [products, search, categoryFilter]);
 
-  if (products.length === 0) {
+  if (products.length === 0 && !showImport) {
     return (
       <>
         <EmptyState
@@ -1268,9 +1287,16 @@ function AccessoriesTab() {
           title="No accessories yet"
           description="Add your first bulk accessory — chargers, cases, cables, screen guards — tracked by SKU and quantity."
           action={
-            <button className="btn-primary" onClick={() => setShowAdd(true)}>
-              <Plus className="h-4 w-4" /> Add Accessory
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button className="btn-primary" onClick={() => setShowAdd(true)}>
+                <Plus className="h-4 w-4" /> Add Accessory
+              </button>
+              {canManage && (
+                <button className="btn-secondary" onClick={() => setShowImport(true)}>
+                  <FileUp className="h-4 w-4" /> Import Excel / Sheet
+                </button>
+              )}
+            </div>
           }
         />
         <AddAccessoryModal open={showAdd} onClose={() => setShowAdd(false)} />
@@ -1413,6 +1439,11 @@ function AccessoriesTab() {
           ))}
         </select>
         <div className="hidden flex-1 lg:block" />
+        {canManage && (
+          <button className="btn-secondary !py-1.5 text-xs" onClick={() => setShowImport(true)}>
+            <FileUp className="h-4 w-4" /> Import Excel / Sheet
+          </button>
+        )}
         <button className="btn-primary !py-1.5 text-xs" onClick={() => setShowAdd(true)}>
           <Plus className="h-4 w-4" /> Add Accessory
         </button>
@@ -1475,6 +1506,7 @@ function AccessoriesTab() {
       />
 
       <AddAccessoryModal open={showAdd} onClose={() => setShowAdd(false)} />
+      {showImport && <DataImportModal open onClose={() => setShowImport(false)} defaultKind="accessory" />}
       {editing && (
         <EditAccessoryModal
           product={editing}

@@ -74,6 +74,8 @@ export interface Product {
   compatible_models: string[];
   cost_price: number;
   selling_price: number;
+  /** Dealer/trade price from the owner's price list; when absent POS derives one from the wholesale margin. */
+  wholesale_price?: number;
   quantity_on_hand: number;
   reorder_level: number;
   target_stock_level?: number;
@@ -246,6 +248,8 @@ export type CreditStatus = 'partial' | 'paid_off' | 'returned';
 export interface CreditAccount {
   id: string;
   sale_id: string;
+  /** A debt carried in from the owner's old records, so it has no sale behind it. */
+  is_opening_balance?: boolean;
   customer_id?: string;
   customer_name: string;
   customer_phone: string;
@@ -310,6 +314,8 @@ export interface VendorCredit {
   vendor_name: string;
   vendor_phone: string;
   direction: VendorCreditDirection;
+  /** A balance carried in from the owner's old records, so it has no item movement behind it. */
+  is_opening_balance?: boolean;
   item_we_collected?: VendorCollectedItem;
   item_they_collected?: VendorCollectedItem;
   deposit_amount: number;
