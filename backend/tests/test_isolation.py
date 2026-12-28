@@ -15,6 +15,9 @@ database — never Atlas:
 """
 
 import asyncio
+import hashlib
+import hmac
+import json
 import os
 import sys
 import uuid
@@ -28,6 +31,10 @@ os.environ["JWT_SECRET"] = "isolation-test-secret-not-used-in-production"
 # One reserved name, so the signup flow has something it must refuse to hand out.
 RESERVED_ADMIN = "iso-reserved-root"
 os.environ["SUPER_ADMIN_USERNAMES"] = RESERVED_ADMIN
+# A fake key, purely so the billing routes get past their "provider not configured" guard and
+# the tests can exercise the ownership checks that run before any call leaves the process.
+PAYSTACK_KEY = "sk_test_isolation_key_never_used_anywhere_real"
+os.environ["PAYSTACK_SECRET_KEY"] = PAYSTACK_KEY
 
 # This suite wipes the database it runs against, so a hosted cluster must be unreachable
 # from here no matter what MONGO_URI was passed.
@@ -55,7 +62,7 @@ TENANTED_COLLECTIONS = (
     "settings", "events", "audit_logs", "credit_accounts", "credit_payments",
     "vendor_credits", "vendor_credit_payments", "repair_tickets", "suppliers",
     "purchase_orders", "expenses", "cash_drawer_shifts", "transfers", "subscriptions",
-    "creditor_payments", "warranty_claims",
+    "creditor_payments", "warranty_claims", "billing_transactions", "google_token",
 )
 
 
@@ -986,6 +993,100 @@ async def run() -> int:
             "/api/sync/record", params={"entity_type": "audit_log", "record_id": audit_id}
         )).json()["found"] is False)
 
+        # ---------- a payload has a ceiling, in both directions ----------
+        from app.models import SyncEventIn, _MAX_PAYLOAD_UNITS  # noqa: PLC0415
+
+        oversized = {"id": uid("sal"), "note": "z" * (_MAX_PAYLOAD_UNITS + 1_000)}
+        legal = {"id": uid("sal"), "note": "y" * 20_000, "items": [{"name": "cable", "qty": i} for i in range(200)]}
+        try:
+            SyncEventIn(client_event_id=uid("evt"), entity_type="sale", action="create",
+                        payload=oversized, created_at=ts())
+            model_refused = False
+        except ValueError:
+            model_refused = True
+        check(
+            "a payload past the ceiling fails validation",
+            model_refused,
+        )
+        try:
+            SyncEventIn(client_event_id=uid("evt"), entity_type="sale", action="create",
+                        payload=legal, created_at=ts())
+            model_accepts = True
+        except ValueError as exc:
+            model_accepts = False
+            check("a real-sized sale still validates", False, str(exc))
+        if model_accepts:
+            check("a real-sized sale still validates", True)
+        sales_before = await db.sales.count_documents({"tenant_id": tenant_a})
+        fat_push = await client_b.post("/api/sync/push", json={"events": [{
+            "client_event_id": uid("evt"), "entity_type": "sale", "action": "create",
+            "payload": oversized, "created_at": ts(),
+        }]})
+        check(
+            "the HTTP layer refuses an oversized body with 422",
+            fat_push.status_code == 422,
+            str(fat_push.status_code),
+        )
+        check(
+            "the refused body wrote nothing",
+            await db.sales.count_documents({"tenant_id": tenant_b}) == 0
+            and await db.sales.count_documents({"tenant_id": tenant_a}) == sales_before,
+        )
+
+        # ---------- one store cannot claim another's payment ----------
+        ref_a = f"uch-{tenant_a[:8]}-isoPayment01"
+        await db.billing_transactions.insert_one({
+            "_id": ref_a, "id": ref_a, "reference": ref_a, "tenant_id": tenant_a,
+            "provider": "paystack", "status": "pending", "amount": 5000, "currency": "NGN",
+            "plan_id": "pro", "billing_cycle": "monthly",
+            "created_at": ts(), "updated_at": ts(),
+        })
+        sub_b_before = await db.subscriptions.find_one({"_id": tenant_b})
+        b_probe = await client_b.get(f"/api/billing/verify/{ref_a}")
+        check(
+            "B is refused before Paystack is ever asked about A's reference",
+            b_probe.status_code == 403,
+            str(b_probe.status_code),
+        )
+        check(
+            "a reference this store never minted is refused too",
+            (await client_a.get("/api/billing/verify/uch-00000000-notmine01")).status_code == 403,
+        )
+        check(
+            "A's own row is still visible to A, so the refusal is about ownership",
+            ref_a in [t.get("reference") for t in (await client_a.get("/api/billing/transactions")).json().get("transactions", [])],
+        )
+        forged = json.dumps({
+            "event": "charge.success",
+            "data": {
+                "reference": ref_a, "amount": 500000, "currency": "NGN",
+                "metadata": {"tenant_id": tenant_b, "plan_id": "business", "billing_cycle": "monthly"},
+            },
+        }).encode("utf-8")
+        good_sig = hmac.new(PAYSTACK_KEY.encode("utf-8"), forged, hashlib.sha512).hexdigest()
+        hook_bad = await client.post(
+            "/api/billing/webhook/paystack", content=forged,
+            headers={"x-paystack-signature": "0" * 128},
+        )
+        hook_forged = await client.post(
+            "/api/billing/webhook/paystack", content=forged,
+            headers={"x-paystack-signature": good_sig, "content-type": "application/json"},
+        )
+        check("an unsigned webhook is refused", hook_bad.status_code == 401, str(hook_bad.status_code))
+        check(
+            "a correctly signed webhook still cannot re-point a payment at another store",
+            hook_forged.status_code == 400,
+            f"{hook_forged.status_code} {hook_forged.text[:160]}",
+        )
+        check(
+            "the refused webhook leaves the charge pending under its real owner",
+            (await db.billing_transactions.find_one({"_id": ref_a}))["status"] == "pending",
+        )
+        check(
+            "the refused webhook did not upgrade B",
+            (await db.subscriptions.find_one({"_id": tenant_b})) == sub_b_before,
+        )
+
         # ---------- transport hardening ----------
         hdr_resp = await client.get("/api/health")
         check("the API refuses MIME sniffing", hdr_resp.headers.get("x-content-type-options") == "nosniff", str(dict(hdr_resp.headers)))
@@ -1016,14 +1117,24 @@ async def run() -> int:
         check("a forged token is refused", forged_resp.status_code == 401, str(forged_resp.status_code))
 
         # ---------- no tenant-less documents ----------
+        # Enumerated from the live database instead of the list above, so a collection added
+        # next month is covered the day it first stores a row rather than the day someone
+        # remembers to edit this test. login_attempts is the deliberate exception: it is keyed
+        # by address + identifier before anyone is authenticated, so there is no tenant to name.
+        globally_keyed = {"login_attempts", "subscriptions"}
         untagged = []
-        for name in TENANTED_COLLECTIONS:
-            if name in ("subscriptions",):
+        for name in await db.list_collection_names():
+            if name in globally_keyed:
                 continue
             count = await db[name].count_documents({"tenant_id": {"$exists": False}})
             if count:
                 untagged.append(f"{name}:{count}")
-        check("every written document carries a tenant_id", not untagged, str(untagged))
+        check("every collection in the database is tenant-tagged", not untagged, str(untagged))
+        check(
+            "the sweep saw more than the hand-written list",
+            len(set(await db.list_collection_names()) - globally_keyed) >= len(TENANTED_COLLECTIONS) - 2,
+            str(await db.list_collection_names()),
+        )
 
         # ---------- bootstrap seed is safe to run on every boot ----------
         creds = {

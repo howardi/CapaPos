@@ -4,7 +4,7 @@ import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier 
 import {
   cacheAuthProfile,
   db,
-  DEVICE_TENANT_KEY,
+  deviceTenantId,
   ensureSettings,
   findCachedAuthProfile,
   getCachedAuthProfile,
@@ -109,8 +109,9 @@ async function failedCredential(userId: string, message: string): Promise<Error>
  */
 async function resetIfStoreChanged(nextTenantId: string): Promise<boolean> {
   if (!nextTenantId) return false;
-  const recorded = await db.meta.get(DEVICE_TENANT_KEY);
-  const current = recorded?.value ?? '';
+  // The meta marker is the fast answer, but a till that cached rows before it existed has
+  // none — reading only the marker lets store A's cache survive store B's first sign-in.
+  const current = await deviceTenantId();
   if (!current || current === nextTenantId) return false;
   await wipeDeviceCache();
   wipeDeviceBusinessStorage();
@@ -362,7 +363,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(
     async ({ wipeDevice = false }: { wipeDevice?: boolean } = {}) => {
       setAuthToken(null);
-      if (wipeDevice) await wipeDeviceCache();
+      if (wipeDevice) {
+        await wipeDeviceCache();
+        wipeDeviceBusinessStorage();
+      }
       persist({ token: null, user: null, offline: false });
       setSettings(null);
       void refreshSettings();

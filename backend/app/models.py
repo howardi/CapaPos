@@ -31,25 +31,43 @@ Role = Literal["cashier", "store_manager", "owner_admin"]
 # validator into a recursion cost.
 _MAX_PAYLOAD_DEPTH = 12
 
+# Rough byte budget for one event's payload, tallied during the same walk that looks for
+# operators. Mongo refuses a document over 16 MB, and 500 events sharing no ceiling at all
+# turns one batch into a reservation against server memory. The heaviest record the app
+# genuinely sends is a sale carrying every line item and trade-in unit.
+_MAX_PAYLOAD_UNITS = 200_000
 
-def _reject_query_operators(value: Any, depth: int = 0) -> None:
+
+def _reject_query_operators(value: Any, depth: int = 0) -> int:
     """Refuse any `$`-prefixed key, at any depth, before a payload value reaches a filter.
 
     Several sync handlers read an id out of the payload and drop it straight into a
     query (`{"_id": payload.get("id"), ...}`). A dict value there is not a typo:
     `{"$ne": None}` matches any record and `{"$regex": ...}` is a scan, so a payload
     must stay plain data for those lookups to mean what they say.
+
+    Returns the size tally so the walk that is already visiting every node also bounds
+    how much a caller may send.
     """
     if depth > _MAX_PAYLOAD_DEPTH:
         raise ValueError("payload is nested too deeply")
     if isinstance(value, dict):
+        spent = len(value)
         for key, nested in value.items():
             if str(key).startswith("$"):
                 raise ValueError("payload field names must not start with $")
-            _reject_query_operators(nested, depth + 1)
-    elif isinstance(value, list):
+            spent += len(str(key)) + _reject_query_operators(nested, depth + 1)
+            if spent > _MAX_PAYLOAD_UNITS:
+                raise ValueError("payload is too large")
+        return spent
+    if isinstance(value, list):
+        spent = len(value)
         for nested in value:
-            _reject_query_operators(nested, depth + 1)
+            spent += _reject_query_operators(nested, depth + 1)
+            if spent > _MAX_PAYLOAD_UNITS:
+                raise ValueError("payload is too large")
+        return spent
+    return len(str(value))
 
 
 class LoginRequest(BaseModel):

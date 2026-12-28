@@ -104,11 +104,11 @@ async def _sheets_service(db, tenant_id: str):
             )
     try:
         return build("sheets", "v4", credentials=creds, cache_discovery=False)
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("Failed to build Sheets service")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Google Sheets is unreachable: {exc}",
+            detail="Google Sheets is unreachable",
         )
 
 
@@ -420,11 +420,11 @@ async def google_sheets_export(
         return {"spreadsheet_id": sheet_id, "tabs": [t for t, _ in tabs]}
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("Google Sheets export failed")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Google Sheets export failed: {exc}",
+            detail="Google Sheets export failed",
         )
 
 
@@ -482,11 +482,11 @@ async def google_sheets_import(
         return {"spreadsheet_id": sheet_id, "tabs": tabs}
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("Google Sheets import failed")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Google Sheets import failed: {exc}",
+            detail="Google Sheets import failed",
         )
 
 

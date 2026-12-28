@@ -3506,16 +3506,34 @@ export async function setDeviceTenantId(tenantId: string): Promise<void> {
  * B's file onto a store A till would therefore queue B's sales for push under A's token,
  * which the server accepts because the tenant comes from the token, not the payload — so
  * the mismatch has to be caught here, before anything is written.
+ *
+ * The tenant is read from every section that can carry one, because a file that names none
+ * is indistinguishable from one whose `settings` were stripped on purpose, and the older
+ * single-store files this check used to wave through are exactly the ones an attacker can
+ * hand over.
  */
 export async function assertBackupBelongsToThisStore(file: Partial<BackupFile>): Promise<void> {
-  const backupTenant = (file.settings ?? [])
-    .map((entry) => String(entry?.tenant_id ?? ''))
-    .find(Boolean);
-  if (!backupTenant) return;
+  const markers = new Set<string>();
+  const collect = (rows: unknown) => {
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const tenant = (row as Record<string, unknown> | null)?.tenant_id;
+      if (typeof tenant === 'string' && tenant) markers.add(tenant);
+    }
+  };
+  collect(file.settings);
+  collect(file.users_offline);
+  collect((file.meta ?? []).map((row) => (row?.key === DEVICE_TENANT_KEY ? { tenant_id: row.value } : {})));
+  collect((file.sync_queue ?? []).map((event) => ({ tenant_id: event?.payload?.tenant_id })));
   const current = await deviceTenantId();
-  if (current && current !== backupTenant) {
+  if (current && [...markers].some((tenant) => tenant !== current)) {
     throw new UchPosError(
       'That backup belongs to a different store. Sign in to the store it came from first.',
+    );
+  }
+  if (current && !markers.size) {
+    throw new UchPosError(
+      'This backup does not say which store it came from, so it cannot be restored onto a store '
+        + 'that knows its own. Restore it on a device that has not signed in to any store yet.',
     );
   }
 }

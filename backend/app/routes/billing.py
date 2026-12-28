@@ -203,7 +203,7 @@ async def checkout(
             data = json.loads(resp.read().decode("utf-8"))
     except (HTTPError, URLError, TimeoutError) as exc:
         logger.exception("Paystack initialize failed")
-        raise HTTPException(status_code=502, detail=f"Payment provider error: {exc}") from exc
+        raise HTTPException(status_code=502, detail="Payment provider error") from exc
     if not data.get("status") or not (data.get("data") or {}).get("authorization_url"):
         raise HTTPException(status_code=502, detail="Payment provider could not initialize the transaction.")
 
@@ -294,6 +294,16 @@ async def verify_payment(
     settings = get_settings()
     if not settings.paystack_secret_key:
         raise HTTPException(status_code=503, detail="Payment provider is not configured.")
+    db = get_db()
+    tenant_id = await resolve_tenant_id(db, user)
+    # Checkout stamps our own row with the paying tenant before any money moves, so that row —
+    # not what Paystack echoes back — decides whose payment this is. Asking the provider first
+    # would spend a request on a reference this store never created.
+    ours = await db.billing_transactions.find_one({"_id": reference})
+    if ours is None:
+        raise HTTPException(status_code=403, detail="That payment reference was not created by this store.")
+    if (ours.get("tenant_id") or "") != tenant_id:
+        raise HTTPException(status_code=403, detail="That payment belongs to another store.")
     req = urlrequest.Request(
         f"{PAYSTACK_API}/transaction/verify/{reference}",
         headers={"Authorization": f"Bearer {settings.paystack_secret_key}"},
@@ -303,12 +313,11 @@ async def verify_payment(
         with urlrequest.urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (HTTPError, URLError, TimeoutError) as exc:
-        raise HTTPException(status_code=502, detail=f"Payment provider error: {exc}") from exc
+        logger.exception("Paystack verify failed")
+        raise HTTPException(status_code=502, detail="Payment provider error") from exc
 
     tx_data = data.get("data") or {}
     applied = False
-    db = get_db()
-    tenant_id = await resolve_tenant_id(db, user)
     if data.get("status") and tx_data.get("status") == "success":
         metadata = tx_data.get("metadata") or {}
         # The reference came from the caller, so the tenant must too: trusting metadata
@@ -371,6 +380,9 @@ async def paystack_webhook(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Webhook metadata missing tenant or plan")
 
     db = get_db()
+    ours = await db.billing_transactions.find_one({"_id": reference})
+    if ours is not None and (ours.get("tenant_id") or "") != tenant_id:
+        raise HTTPException(status_code=400, detail="Webhook tenant does not own that reference")
     applied = await _apply_paid_plan(
         db,
         tenant_id,
