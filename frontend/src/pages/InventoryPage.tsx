@@ -61,6 +61,84 @@ function statusBadge(status: string) {
   return <span className={`badge ${map[status] ?? 'bg-navy-700 text-slate-300'}`}>{status.replace('_', ' ')}</span>;
 }
 
+interface LabelSelection {
+  picked: Set<string>;
+  toggle: (id: string) => void;
+  toggleAll: (ids: string[]) => void;
+  clear: () => void;
+}
+
+/** Row ticking shared by both inventory tabs so bulk label printing needs no per-tab plumbing. */
+function useLabelSelection(): LabelSelection {
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+
+  function toggle(id: string) {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleAll(ids: string[]) {
+    setPicked((prev) => (ids.every((id) => prev.has(id)) ? new Set() : new Set(ids)));
+  }
+
+  return { picked, toggle, toggleAll, clear: () => setPicked(new Set()) };
+}
+
+function pickColumn<T extends { id: string }>(selection: LabelSelection, rows: T[]): Column<T> {
+  return {
+    key: 'pick',
+    header: (
+      <input
+        type="checkbox"
+        aria-label="Select all rows for labels"
+        checked={rows.length > 0 && rows.every((row) => selection.picked.has(row.id))}
+        onChange={() => selection.toggleAll(rows.map((row) => row.id))}
+      />
+    ),
+    align: 'center',
+    nowrap: true,
+    render: (row) => (
+      <input
+        type="checkbox"
+        aria-label="Select row for label"
+        checked={selection.picked.has(row.id)}
+        onChange={() => selection.toggle(row.id)}
+      />
+    ),
+  };
+}
+
+function BulkLabelButton({ count, onPrint }: { count: number; onPrint: () => void }) {
+  if (count === 0) return null;
+  return (
+    <button className="btn-secondary !py-1.5 text-xs" onClick={onPrint}>
+      <Printer className="h-4 w-4" /> Print Selected Labels ({count})
+    </button>
+  );
+}
+
+function unitLabel(unit: SerializedUnit): LabelData {
+  return {
+    title: `${unit.brand} ${unit.model}`,
+    subtitle: [unit.storage, unit.color].filter(Boolean).join(' • ') || unit.condition,
+    barcode: unit.imei_1 || unit.serial_number || unit.id,
+    price: unit.selling_price,
+  };
+}
+
+function accessoryLabel(product: Product): LabelData {
+  return {
+    title: product.name,
+    subtitle: product.category,
+    barcode: product.barcode || product.sku,
+    price: product.selling_price,
+  };
+}
+
 export function InventoryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab');
@@ -652,7 +730,8 @@ function SerializedTab() {
   const [showImport, setShowImport] = useState(false);
   const [editing, setEditing] = useState<SerializedUnit | null>(null);
   const [removing, setRemoving] = useState<SerializedUnit | null>(null);
-  const [label, setLabel] = useState<LabelData | null>(null);
+  const [label, setLabel] = useState<LabelData[] | null>(null);
+  const selection = useLabelSelection();
 
   const units = useLiveQuery(() => db.serialized_units.orderBy('updated_at').reverse().toArray(), [], []);
 
@@ -742,6 +821,12 @@ function SerializedTab() {
           <Battery className="h-3.5 w-3.5 text-amber-400" /> Battery &lt; 80%
         </label>
         <div className="hidden flex-1 lg:block" />
+        <BulkLabelButton
+          count={filtered.filter((unit) => selection.picked.has(unit.id)).length}
+          onPrint={() =>
+            setLabel(filtered.filter((unit) => selection.picked.has(unit.id)).map(unitLabel))
+          }
+        />
         {canManage && (
           <button className="btn-secondary !py-1.5 text-xs" onClick={() => setShowImport(true)}>
             <FileUp className="h-4 w-4" /> Import Excel / Sheet
@@ -758,6 +843,7 @@ function SerializedTab() {
         minWidth="900px"
         emptyState={<p className="px-3 py-8 text-center text-xs text-slate-500">No devices match the current filters.</p>}
         columns={[
+          pickColumn(selection, filtered),
           {
             key: 'imei',
             header: 'IMEI / Serial',
@@ -835,14 +921,7 @@ function SerializedTab() {
                       <button
                         className="btn-ghost !p-1"
                         title="Print label"
-                        onClick={() =>
-                          setLabel({
-                            title: `${unit.brand} ${unit.model}`,
-                            subtitle: [unit.storage, unit.color].filter(Boolean).join(' • ') || unit.condition,
-                            barcode: unit.imei_1 || unit.serial_number || unit.id,
-                            price: unit.selling_price,
-                          })
-                        }
+                        onClick={() => setLabel([unitLabel(unit)])}
                       >
                         <Printer className="h-3.5 w-3.5" />
                       </button>
@@ -880,6 +959,13 @@ function SerializedTab() {
         mobileCard={(unit) => (
           <div>
             <div className="flex items-start justify-between gap-2">
+              <input
+                type="checkbox"
+                aria-label="Select device for label"
+                className="mt-1"
+                checked={selection.picked.has(unit.id)}
+                onChange={() => selection.toggle(unit.id)}
+              />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-semibold text-slate-100">
                   {unit.brand} {unit.model}
@@ -921,14 +1007,7 @@ function SerializedTab() {
               <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-navy-700 pt-2">
                 <button
                   className="btn-secondary !px-2.5 !py-1.5 text-xs"
-                  onClick={() =>
-                    setLabel({
-                      title: `${unit.brand} ${unit.model}`,
-                      subtitle: [unit.storage, unit.color].filter(Boolean).join(' • ') || unit.condition,
-                      barcode: unit.imei_1 || unit.serial_number || unit.id,
-                      price: unit.selling_price,
-                    })
-                  }
+                  onClick={() => setLabel([unitLabel(unit)])}
                 >
                   <Printer className="h-3.5 w-3.5" /> Label
                 </button>
@@ -985,7 +1064,7 @@ function SerializedTab() {
           }
         }}
       />
-      {label && <LabelModal open onClose={() => setLabel(null)} data={label} />}
+      {label && <LabelModal open onClose={() => setLabel(null)} items={label} />}
     </div>
   );
 }
@@ -1261,7 +1340,8 @@ function AccessoriesTab() {
   const [showImport, setShowImport] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [adjusting, setAdjusting] = useState<{ product: Product; mode: 'restock' | 'adjust' } | null>(null);
-  const [label, setLabel] = useState<LabelData | null>(null);
+  const [label, setLabel] = useState<LabelData[] | null>(null);
+  const selection = useLabelSelection();
 
   const products = useLiveQuery(() => db.products.orderBy('name').toArray(), [], []);
 
@@ -1309,14 +1389,7 @@ function AccessoriesTab() {
       <button
         className="btn-secondary !px-2 !py-1 text-xs"
         title="Print label"
-        onClick={() =>
-          setLabel({
-            title: product.name,
-            subtitle: product.category,
-            barcode: product.barcode || product.sku,
-            price: product.selling_price,
-          })
-        }
+        onClick={() => setLabel([accessoryLabel(product)])}
       >
         <Printer className="h-3.5 w-3.5" /> Label
       </button>
@@ -1347,6 +1420,7 @@ function AccessoriesTab() {
   );
 
   const accessoryColumns: Column<Product>[] = [
+    pickColumn(selection, filtered),
     {
       key: 'sku',
       header: 'SKU / Barcode',
@@ -1439,6 +1513,12 @@ function AccessoriesTab() {
           ))}
         </select>
         <div className="hidden flex-1 lg:block" />
+        <BulkLabelButton
+          count={filtered.filter((product) => selection.picked.has(product.id)).length}
+          onPrint={() =>
+            setLabel(filtered.filter((product) => selection.picked.has(product.id)).map(accessoryLabel))
+          }
+        />
         {canManage && (
           <button className="btn-secondary !py-1.5 text-xs" onClick={() => setShowImport(true)}>
             <FileUp className="h-4 w-4" /> Import Excel / Sheet
@@ -1460,7 +1540,14 @@ function AccessoriesTab() {
           return (
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <input
+                  type="checkbox"
+                  aria-label="Select accessory for label"
+                  className="mt-1"
+                  checked={selection.picked.has(product.id)}
+                  onChange={() => selection.toggle(product.id)}
+                />
+                <div className="min-w-0 flex-1">
                   <div className="font-mono text-xs text-sky-300">{product.sku}</div>
                   <div className="font-medium text-slate-200">{product.name}</div>
                   <div className="text-[10px] text-slate-500">{product.category}</div>
@@ -1528,7 +1615,7 @@ function AccessoriesTab() {
           }}
         />
       )}
-      {label && <LabelModal open onClose={() => setLabel(null)} data={label} />}
+      {label && <LabelModal open onClose={() => setLabel(null)} items={label} />}
     </div>
   );
 }

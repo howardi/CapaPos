@@ -484,6 +484,75 @@ export interface PurchaseOrder {
   updated_at: string;
 }
 
+export type WarrantyClaimType = 'customer_warranty' | 'supplier_rma';
+
+export type WarrantyClaimStatus =
+  | 'pending_inspection'
+  | 'sent_to_supplier'
+  | 'replaced'
+  | 'repaired'
+  | 'rejected'
+  | 'closed';
+
+/** The normal path through the tracker; `replaced`/`rejected` branch off `sent_to_supplier`. */
+export const WARRANTY_CLAIM_STATUS_FLOW: WarrantyClaimStatus[] = [
+  'pending_inspection',
+  'sent_to_supplier',
+  'repaired',
+  'closed',
+];
+
+export const WARRANTY_CLAIM_STATUS_LABEL: Record<WarrantyClaimStatus, string> = {
+  pending_inspection: 'Pending Inspection',
+  sent_to_supplier: 'Sent to Supplier',
+  replaced: 'Replaced',
+  repaired: 'Repaired',
+  rejected: 'Rejected',
+  closed: 'Closed',
+};
+
+export const WARRANTY_CLAIM_TYPE_LABEL: Record<WarrantyClaimType, string> = {
+  customer_warranty: 'Customer Warranty',
+  supplier_rma: 'Supplier RMA',
+};
+
+export interface WarrantyClaimStatusChange {
+  status: WarrantyClaimStatus;
+  at: string;
+  by: string;
+  by_name?: string;
+  note?: string;
+}
+
+export interface WarrantyClaim {
+  id: string;
+  claim_number: string;
+  branch_id: string;
+  claim_type: WarrantyClaimType;
+  status: WarrantyClaimStatus;
+  /** Set when the claim was raised from a known serialized device, so the timeline can join either way. */
+  unit_id?: string;
+  imei_or_serial: string;
+  product_name: string;
+  issue_description: string;
+  customer_id?: string;
+  customer_name?: string;
+  customer_phone?: string;
+  supplier_id?: string;
+  supplier_name?: string;
+  repair_ticket_id?: string;
+  date_opened: string;
+  /** Date-only string (`YYYY-MM-DD`) — never used as a pull watermark. */
+  expected_return_date?: string;
+  resolved_at?: string;
+  resolution_notes?: string;
+  status_history: WarrantyClaimStatusChange[];
+  opened_by: string;
+  opened_by_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Expense {
   id: string;
   branch_id: string;
@@ -572,7 +641,8 @@ export type SyncEntityType =
   | 'supplier'
   | 'purchase_order'
   | 'expense'
-  | 'cash_drawer_shift';
+  | 'cash_drawer_shift'
+  | 'warranty_claim';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
 
@@ -830,6 +900,7 @@ export interface PullPayload {
   purchase_orders: PurchaseOrder[];
   expenses: Expense[];
   cash_drawer_shifts: CashDrawerShift[];
+  warranty_claims: WarrantyClaim[];
 }
 
 export interface PushResultItem {

@@ -67,6 +67,7 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
      {"unique": True, "partialFilterExpression": {"tenant_id": {"$type": "string"}, "serial_number": {"$type": "string"}}}),
     ("repair_tickets", [("tenant_id", 1), ("ticket_number", 1)], {"unique": True}),
     ("purchase_orders", [("tenant_id", 1), ("po_number", 1)], {"unique": True}),
+    ("warranty_claims", [("tenant_id", 1), ("claim_number", 1)], {"unique": True}),
     # Every sync pull filters on tenant + watermark, so the delta indexes lead with tenant.
     ("users", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("products", [("tenant_id", 1), ("updated_at", 1)], {}),
@@ -82,6 +83,7 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("purchase_orders", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("expenses", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("cash_drawer_shifts", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("warranty_claims", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("customers", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("transfers", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("stock_ledger", [("tenant_id", 1), ("updated_at", 1)], {}),
@@ -133,6 +135,7 @@ _INDEXES += [
         "vendor_credits", "vendor_credit_payments", "audit_logs", "repair_tickets",
         "suppliers", "purchase_orders", "expenses", "cash_drawer_shifts", "customers",
         "transfers", "stock_ledger", "settings", "credit_payments", "creditor_payments",
+        "warranty_claims",
     )
 ]
 

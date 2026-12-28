@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
@@ -14,6 +14,7 @@ import {
   Plus,
   Printer,
   Search,
+  ShieldCheck,
   Trash2,
   Wrench,
   X,
@@ -47,6 +48,7 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { RepairTicketView } from '../components/RepairTicketView';
+import { WarrantyClaimsPanel } from '../components/WarrantyClaimsPanel';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 
 const STATUS_LABEL: Record<RepairStatus, string> = {
@@ -90,6 +92,38 @@ function nextStatus(status: RepairStatus): RepairStatus | null {
 function maskPasscode(value: string | undefined): string {
   if (!value) return '';
   return value.replace(/./g, '•');
+}
+
+interface SectionTabsProps {
+  section: 'tickets' | 'claims';
+  onChange: (section: 'tickets' | 'claims') => void;
+}
+
+/**
+ * Repairs and warranty/RMA claims share one page but are separate worklists, so each section
+ * owns its own render tree instead of being hidden with CSS.
+ */
+function SectionTabs({ section, onChange }: SectionTabsProps) {
+  return (
+    <div className="flex rounded-lg bg-navy-800 p-0.5 sm:w-fit">
+      <button
+        onClick={() => onChange('tickets')}
+        className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs sm:flex-none ${
+          section === 'tickets' ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'
+        }`}
+      >
+        <Wrench className="h-3.5 w-3.5" /> Repair Tickets
+      </button>
+      <button
+        onClick={() => onChange('claims')}
+        className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs sm:flex-none ${
+          section === 'claims' ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'
+        }`}
+      >
+        <ShieldCheck className="h-3.5 w-3.5" /> Warranty &amp; RMA
+      </button>
+    </div>
+  );
 }
 
 interface RepairPrintModalProps {
@@ -231,6 +265,13 @@ export function RepairsPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | RepairStatus>('all');
   const [view, setView] = useState<'table' | 'board'>('table');
+  // The claims tab lives in the URL so the device timeline can point straight at it.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const section: 'tickets' | 'claims' = searchParams.get('section') === 'claims' ? 'claims' : 'tickets';
+
+  function changeSection(next: 'tickets' | 'claims') {
+    setSearchParams(next === 'claims' ? { section: 'claims' } : {}, { replace: true });
+  }
 
   const [creating, setCreating] = useState(false);
   const [viewing, setViewing] = useState<RepairTicket | null>(null);
@@ -709,8 +750,28 @@ export function RepairsPage() {
     },
   ];
 
+  if (section === 'claims') {
+    return (
+      <div className="space-y-5">
+        <SectionTabs section={section} onChange={changeSection} />
+        <WarrantyClaimsPanel
+          canManage={isManager}
+          blockedReason={
+            repairsBlocked
+              ? hardBlocked
+                ? 'Renew your subscription to log new warranty claims.'
+                : 'Warranty & RMA tracking ships with the Repairs module — upgrade to enable it.'
+              : undefined
+          }
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
+      <SectionTabs section={section} onChange={changeSection} />
+
       {/* KPIs */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="card p-4">

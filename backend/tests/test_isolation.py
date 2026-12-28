@@ -53,7 +53,7 @@ TENANTED_COLLECTIONS = (
     "settings", "events", "audit_logs", "credit_accounts", "credit_payments",
     "vendor_credits", "vendor_credit_payments", "repair_tickets", "suppliers",
     "purchase_orders", "expenses", "cash_drawer_shifts", "transfers", "subscriptions",
-    "creditor_payments",
+    "creditor_payments", "warranty_claims",
 )
 
 
@@ -592,6 +592,50 @@ async def run() -> int:
             "A gets its own settlement back",
             any(p["id"] == settle_id for p in pull_a["creditor_payments"]),
             str([p["id"] for p in pull_a["creditor_payments"]]),
+        )
+
+        # ---------- warranty & supplier RMA claims ----------
+        claim_id = uid("wac")
+        claim_number = f"WAR-{uuid.uuid4().hex[:6].upper()}"
+        res_claim = await push(client_a, [event("warranty_claim", "create", {
+            "id": claim_id, "claim_number": claim_number, "branch_id": "MAIN",
+            "claim_type": "supplier_rma", "status": "pending_inspection",
+            "imei_or_serial": SHARED_IMEI, "product_name": "iPhone 15",
+            "issue_description": "Screen flickers", "supplier_name": "Alpha Dealer",
+            "date_opened": ts(), "opened_by": "u-a", "status_history": [],
+            "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "A can open a warranty claim",
+            list(res_claim.values())[0]["status"] == "applied",
+            str(list(res_claim.values())),
+        )
+        res_twin = await push(client_b, [event("warranty_claim", "create", {
+            "id": uid("wac"), "claim_number": claim_number, "branch_id": "MAIN",
+            "claim_type": "customer_warranty", "status": "pending_inspection",
+            "imei_or_serial": SHARED_IMEI, "product_name": "iPhone 15",
+            "issue_description": "Battery drains", "date_opened": ts(),
+            "opened_by": "u-b", "status_history": [], "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "the same claim number is reusable in another store",
+            list(res_twin.values())[0]["status"] == "applied",
+            str(list(res_twin.values())),
+        )
+        res_hijack = await push(client_b, [event("warranty_claim", "update", {
+            "id": claim_id, "claim_number": claim_number, "status": "closed",
+            "branch_id": "MAIN", "updated_at": ts(),
+        })])
+        check(
+            "B cannot close A's claim",
+            list(res_hijack.values())[0]["status"] == "conflict",
+            str(list(res_hijack.values())),
+        )
+        claims_b = (await pull(client_b))["warranty_claims"]
+        check(
+            "claims never cross tenants on pull",
+            all(c["id"] != claim_id for c in claims_b),
+            str([c["id"] for c in claims_b]),
         )
 
         # ---------- imported opening balances + the sheet proxy ----------

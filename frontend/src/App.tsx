@@ -16,6 +16,7 @@ const CustomersPage = lazy(() => import('./pages/CustomersPage').then((m) => ({ 
 const TransfersPage = lazy(() => import('./pages/TransfersPage').then((m) => ({ default: m.TransfersPage })));
 const SalesPage = lazy(() => import('./pages/SalesPage').then((m) => ({ default: m.SalesPage })));
 const ZReportPage = lazy(() => import('./pages/ZReportPage').then((m) => ({ default: m.ZReportPage })));
+const ProfitLossPage = lazy(() => import('./pages/ProfitLossPage').then((m) => ({ default: m.ProfitLossPage })));
 const ImportExportPage = lazy(() => import('./pages/ImportExportPage').then((m) => ({ default: m.ImportExportPage })));
 const SyncPage = lazy(() => import('./pages/SyncPage').then((m) => ({ default: m.SyncPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
@@ -103,6 +104,10 @@ export default function App() {
           <Route path="/transfers" element={<TransfersPage />} />
           <Route path="/sales" element={<SalesPage />} />
           <Route path="/zreport" element={<ZReportPage />} />
+          <Route
+            path="/reports/pnl"
+            element={user.role === 'cashier' ? <Navigate to="/" replace /> : <ProfitLossPage />}
+          />
           <Route path="/import-export" element={<ImportExportPage />} />
           <Route path="/sync" element={<SyncPage />} />
           <Route path="/credit" element={<CreditPage />} />

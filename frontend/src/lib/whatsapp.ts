@@ -1,4 +1,13 @@
-import type { CreditAccount, PhoneContext, RepairTicket, Sale, StoreSettings } from './types';
+import type {
+  CreditAccount,
+  PhoneContext,
+  RepairTicket,
+  Sale,
+  StoreSettings,
+  WarrantyClaim,
+  WarrantyClaimStatus,
+} from './types';
+import { WARRANTY_CLAIM_STATUS_LABEL } from './types';
 import { formatCurrency } from '../utils/currency';
 
 /**
@@ -52,7 +61,8 @@ export function phonePlaceholder(ctx?: PhoneContext): string {
 }
 
 function formatDate(iso: string): string {
-  const d = new Date(iso);
+  // A bare date key is read at local noon so a negative UTC offset cannot show the day before.
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00` : iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
@@ -276,5 +286,38 @@ export function buildPickupReminderMessage(args: {
   if (ticket.balance_due > 0) lines.push(`Balance due on collection: ${formatCurrency(ticket.balance_due, settings)}.`);
   lines.push('Please come collect it, or reply to arrange a delivery.');
   if (settings.phone) lines.push(`Contact: ${settings.phone}`);
+  return lines.join('\n');
+}
+
+const WARRANTY_CLAIM_NEXT_STEP: Record<WarrantyClaimStatus, (store: string) => string> = {
+  pending_inspection: () => 'Our technician will assess it and update you.',
+  sent_to_supplier: () => 'We have forwarded the device to the supplier for assessment.',
+  replaced: (store) => `A replacement unit is ready at ${store} for collection.`,
+  repaired: (store) => `It is ready for collection at ${store}.`,
+  rejected: () => 'The assessment did not find a covered fault — contact us for the details.',
+  closed: () => 'The claim is closed. Reply here if you still need anything.',
+};
+
+export function buildWarrantyStatusMessage(args: {
+  settings: Pick<StoreSettings, 'store_name' | 'phone'>;
+  claim: WarrantyClaim;
+}): string {
+  const { settings, claim } = args;
+  const customer = claim.customer_name?.trim();
+  const noun = claim.claim_type === 'supplier_rma' ? 'supplier RMA' : 'warranty claim';
+  const lines: string[] = [];
+  lines.push(`Hello${customer ? ` ${customer}` : ''},`);
+  lines.push(
+    `Your ${noun} ${claim.claim_number} for the ${claim.product_name} (IMEI/SN ${claim.imei_or_serial}) is now: *${WARRANTY_CLAIM_STATUS_LABEL[claim.status]}*.`,
+  );
+  lines.push(WARRANTY_CLAIM_NEXT_STEP[claim.status](settings.store_name));
+  if (claim.status === 'sent_to_supplier') {
+    if (claim.supplier_name) lines.push(`Assessment is with ${claim.supplier_name}.`);
+    if (claim.expected_return_date) lines.push(`Expected back by ${formatDate(claim.expected_return_date)}.`);
+  }
+  const notes = claim.resolution_notes?.split('\n').filter(Boolean) ?? [];
+  if (notes.length) lines.push(`Note: ${notes[notes.length - 1]}`);
+  if (settings.phone) lines.push(`Contact: ${settings.phone}`);
+  lines.push(`— ${settings.store_name}`);
   return lines.join('\n');
 }

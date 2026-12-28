@@ -21,6 +21,7 @@ EntityType = Literal[
     "purchase_order",
     "expense",
     "cash_drawer_shift",
+    "warranty_claim",
 ]
 SyncAction = Literal["create", "update", "adjust"]
 Role = Literal["cashier", "store_manager", "owner_admin"]

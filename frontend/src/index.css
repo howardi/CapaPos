@@ -228,7 +228,7 @@ html.dark {
   flex-direction: column;
 }
 
-/* ---------- Thermal sticker labels (50x25mm / 40x30mm) ---------- */
+/* ---------- Sticker labels: thermal 50x25 / 50x30 / 40x30, and A4 die-cut sheets ---------- */
 
 .label-sticker {
   background: #fff;
@@ -247,6 +247,42 @@ html.dark {
 .label-sticker.label-40x30 {
   width: 40mm;
   height: 30mm;
+}
+.label-sticker.label-50x30 {
+  width: 50mm;
+  height: 30mm;
+}
+
+/* 3 × 8 grid sized so the whole sheet lands inside one A4 page at 100% scale. */
+.label-sheet {
+  box-sizing: border-box;
+  width: 210mm;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-auto-rows: 31mm;
+  gap: 3mm;
+  padding: 5mm;
+  background: #fff;
+}
+.label-cell {
+  box-sizing: border-box;
+  background: #fff;
+  color: #000;
+  font-family: Arial, Helvetica, sans-serif;
+  display: flex;
+  flex-direction: column;
+  padding: 2mm;
+  overflow: hidden;
+  border: 0.3mm dashed #cbd5e1;
+}
+.label-sheet-next {
+  break-before: page;
+}
+
+@media print {
+  .label-cell {
+    border: none;
+  }
 }
 
 .zreport-80 {
@@ -281,6 +317,21 @@ html.dark {
     left: 0;
     top: 0;
     margin: 0;
+    box-shadow: none;
+    background: #fff;
+    color: #000;
+  }
+  #pnl-print-area,
+  #pnl-print-area * {
+    visibility: visible;
+  }
+  #pnl-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    box-sizing: border-box;
+    width: 210mm;
+    padding: 10mm 12mm;
     box-shadow: none;
     background: #fff;
     color: #000;

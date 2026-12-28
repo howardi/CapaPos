@@ -41,6 +41,9 @@ import type {
   VendorCollectedItem,
   VendorCredit,
   VendorCreditPayment,
+  WarrantyClaim,
+  WarrantyClaimStatus,
+  WarrantyClaimType,
 } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { builtInTemplates } from '../lib/receiptTemplates';
@@ -61,7 +64,7 @@ import {
   type ImportedUnit,
   type ImportRow,
 } from '../lib/dataImport';
-import { localDateKey, nowIso, receiptNo, uuid } from '../lib/utils';
+import { localDateKey, nowIso, receiptNo, startOfDayIso, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
 
@@ -122,6 +125,7 @@ export class UchPosDB extends Dexie {
   billing_transactions!: Table<BillingTransaction, string>;
   expenses!: Table<Expense, string>;
   cash_drawer_shifts!: Table<CashDrawerShift, string>;
+  warranty_claims!: Table<WarrantyClaim, string>;
 
   constructor() {
     // Renaming this database would orphan every device's offline stock, sales and unsynced outbox.
@@ -228,6 +232,12 @@ export class UchPosDB extends Dexie {
     // v13: payables. Settlements recorded against a purchase order's outstanding cost.
     this.version(13).stores({
       creditor_payments: 'id, purchase_order_id, supplier_id, branch_id, paid_on, created_at',
+    });
+
+    // v14: warranty & supplier RMA claims, keyed by the identifier staff already scan.
+    this.version(14).stores({
+      warranty_claims:
+        'id, claim_number, branch_id, unit_id, imei_or_serial, supplier_id, claim_type, status, date_opened, updated_at',
     });
   }
 }
@@ -1930,6 +1940,228 @@ export async function collectRepairPayment(
   return ticket;
 }
 
+/* ---------------------------------- warranty & supplier RMA claims ---------------------------------- */
+
+/**
+ * Case-insensitive exact match on any of a device's three identifiers — the same rule
+ * the warranty lookup uses, so a scanned IMEI resolves identically everywhere.
+ */
+export async function findUnitByIdentifier(identifier: string): Promise<SerializedUnit | undefined> {
+  const q = identifier.trim().toLowerCase();
+  if (!q) return undefined;
+  const units = await db.serialized_units.toArray();
+  return units.find((unit) =>
+    [unit.imei_1, unit.imei_2, unit.serial_number].some((value) => value && value.toLowerCase() === q),
+  );
+}
+
+const CLAIM_RESOLUTION_STATUSES: WarrantyClaimStatus[] = ['replaced', 'repaired', 'rejected', 'closed'];
+
+export function claimsForUnit(claims: WarrantyClaim[], unit: SerializedUnit): WarrantyClaim[] {
+  const keys = [unit.imei_1, unit.imei_2, unit.serial_number]
+    .filter(Boolean)
+    .map((value) => value!.trim().toLowerCase());
+  return claims
+    .filter(
+      (claim) => claim.unit_id === unit.id || keys.includes(claim.imei_or_serial.trim().toLowerCase()),
+    )
+    .sort((a, b) => a.date_opened.localeCompare(b.date_opened));
+}
+
+export async function nextWarrantyClaimNumber(): Promise<string> {
+  const claims = await db.warranty_claims.toArray();
+  let max = 1000;
+  for (const claim of claims) {
+    const match = /WAR-(\d+)/.exec(claim.claim_number ?? '');
+    if (match) max = Math.max(max, parseInt(match[1], 10));
+  }
+  return `WAR-${max + 1}`;
+}
+
+export interface NewWarrantyClaimInput {
+  claimType: WarrantyClaimType;
+  imeiOrSerial: string;
+  productName: string;
+  issueDescription: string;
+  unitId?: string;
+  customerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  supplierId?: string;
+  supplierName?: string;
+  repairTicketId?: string;
+  /** Date-only string; omitted means the claim was opened right now. */
+  dateOpened?: string;
+  expectedReturnDate?: string;
+  status?: WarrantyClaimStatus;
+  branchId: string;
+  actorId: string;
+  actorName?: string;
+}
+
+export async function createWarrantyClaim(input: NewWarrantyClaimInput): Promise<WarrantyClaim> {
+  const identifier = input.imeiOrSerial.trim();
+  const productName = input.productName.trim();
+  const issue = input.issueDescription.trim();
+  if (!identifier) throw new UchPosError('IMEI or serial number is required');
+  if (!productName) throw new UchPosError('Product name is required');
+  if (!issue) throw new UchPosError('Issue description is required');
+  const status = input.status ?? 'pending_inspection';
+  if (status === 'sent_to_supplier' && !input.supplierId) {
+    throw new UchPosError('Choose the supplier the device was sent to');
+  }
+  const ts = nowIso();
+  const openedAt = input.dateOpened
+    ? startOfDayIso(new Date(`${input.dateOpened}T12:00:00`))
+    : ts;
+
+  let claim!: WarrantyClaim;
+  await db.transaction('rw', [db.warranty_claims, db.audit_logs, db.sync_queue], async () => {
+    claim = {
+      id: uuid(),
+      claim_number: await nextWarrantyClaimNumber(),
+      branch_id: input.branchId,
+      claim_type: input.claimType,
+      status,
+      ...(input.unitId ? { unit_id: input.unitId } : {}),
+      imei_or_serial: identifier,
+      product_name: productName,
+      issue_description: issue,
+      ...(input.customerId ? { customer_id: input.customerId } : {}),
+      ...(input.customerName?.trim() ? { customer_name: input.customerName.trim() } : {}),
+      ...(input.customerPhone?.trim() ? { customer_phone: input.customerPhone.trim() } : {}),
+      ...(input.supplierId ? { supplier_id: input.supplierId } : {}),
+      ...(input.supplierName?.trim() ? { supplier_name: input.supplierName.trim() } : {}),
+      ...(input.repairTicketId ? { repair_ticket_id: input.repairTicketId } : {}),
+      date_opened: openedAt,
+      ...(input.expectedReturnDate ? { expected_return_date: input.expectedReturnDate } : {}),
+      ...(CLAIM_RESOLUTION_STATUSES.includes(status) ? { resolved_at: ts } : {}),
+      status_history: [
+        {
+          status,
+          at: openedAt,
+          by: input.actorId,
+          ...(input.actorName?.trim() ? { by_name: input.actorName.trim() } : {}),
+        },
+      ],
+      opened_by: input.actorId,
+      ...(input.actorName?.trim() ? { opened_by_name: input.actorName.trim() } : {}),
+      created_at: ts,
+      updated_at: ts,
+    };
+    await db.warranty_claims.put(claim);
+    await enqueue('warranty_claim', 'create', { ...claim });
+    await logAudit({
+      action: 'warranty_claim_created',
+      entity_type: 'warranty_claim',
+      entity_id: claim.id,
+      after: {
+        claim_number: claim.claim_number,
+        claim_type: claim.claim_type,
+        imei_or_serial: claim.imei_or_serial,
+        product_name: claim.product_name,
+        status: claim.status,
+        supplier_name: claim.supplier_name,
+      },
+      actorId: input.actorId,
+      actorName: input.actorName ?? '',
+    });
+  });
+  return claim;
+}
+
+export async function updateWarrantyClaimDetails(
+  claimId: string,
+  patch: Partial<Pick<WarrantyClaim, 'supplier_id' | 'supplier_name' | 'expected_return_date' | 'resolution_notes'>>,
+  actorId: string,
+  actorName: string,
+): Promise<WarrantyClaim> {
+  let claim!: WarrantyClaim;
+  await db.transaction('rw', [db.warranty_claims, db.suppliers, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.warranty_claims.get(claimId);
+    if (!current) throw new UchPosError('Warranty claim not found');
+    const ts = nowIso();
+    const clean: Partial<WarrantyClaim> = {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (typeof value === 'string' && !value.trim()) continue;
+      (clean as Record<string, unknown>)[key] = typeof value === 'string' ? value.trim() : value;
+    }
+    if (!clean.supplier_name && patch.supplier_id && patch.supplier_id !== current.supplier_id) {
+      const supplier = await db.suppliers.get(patch.supplier_id);
+      if (supplier) clean.supplier_name = supplier.name;
+    }
+    claim = { ...current, ...clean, updated_at: ts };
+    await db.warranty_claims.put(claim);
+    await enqueue('warranty_claim', 'update', { ...claim });
+    await logAudit({
+      action: 'warranty_claim_updated',
+      entity_type: 'warranty_claim',
+      entity_id: claimId,
+      before: {
+        supplier_name: current.supplier_name,
+        expected_return_date: current.expected_return_date,
+      },
+      after: clean,
+      actorId,
+      actorName,
+    });
+  });
+  return claim;
+}
+
+export async function setWarrantyClaimStatus(
+  claimId: string,
+  status: WarrantyClaimStatus,
+  actorId: string,
+  actorName: string,
+  note?: string,
+): Promise<WarrantyClaim> {
+  let claim!: WarrantyClaim;
+  await db.transaction('rw', [db.warranty_claims, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.warranty_claims.get(claimId);
+    if (!current) throw new UchPosError('Warranty claim not found');
+    if (current.status === status) throw new UchPosError(`Claim is already ${status.replace('_', ' ')}`);
+    if (status === 'sent_to_supplier' && !current.supplier_id) {
+      throw new UchPosError('Choose the supplier the device was sent to first');
+    }
+    const ts = nowIso();
+    claim = {
+      ...current,
+      status,
+      status_history: [
+        ...current.status_history,
+        {
+          status,
+          at: ts,
+          by: actorId,
+          ...(actorName.trim() ? { by_name: actorName.trim() } : {}),
+          ...(note?.trim() ? { note: note.trim() } : {}),
+        },
+      ],
+      ...(CLAIM_RESOLUTION_STATUSES.includes(status) ? { resolved_at: ts } : {}),
+      updated_at: ts,
+    };
+    if (note?.trim()) {
+      claim.resolution_notes = claim.resolution_notes
+        ? `${claim.resolution_notes}\n${note.trim()}`
+        : note.trim();
+    }
+    await db.warranty_claims.put(claim);
+    await enqueue('warranty_claim', 'update', { ...claim });
+    await logAudit({
+      action: 'warranty_claim_status_changed',
+      entity_type: 'warranty_claim',
+      entity_id: claimId,
+      before: { status: current.status },
+      after: { status, claim_number: current.claim_number, imei_or_serial: current.imei_or_serial },
+      reason: note?.trim() ?? '',
+      actorId,
+      actorName,
+    });
+  });
+  return claim;
+}
+
 /* ---------------------------------- suppliers & purchase orders ---------------------------------- */
 
 export interface NewSupplierInput {
@@ -3008,6 +3240,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.purchase_orders,
       db.expenses,
       db.cash_drawer_shifts,
+      db.warranty_claims,
       db.sync_queue,
       db.meta,
     ],
@@ -3081,6 +3314,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const order of safe(pull.purchase_orders)) await upsertIfNewer(db.purchase_orders, order);
       for (const expense of safe(pull.expenses)) await upsertIfNewer(db.expenses, expense);
       for (const shift of safe(pull.cash_drawer_shifts)) await upsertIfNewer(db.cash_drawer_shifts, shift);
+      for (const claim of safe(pull.warranty_claims)) await upsertIfNewer(db.warranty_claims, claim);
       for (const entry of safe(pull.audit_logs)) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.audit_logs.get(entry.id);
@@ -3147,6 +3381,7 @@ export interface BackupFile {
   purchase_orders: PurchaseOrder[];
   expenses: Expense[];
   cash_drawer_shifts: CashDrawerShift[];
+  warranty_claims: WarrantyClaim[];
 }
 
 export async function exportBackup(): Promise<BackupFile> {
@@ -3172,6 +3407,7 @@ export async function exportBackup(): Promise<BackupFile> {
     purchase_orders,
     expenses,
     cash_drawer_shifts,
+    warranty_claims,
   ] = await Promise.all([
     db.products.toArray(),
     db.serialized_units.toArray(),
@@ -3194,10 +3430,11 @@ export async function exportBackup(): Promise<BackupFile> {
     db.purchase_orders.toArray(),
     db.expenses.toArray(),
     db.cash_drawer_shifts.toArray(),
+    db.warranty_claims.toArray(),
   ]);
   return {
     app: 'UchPOS',
-    format_version: 7,
+    format_version: 8,
     exported_at: new Date().toISOString(),
     products,
     serialized_units,
@@ -3220,6 +3457,7 @@ export async function exportBackup(): Promise<BackupFile> {
     purchase_orders,
     expenses,
     cash_drawer_shifts,
+    warranty_claims,
   };
 }
 
@@ -3228,7 +3466,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
     throw new UchPosError('Not a UchPOS backup file');
   }
-  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 7) {
+  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 8) {
     throw new UchPosError('Unsupported backup format version');
   }
   const list = (key: keyof BackupFile): never[] =>
@@ -3258,6 +3496,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
       db.purchase_orders,
       db.expenses,
       db.cash_drawer_shifts,
+      db.warranty_claims,
     ],
     async () => {
       await Promise.all([
@@ -3282,6 +3521,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.purchase_orders.clear(),
         db.expenses.clear(),
         db.cash_drawer_shifts.clear(),
+        db.warranty_claims.clear(),
       ]);
       await Promise.all([
         db.products.bulkAdd(list('products')),
@@ -3305,6 +3545,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.purchase_orders.bulkAdd(list('purchase_orders')),
         db.expenses.bulkAdd(list('expenses')),
         db.cash_drawer_shifts.bulkAdd(list('cash_drawer_shifts')),
+        db.warranty_claims.bulkAdd(list('warranty_claims')),
       ]);
     },
   );

@@ -1074,6 +1074,15 @@ async def _apply_cash_drawer_shift(
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
 
+async def _apply_warranty_claim(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    result, _ = await _apply_staleness_upsert(
+        db, event, payload, await resolve_tenant_id(db, user), "warranty_claims"
+    )
+    return result
+
+
 async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPushResult:
     # Resolved once per event; every write below is stamped with this, never with
     # a tenant_id the client might have put in its payload.
@@ -1132,6 +1141,8 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_expense(db, event, payload, user)
             elif event.entity_type == "cash_drawer_shift" and event.action in ("create", "update"):
                 result = await _apply_cash_drawer_shift(db, event, payload, user)
+            elif event.entity_type == "warranty_claim" and event.action in ("create", "update"):
+                result = await _apply_warranty_claim(db, event, payload, user)
             elif event.entity_type == "product":
                 preserve: tuple[str, ...] = ()
                 if event.action == "update":
@@ -1300,7 +1311,7 @@ async def sync_pull(
             docs.append(doc)
         return docs
 
-    # Seventeen collections fetched one after another is seventeen Atlas round trips, which is
+    # Eighteen collections fetched one after another is eighteen Atlas round trips, which is
     # seconds on a cold serverless instance. Issued together a first sync stays well inside
     # the function's wall clock even for a fully stocked store.
     (
@@ -1321,6 +1332,7 @@ async def sync_pull(
         purchase_orders,
         expenses,
         cash_drawer_shifts,
+        warranty_claims,
     ) = await asyncio.gather(
         _fetch("products"),
         _fetch("serialized_units"),
@@ -1339,6 +1351,7 @@ async def sync_pull(
         _fetch("purchase_orders"),
         _fetch("expenses"),
         _fetch("cash_drawer_shifts"),
+        _fetch("warranty_claims"),
     )
 
     if user["role"] == "cashier":
@@ -1391,6 +1404,7 @@ async def sync_pull(
         "purchase_orders": purchase_orders,
         "expenses": expenses,
         "cash_drawer_shifts": cash_drawer_shifts,
+        "warranty_claims": warranty_claims,
     }
 
 
@@ -1413,6 +1427,7 @@ RECORD_COLLECTIONS: dict[str, str] = {
     "purchase_order": "purchase_orders",
     "expense": "expenses",
     "cash_drawer_shift": "cash_drawer_shifts",
+    "warranty_claim": "warranty_claims",
 }
 
 # Recorded conflicts can be older than the snapshot shipping, and a terminal may have

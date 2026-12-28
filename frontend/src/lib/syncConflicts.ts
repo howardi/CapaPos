@@ -21,6 +21,7 @@ export const SYNC_COLLECTIONS: Record<SyncEntityType, string> = {
   purchase_order: 'purchase_orders',
   expense: 'expenses',
   cash_drawer_shift: 'cash_drawer_shifts',
+  warranty_claim: 'warranty_claims',
 };
 
 /** Keys the server or the transport stamps on its own — never a real difference between two docs. */
@@ -228,5 +229,7 @@ export function describeSyncEvent(event: SyncEvent): string {
       return `Expense ${str(payload.category)} ${num(payload.amount) ?? ''}`.trim();
     case 'cash_drawer_shift':
       return `Cash drawer ${recordIdOf(event)}`;
+    case 'warranty_claim':
+      return `Warranty claim ${str(payload.claim_number) || recordIdOf(event)} (${str(payload.imei_or_serial)})`;
   }
 }

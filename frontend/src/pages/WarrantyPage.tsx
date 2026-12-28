@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { RotateCcw, Search, ShieldCheck, CreditCard } from 'lucide-react';
-import { db } from '../db/dexie';
+import { RotateCcw, Search, ShieldCheck, CreditCard, Truck } from 'lucide-react';
+import { claimsForUnit, db } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { formatDate, formatDateTime, warrantyExpiry, warrantyStatus } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
-import type { Sale, SerializedUnit, StockLedgerEntry } from '../lib/types';
+import type { Sale, SerializedUnit, StockLedgerEntry, WarrantyClaim } from '../lib/types';
+import { WARRANTY_CLAIM_STATUS_LABEL, WARRANTY_CLAIM_TYPE_LABEL } from '../lib/types';
 
 interface UnitHistory {
   unit: SerializedUnit;
@@ -16,7 +18,7 @@ interface TimelineEvent {
   at: string;
   title: string;
   detail?: string;
-  kind: 'intake' | 'trade_in' | 'sale' | 'return' | 'transfer';
+  kind: 'intake' | 'trade_in' | 'sale' | 'return' | 'transfer' | 'warranty';
 }
 
 const TIMELINE_DOT: Record<TimelineEvent['kind'], string> = {
@@ -25,9 +27,15 @@ const TIMELINE_DOT: Record<TimelineEvent['kind'], string> = {
   sale: 'bg-sky-400',
   return: 'bg-amber-400',
   transfer: 'bg-violet-400',
+  warranty: 'bg-teal-400',
 };
 
-function buildTimeline(unit: SerializedUnit, sales: Sale[], ledger: StockLedgerEntry[]): TimelineEvent[] {
+function buildTimeline(
+  unit: SerializedUnit,
+  sales: Sale[],
+  ledger: StockLedgerEntry[],
+  claims: WarrantyClaim[] = [],
+): TimelineEvent[] {
   const events: TimelineEvent[] = [
     {
       at: unit.created_at,
@@ -77,6 +85,21 @@ function buildTimeline(unit: SerializedUnit, sales: Sale[], ledger: StockLedgerE
       });
     }
   }
+  for (const claim of claims) {
+    claim.status_history.forEach((change, index) => {
+      events.push({
+        at: change.at,
+        title:
+          index === 0
+            ? `${WARRANTY_CLAIM_TYPE_LABEL[claim.claim_type]} claim ${claim.claim_number} opened`
+            : `Claim ${claim.claim_number} → ${WARRANTY_CLAIM_STATUS_LABEL[change.status]}`,
+        detail: [index === 0 ? claim.issue_description : change.note, change.by_name]
+          .filter(Boolean)
+          .join(' • '),
+        kind: 'warranty',
+      });
+    });
+  }
   events.sort((a, b) => a.at.localeCompare(b.at));
   return events;
 }
@@ -92,6 +115,12 @@ export function WarrantyPage() {
   const allSales = useLiveQuery(() => db.sales.toArray(), [], []);
   const allLedger = useLiveQuery(() => db.stock_ledger.toArray(), [], []);
   const allCreditAccounts = useLiveQuery(() => db.credit_accounts.toArray(), [], []);
+  const allClaims = useLiveQuery(() => db.warranty_claims.toArray(), [], []);
+
+  const unitClaims = useMemo(
+    () => (result ? claimsForUnit(allClaims, result.unit) : []),
+    [allClaims, result],
+  );
 
   const allHistories = useMemo<UnitHistory[]>(() => {
     return allUnits.map((unit) => ({
@@ -158,7 +187,7 @@ export function WarrantyPage() {
           <div className="card p-5">
             <h2 className="mb-4 text-sm font-semibold text-slate-200">Device Timeline</h2>
             <div>
-              {buildTimeline(result.unit, allSales, allLedger).map((event, index, events) => (
+              {buildTimeline(result.unit, allSales, allLedger, unitClaims).map((event, index, events) => (
                 <div key={index} className="relative flex gap-3">
                   <div className="flex flex-col items-center">
                     <span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${TIMELINE_DOT[event.kind]}`} />
@@ -254,6 +283,58 @@ export function WarrantyPage() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+
+          <div className="card p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-slate-200">Warranty &amp; RMA Claims</h2>
+              <Link to="/repairs?section=claims" className="text-[11px] font-semibold text-emerald-400 hover:underline">
+                Open the tracker
+              </Link>
+            </div>
+            {unitClaims.length === 0 ? (
+              <p className="text-sm text-slate-500">
+                No claims logged against this device yet. Open one from Repairs → Warranty &amp; RMA.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {unitClaims.map((claim) => (
+                  <div key={claim.id} className="rounded-lg border border-navy-700 bg-navy-800/50 p-4">
+                    <div className="mb-2 flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-emerald-300">{claim.claim_number}</span>
+                      <span className="badge bg-navy-700 text-slate-300">
+                        {WARRANTY_CLAIM_TYPE_LABEL[claim.claim_type]}
+                      </span>
+                      <span
+                        className={`badge ${
+                          claim.status === 'rejected'
+                            ? 'bg-red-500/15 text-red-300'
+                            : claim.status === 'replaced' || claim.status === 'repaired' || claim.status === 'closed'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-sky-500/15 text-sky-300'
+                        }`}
+                      >
+                        {claim.status === 'sent_to_supplier' && <Truck className="h-3 w-3" />}
+                        {WARRANTY_CLAIM_STATUS_LABEL[claim.status]}
+                      </span>
+                    </div>
+                    <dl className="grid gap-x-8 gap-y-1 text-xs sm:grid-cols-2">
+                      <Row label="Opened" value={formatDate(claim.date_opened)} />
+                      <Row label="Issue" value={claim.issue_description} />
+                      <Row label="Customer" value={claim.customer_name ?? '—'} />
+                      <Row label="Supplier" value={claim.supplier_name ?? '—'} />
+                      {claim.expected_return_date && (
+                        <Row label="Expected back" value={formatDate(`${claim.expected_return_date}T12:00:00`)} />
+                      )}
+                      {claim.resolved_at && <Row label="Resolved" value={formatDate(claim.resolved_at)} />}
+                    </dl>
+                    {claim.resolution_notes && (
+                      <p className="mt-2 text-[11px] text-slate-400">{claim.resolution_notes}</p>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
           </div>
