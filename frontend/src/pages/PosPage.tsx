@@ -898,20 +898,18 @@ export function PosPage() {
         )}
         <div>
           <label className="label">Customer</label>
-          <div className="flex w-full items-center gap-2">
-            <div className="min-w-0 flex-1">
-              <CustomerPicker
-                value={customerId}
-                name={customerName}
-                types={visibleCustomerTypes}
-                onChange={(id, name, phone) => {
-                  setCustomerId(id);
-                  setCustomerName(name);
-                  setCustomerPhone(phone);
-                  setPosTypeOverride('');
-                }}
-              />
-            </div>
+          <div className="flex w-full items-end gap-2">
+            <CustomerPicker
+              value={customerId}
+              name={customerName}
+              types={visibleCustomerTypes}
+              onChange={(id, name, phone) => {
+                setCustomerId(id);
+                setCustomerName(name);
+                setCustomerPhone(phone);
+                setPosTypeOverride('');
+              }}
+            />
             <button
               className="btn-secondary shrink-0 !px-3"
               title="New customer"
@@ -1776,7 +1774,7 @@ function CustomerPicker({
   const options = customers.filter((c) => !c.customer_type || visible.has(c.customer_type));
   return (
     <select
-      className="input"
+      className="input min-w-0 flex-1"
       value={value}
       onChange={(e) => {
         const customer = customers.find((c) => c.id === e.target.value);
