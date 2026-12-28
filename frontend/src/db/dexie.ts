@@ -2948,10 +2948,11 @@ export async function wipeDeviceCache(): Promise<void> {
   await Promise.all(db.tables.map((table) => table.clear()));
 }
 
-// Business data that lives outside IndexedDB. The names are frozen — renaming one orphans
-// whatever a real till already cached — and 'capapos_theme' is deliberately absent because a
-// colour preference carries no store data.
-const DEVICE_BUSINESS_KEYS = ['capapos_pos_cart'];
+// Business data that lives outside IndexedDB. The cart name is frozen — renaming it orphans
+// whatever a real till already cached — 'capapos_theme' is deliberately absent because a colour
+// preference carries no store data, and the nav stack is listed because a route trail names the
+// records of whichever store built it.
+const DEVICE_BUSINESS_KEYS = ['capapos_pos_cart', 'uchpos-nav-stack'];
 
 /**
  * Clear the non-IndexedDB business data that a wipe leaves behind.
