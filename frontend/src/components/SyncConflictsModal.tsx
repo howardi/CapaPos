@@ -14,6 +14,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {
+  autoClearIdenticalConflict,
   listConflicts,
   logAudit,
   resolveConflictKeepLocal,
@@ -214,6 +215,7 @@ export function SyncConflictsModal({ open, onClose }: SyncConflictsModalProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [bulk, setBulk] = useState<'local' | 'server' | null>(null);
+  const [falseConflicts, setFalseConflicts] = useState(0);
   const settled = useRef<Set<string>>(new Set());
   const canResolve = user!.role !== 'cashier';
   const total = conflicts?.length ?? 0;
@@ -245,25 +247,35 @@ export function SyncConflictsModal({ open, onClose }: SyncConflictsModalProps) {
     if (!open) return;
     let cancelled = false;
     void (async () => {
+      let autoCleared = 0;
       for (const event of conflicts ?? []) {
         if (cancelled || settled.current.has(event.client_event_id)) continue;
-        if (event.server_doc) {
-          setRow(event.client_event_id, { doc: event.server_doc });
-          settled.current.add(event.client_event_id);
-          continue;
+        let doc = event.server_doc;
+        if (!doc) {
+          if (!syncState.online) continue;
+          doc = await loadServerDoc(event);
+          if (cancelled) return;
+          // `undefined` is "could not be read", which must not retire a row that may hold work.
+          if (doc === undefined) continue;
+        } else {
+          setRow(event.client_event_id, { doc });
         }
-        if (!syncState.online) continue;
-        const outcome = await loadServerDoc(event);
-        if (cancelled) return;
-        if (outcome !== undefined) settled.current.add(event.client_event_id);
+        settled.current.add(event.client_event_id);
+        if (await autoClearIdenticalConflict(event.client_event_id, doc)) autoCleared += 1;
       }
+      if (cancelled || autoCleared === 0) return;
+      setFalseConflicts((count) => count + autoCleared);
+      toast(
+        'info',
+        `${autoCleared} conflict${autoCleared === 1 ? '' : 's'} auto-cleared — the values already match the server`
+      );
     })();
     return () => {
       cancelled = true;
     };
     // `conflicts` belongs here: a bulk resolve surfaces replacement events that need their own
     // server copy. syncState.online too — reconnecting must let an open modal finish loading.
-  }, [open, conflicts, loadServerDoc, setRow, syncState.online]);
+  }, [open, conflicts, loadServerDoc, setRow, syncState.online, toast]);
 
   async function audit(event: SyncEvent, action: string) {
     await logAudit({
@@ -387,6 +399,12 @@ export function SyncConflictsModal({ open, onClose }: SyncConflictsModalProps) {
             <p className="max-w-sm text-xs text-slate-500">
               Every change this terminal made is either on the server or still queued.
             </p>
+            {falseConflicts > 0 && (
+              <p className="max-w-sm text-xs text-emerald-300/80">
+                {falseConflicts} cleared without asking — the rejected write changed no field values, only the
+                timestamp, so there was never a real choice to make.
+              </p>
+            )}
             <button className="btn-secondary mt-2 !py-1.5 text-xs" onClick={() => void syncEngine.syncNow()}>
               <RefreshCw className={`h-3.5 w-3.5 ${syncState.phase !== 'idle' ? 'animate-spin' : ''}`} />
               Sync Now
@@ -398,6 +416,12 @@ export function SyncConflictsModal({ open, onClose }: SyncConflictsModalProps) {
               Each conflict below was rejected by the server — usually a newer copy from another terminal, an IMEI sold
               twice, or not enough stock. Compare the two versions, then pick which one wins.
             </p>
+            {falseConflicts > 0 && (
+              <p className="mb-3 text-xs text-emerald-300/80">
+                {falseConflicts} rejected write{falseConflicts === 1 ? '' : 's'} cleared without asking because it
+                matched the server field for field. Everything below differs by more than a timestamp.
+              </p>
+            )}
             <div className="space-y-3">
               {(conflicts ?? []).map((event) => (
                 <ConflictRow

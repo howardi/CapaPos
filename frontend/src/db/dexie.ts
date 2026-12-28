@@ -48,6 +48,7 @@ import { defaultPosCustomerTypes } from '../lib/customerTypes';
 import {
   diffRecords,
   docUpdatedAt,
+  isIdenticalToServer,
   recordIdFor,
   SYNC_COLLECTIONS as SYNC_TABLE_NAMES,
 } from '../lib/syncConflicts';
@@ -2752,17 +2753,56 @@ export async function applyPushResults(response: PushResponse): Promise<void> {
       const event = await db.sync_queue.get(result.client_event_id);
       if (!event) continue;
       if (result.status === 'conflict') {
+        const serverDoc = result.server_doc ?? null;
+        if (isIdenticalToServer(event, serverDoc)) {
+          await db.sync_queue.put({
+            ...event,
+            status: 'synced',
+            server_message: '',
+            server_doc: null,
+            resolved_note: 'Auto-cleared: this terminal’s values already match the server',
+          });
+          continue;
+        }
         await db.sync_queue.put({
           ...event,
           status: 'conflict',
           server_message: result.message,
-          server_doc: result.server_doc ?? null,
+          server_doc: serverDoc,
         });
       } else {
         await db.sync_queue.put({ ...event, status: 'synced', server_message: '', server_doc: null });
       }
     }
   });
+}
+
+/**
+ * Retire a stored conflict once the server copy proves identical to this terminal's values.
+ *
+ * Events rejected before the no-op rule shipped keep occupying the badge until a human picks
+ * a winner, so the modal checks each one as its server copy arrives. The local row already
+ * matches MongoDB, so nothing needs writing.
+ */
+export async function autoClearIdenticalConflict(
+  eventId: string,
+  serverDoc?: Record<string, unknown> | null
+): Promise<boolean> {
+  let cleared = false;
+  await db.transaction('rw', db.sync_queue, async () => {
+    const event = await db.sync_queue.get(eventId);
+    if (!event || event.status !== 'conflict') return;
+    if (!isIdenticalToServer(event, serverDoc ?? event.server_doc)) return;
+    await db.sync_queue.put({
+      ...event,
+      status: 'synced',
+      server_message: '',
+      server_doc: null,
+      resolved_note: 'Auto-cleared: this terminal’s values already match the server',
+    });
+    cleared = true;
+  });
+  return cleared;
 }
 
 export async function discardConflict(eventId: string): Promise<void> {

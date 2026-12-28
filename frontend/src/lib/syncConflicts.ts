@@ -134,6 +134,19 @@ export function diffRecords(local: Payload | null, server: Payload | null): Fiel
   return diffs;
 }
 
+/**
+ * A rejected write that changes nothing is not a conflict — the terminal replayed a value the
+ * server already holds and only the timestamps moved. Uses the same comparison the diff table
+ * shows, so a row can never read "no field differences" while staying stuck as a conflict.
+ * Both copies must exist: an empty local doc or a missing server doc means real work at stake.
+ */
+export function isIdenticalToServer(event: SyncEvent, serverDoc: Payload | null | undefined): boolean {
+  if (!serverDoc) return false;
+  const local = localDocFor(event);
+  if (Object.keys(local).length === 0) return false;
+  return diffRecords(local, serverDoc).length === 0;
+}
+
 export interface ServerDocLookup {
   /** The server copy, or null when MongoDB genuinely holds no such record. */
   doc: Payload | null;
