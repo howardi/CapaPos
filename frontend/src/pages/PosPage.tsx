@@ -1781,7 +1781,7 @@ function CustomerPicker({
         onChange(customer?.id ?? '', customer?.name ?? '', customer?.phone ?? '');
       }}
     >
-      <option value="">{name || 'Walk-in customer'}</option>
+      <option value="">{name || 'Guest / Unsaved (optional)'}</option>
       {options.map((customer) => (
         <option key={customer.id} value={customer.id}>
           {customer.name}
