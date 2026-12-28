@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Eye, History, MessageCircle, RotateCcw, Search } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, ReceiptText, RotateCcw, Search } from 'lucide-react';
 import { db, returnSale, round2, type RestockSpec } from '../db/dexie';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -8,13 +10,56 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import type { CustomerType, ReturnedItem, Sale, SaleItem } from '../lib/types';
-import { customerTypeBadge, customerTypeLabel } from '../lib/customerTypes';
+import {
+  buildItemizedRows,
+  filterItemizedRows,
+  itemizedExportRows,
+  summarizeItemizedRows,
+  type ItemizedRow,
+} from '../lib/itemizedSales';
+import { ALL_CUSTOMER_TYPE_VALUES, customerTypeBadge, customerTypeLabel } from '../lib/customerTypes';
 import { CustomerTypeChips } from './CustomersPage';
-import { formatDateTime } from '../lib/utils';
+import { endOfDayIso, formatDateTime, localDateKey, startOfDayIso } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 
+type SalesTab = 'receipts' | 'itemized';
+
 export function SalesPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab: SalesTab = searchParams.get('tab') === 'itemized' ? 'itemized' : 'receipts';
+
+  function setTab(next: SalesTab) {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'receipts') params.delete('tab');
+    else params.set('tab', next);
+    setSearchParams(params, { replace: true });
+  }
+
+  const tabButton = (id: SalesTab, label: string, Icon: typeof ReceiptText) => (
+    <button
+      onClick={() => setTab(id)}
+      className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-medium transition-colors sm:gap-2 sm:px-3 sm:text-sm ${
+        tab === id ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+      }`}
+    >
+      <Icon className="h-4 w-4 shrink-0" />
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto rounded-lg bg-navy-800 p-1 sm:w-[26rem]">
+        {tabButton('receipts', 'Receipts', ReceiptText)}
+        {tabButton('itemized', 'Itemized Sales', ListOrdered)}
+      </div>
+      {tab === 'receipts' ? <ReceiptsTab /> : <ItemizedSalesTab />}
+    </div>
+  );
+}
+
+function ReceiptsTab() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
   const canReturn = user!.role !== 'cashier';
@@ -239,6 +284,414 @@ export function SalesPage() {
         />
       )}
     </div>
+  );
+}
+
+/* ================================ itemized sales report ================================ */
+
+const ITEM_TYPE_BADGE: Record<SaleItem['type'], string> = {
+  serialized: 'bg-sky-500/15 text-sky-300',
+  accessory: 'bg-violet-500/15 text-violet-300',
+};
+
+function ItemizedSalesTab() {
+  const { user, settings } = useAuth();
+  const { toast } = useToast();
+  /** The server strips `cost_price` from sale lines on cashier pulls, so cost is untrusted there anyway. */
+  const showCost = user!.role !== 'cashier';
+
+  const [fromDate, setFromDate] = useState(() =>
+    localDateKey(new Date(new Date().getFullYear(), new Date().getMonth(), 1)),
+  );
+  const [toDate, setToDate] = useState(() => localDateKey());
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'all' | SaleItem['type']>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | Sale['status']>('all');
+  const [cashierFilter, setCashierFilter] = useState('all');
+  const [customerTypeFilter, setCustomerTypeFilter] = useState<'all' | CustomerType>('all');
+  const [viewing, setViewing] = useState<Sale | null>(null);
+
+  const sales = useLiveQuery(() => db.sales.orderBy('created_at').reverse().toArray(), [], []);
+
+  const period = useMemo(() => {
+    const from = new Date(`${fromDate}T12:00:00`);
+    const to = new Date(`${toDate}T12:00:00`);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from > to) return null;
+    return { fromIso: startOfDayIso(from), toIso: endOfDayIso(to) };
+  }, [fromDate, toDate]);
+
+  const lineRows = useMemo(() => buildItemizedRows(sales), [sales]);
+
+  const cashierOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const sale of sales) if (sale.sold_by_name) names.add(sale.sold_by_name);
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [sales]);
+
+  const customerTypeOptions = useMemo(() => {
+    const present = new Set<CustomerType>();
+    for (const sale of sales) present.add(sale.customer_type ?? 'walk_in');
+    return ALL_CUSTOMER_TYPE_VALUES.filter((value) => present.has(value));
+  }, [sales]);
+
+  const filtered = useMemo(
+    () =>
+      period
+        ? filterItemizedRows(lineRows, {
+            fromIso: period.fromIso,
+            toIso: period.toIso,
+            search,
+            type: typeFilter,
+            status: statusFilter,
+            cashier: cashierFilter,
+            customerType: customerTypeFilter,
+          })
+        : [],
+    [lineRows, period, search, typeFilter, statusFilter, cashierFilter, customerTypeFilter],
+  );
+
+  const summary = useMemo(() => summarizeItemizedRows(filtered), [filtered]);
+
+  const exportData = () => itemizedExportRows(filtered, showCost);
+
+  function exportExcel() {
+    const data = exportData();
+    if (data.length === 0) return;
+    const worksheet = XLSX.utils.json_to_sheet(data);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Itemized Sales');
+    XLSX.writeFile(workbook, `itemized-sales-${fromDate}-to-${toDate}.xlsx`);
+    toast('success', `${data.length} itemized line${data.length === 1 ? '' : 's'} exported to Excel`);
+  }
+
+  function exportCsv() {
+    const data = exportData();
+    if (data.length === 0) return;
+    const headers = Object.keys(data[0]);
+    const lines = [headers, ...data.map((record) => headers.map((key) => record[key] ?? ''))].map((cells) =>
+      cells.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','),
+    );
+    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `itemized-sales-${fromDate}-to-${toDate}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast('success', `${data.length} itemized line${data.length === 1 ? '' : 's'} exported to CSV`);
+  }
+
+  const columns: Column<ItemizedRow>[] = [
+    {
+      key: 'date',
+      header: 'Date',
+      nowrap: true,
+      render: (row) => <span className="text-xs text-slate-300">{formatDateTime(row.sale.created_at)}</span>,
+    },
+    {
+      key: 'receipt',
+      header: 'Receipt #',
+      nowrap: true,
+      render: (row) => (
+        <button
+          className="font-mono text-xs text-emerald-300 hover:underline"
+          title="Open receipt"
+          onClick={() => setViewing(row.sale)}
+        >
+          {row.sale.receipt_no}
+        </button>
+      ),
+    },
+    {
+      key: 'item',
+      header: 'Item Name',
+      render: (row) => (
+        <div className="min-w-0">
+          <div className="truncate text-slate-200">{row.item.name}</div>
+          <span className={`badge mt-0.5 ${ITEM_TYPE_BADGE[row.item.type]}`}>
+            {row.item.type === 'serialized' ? 'Device' : 'Accessory'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'identifier',
+      header: 'IMEI / Serial / SKU',
+      nowrap: true,
+      render: (row) => <span className="font-mono text-[11px] text-slate-400">{row.item.serial_or_sku}</span>,
+    },
+    { key: 'qty', header: 'Qty', align: 'right', render: (row) => row.qty },
+    {
+      key: 'unitPrice',
+      header: 'Unit Price',
+      align: 'right',
+      nowrap: true,
+      render: (row) => formatCurrency(row.item.unit_price || 0, settings),
+    },
+    {
+      key: 'lineTotal',
+      header: 'Line Total',
+      align: 'right',
+      nowrap: true,
+      render: (row) => <span className="font-semibold text-slate-100">{formatCurrency(row.lineTotal, settings)}</span>,
+    },
+    ...(showCost
+      ? [
+          {
+            key: 'cost',
+            header: 'Unit Cost / Profit',
+            align: 'right' as const,
+            nowrap: true,
+            render: (row: ItemizedRow) => (
+              <div>
+                <div className="text-xs text-slate-400">{formatCurrency(row.item.cost_price || 0, settings)}</div>
+                <div
+                  className={`text-xs font-semibold ${
+                    row.profit >= 0 ? 'text-emerald-300' : 'text-red-300'
+                  }`}
+                >
+                  {formatCurrency(row.profit, settings)}
+                </div>
+              </div>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: 'customer',
+      header: 'Customer',
+      render: (row) => (
+        <div className="min-w-0">
+          <div className="truncate text-slate-200">{row.sale.customer_name ?? 'Walk-in'}</div>
+          <span className={`badge mt-0.5 ${customerTypeBadge(row.sale.customer_type ?? 'walk_in')}`}>
+            {customerTypeLabel(row.sale.customer_type ?? 'walk_in')}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'cashier',
+      header: 'Cashier',
+      nowrap: true,
+      render: (row) => <span className="text-xs text-slate-300">{row.sale.sold_by_name ?? '—'}</span>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      nowrap: true,
+      render: (row) => (
+        <span
+          className={`badge ${
+            row.sale.status === 'returned' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
+          }`}
+        >
+          {row.sale.status === 'returned' ? 'Returned' : 'Completed'}
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <div className="card flex flex-wrap items-end gap-3 p-4">
+        <div>
+          <label className="label">From</label>
+          <input type="date" className="input w-40" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+        </div>
+        <div>
+          <label className="label">To</label>
+          <input type="date" className="input w-40" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+        </div>
+        <div className="relative min-w-[13rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+          <input
+            className="input w-full pl-9"
+            placeholder="Item, IMEI / serial / SKU, receipt or customer…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <select
+          className="input w-full sm:w-40"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+        >
+          <option value="all">All item types</option>
+          <option value="serialized">Devices (Serialized)</option>
+          <option value="accessory">Accessories</option>
+        </select>
+        <select
+          className="input w-full sm:w-36"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+        >
+          <option value="all">All statuses</option>
+          <option value="completed">Completed</option>
+          <option value="returned">Returned</option>
+        </select>
+        <select
+          className="input w-full sm:w-40"
+          value={cashierFilter}
+          onChange={(e) => setCashierFilter(e.target.value)}
+        >
+          <option value="all">All cashiers</option>
+          {cashierOptions.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <select
+          className="input w-full sm:w-40"
+          value={customerTypeFilter}
+          onChange={(e) => setCustomerTypeFilter(e.target.value as typeof customerTypeFilter)}
+        >
+          <option value="all">All customer types</option>
+          {customerTypeOptions.map((value) => (
+            <option key={value} value={value}>
+              {customerTypeLabel(value)}
+            </option>
+          ))}
+        </select>
+        <div className="ml-auto flex gap-2">
+          <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={exportExcel} disabled={filtered.length === 0}>
+            <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel
+          </button>
+          <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={exportCsv} disabled={filtered.length === 0}>
+            <Download className="h-3.5 w-3.5" /> Export CSV
+          </button>
+        </div>
+      </div>
+
+      <div className="card p-4">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="rounded-lg bg-navy-800 p-3">
+            <div className="text-[10px] uppercase tracking-wide text-slate-500">Total Lines / Qty Sold</div>
+            <div className="mt-1 text-lg font-bold text-slate-100">
+              {summary.lines} <span className="text-xs font-medium text-slate-400">line{summary.lines === 1 ? '' : 's'}</span>
+            </div>
+            <div className="text-[11px] text-slate-500">
+              {summary.qty} unit{summary.qty === 1 ? '' : 's'} · {summary.receipts} receipt{summary.receipts === 1 ? '' : 's'}
+            </div>
+          </div>
+          <div className="rounded-lg bg-navy-800 p-3">
+            <div className="text-[10px] uppercase tracking-wide text-slate-500">Total Revenue</div>
+            <div className="mt-1 text-lg font-bold text-emerald-300">{formatCurrency(summary.revenue, settings)}</div>
+            <div className="text-[11px] text-slate-500">qty × unit price</div>
+          </div>
+          {showCost && (
+            <div className="rounded-lg bg-navy-800 p-3">
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">Total Gross Profit</div>
+              <div className={`mt-1 text-lg font-bold ${summary.profit >= 0 ? 'text-slate-100' : 'text-red-300'}`}>
+                {formatCurrency(summary.profit, settings)}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {summary.marginPct}% margin · cost {formatCurrency(summary.cost, settings)}
+              </div>
+            </div>
+          )}
+        </div>
+        {showCost && (summary.discounts > 0 || summary.dispatchFees > 0) && (
+          <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+            Line values are gross of the {formatCurrency(summary.discounts, settings)} discounted on these receipts and
+            exclude {formatCurrency(summary.dispatchFees, settings)} of dispatch fees, so after both these receipts carry{' '}
+            {formatCurrency(summary.pnlGrossProfit, settings)} of gross profit — before the Profit &amp; Loss statement
+            nets any refunds.
+          </p>
+        )}
+        {!period && (
+          <p className="mt-2 text-[10px] text-amber-300">
+            The start date must be on or before the end date, so no lines are listed.
+          </p>
+        )}
+
+        <div className="mt-3">
+          <ResponsiveTable
+            data={filtered}
+            columns={columns}
+            rowKey={(row) => row.key}
+            minWidth={showCost ? '1240px' : '1080px'}
+            emptyState={
+              <p className="px-3 py-8 text-center text-xs text-slate-500">
+                No itemized lines match the current filters.
+              </p>
+            }
+            mobileCard={(row) => (
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-slate-100">{row.item.name}</div>
+                    <div className="mt-0.5 font-mono text-[10px] text-slate-500">{row.item.serial_or_sku}</div>
+                  </div>
+                  <span
+                    className={`badge shrink-0 ${
+                      row.sale.status === 'returned' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
+                    }`}
+                  >
+                    {row.sale.status === 'returned' ? 'Returned' : 'Completed'}
+                  </span>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                  <span className="text-slate-500">Receipt</span>
+                  <button
+                    className="truncate text-right font-mono text-[11px] text-emerald-300"
+                    onClick={() => setViewing(row.sale)}
+                  >
+                    {row.sale.receipt_no}
+                  </button>
+                  <span className="text-slate-500">Sold</span>
+                  <span className="truncate text-right text-slate-300">{formatDateTime(row.sale.created_at)}</span>
+                  <span className="text-slate-500">Type</span>
+                  <span className={`badge w-fit ${ITEM_TYPE_BADGE[row.item.type]}`}>
+                    {row.item.type === 'serialized' ? 'Device' : 'Accessory'}
+                  </span>
+                  <span className="text-slate-500">Qty × Unit price</span>
+                  <span className="text-right text-slate-300">
+                    {row.qty} × {formatCurrency(row.item.unit_price || 0, settings)}
+                  </span>
+                  <span className="text-slate-500">Line total</span>
+                  <span className="text-right font-semibold text-emerald-300">
+                    {formatCurrency(row.lineTotal, settings)}
+                  </span>
+                  {showCost && (
+                    <>
+                      <span className="text-slate-500">Unit cost / Profit</span>
+                      <span className="text-right text-slate-300">
+                        {formatCurrency(row.item.cost_price || 0, settings)} ·{' '}
+                        <span className={row.profit >= 0 ? 'text-emerald-300' : 'text-red-300'}>
+                          {formatCurrency(row.profit, settings)}
+                        </span>
+                      </span>
+                    </>
+                  )}
+                  <span className="text-slate-500">Customer</span>
+                  <span className="truncate text-right text-slate-300">
+                    {row.sale.customer_name ?? 'Walk-in'}
+                    <span className="ml-1 text-[10px] text-slate-500">
+                      {customerTypeLabel(row.sale.customer_type ?? 'walk_in')}
+                    </span>
+                  </span>
+                  <span className="text-slate-500">Cashier</span>
+                  <span className="truncate text-right text-slate-300">{row.sale.sold_by_name ?? '—'}</span>
+                </div>
+                <div className="mt-3 flex justify-end border-t border-navy-700 pt-2">
+                  <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setViewing(row.sale)}>
+                    <Eye className="h-3.5 w-3.5" /> Receipt
+                  </button>
+                </div>
+              </div>
+            )}
+          />
+        </div>
+
+        <p className="mt-3 border-t border-navy-700 pt-2 text-[11px] text-slate-500">
+          {summary.lines} line{summary.lines === 1 ? '' : 's'} from {summary.receipts} receipt
+          {summary.receipts === 1 ? '' : 's'} in the selected range.
+        </p>
+      </div>
+
+      {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
+    </>
   );
 }
 
