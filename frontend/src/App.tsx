@@ -29,6 +29,7 @@ const DigestPage = lazy(() => import('./pages/DigestPage').then((m) => ({ defaul
 const SuperAdminPage = lazy(() => import('./pages/SuperAdminPage').then((m) => ({ default: m.SuperAdminPage })));
 const SubscriptionPage = lazy(() => import('./pages/SubscriptionPage').then((m) => ({ default: m.SubscriptionPage })));
 const ExpensesPage = lazy(() => import('./pages/ExpensesPage').then((m) => ({ default: m.ExpensesPage })));
+const AccountingPage = lazy(() => import('./pages/AccountingPage').then((m) => ({ default: m.AccountingPage })));
 
 function Forbidden({ message }: { message: string }) {
   return (
@@ -116,6 +117,10 @@ export default function App() {
           <Route
             path="/expenses"
             element={user.role === 'cashier' ? <Navigate to="/" replace /> : <ExpensesPage />}
+          />
+          <Route
+            path="/accounting"
+            element={user.role === 'cashier' ? <Navigate to="/" replace /> : <AccountingPage />}
           />
           <Route path="/shifts" element={<ShiftsPage />} />
           <Route

@@ -71,9 +71,10 @@ interface ReturnMaths {
 /**
  * `returned_items[].refund_amount` stores the whole-sale net refund on every line, so summing it
  * over-refunds by the number of returned lines. The refund is recomputed from the original sale
- * lines instead, using the same proration the returns modal applies.
+ * lines instead, using the same proration the returns modal applies. Exported so the cash-flow
+ * ledger books the identical refund figure the P&L deducts.
  */
-function returnMaths(sale: Sale): ReturnMaths {
+export function returnMaths(sale: Sale): ReturnMaths {
   const lines = sale.returned_items ?? [];
   if (lines.length === 0) {
     // Legacy full-sale return with no line detail: the whole receipt came back.

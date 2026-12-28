@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   Boxes,
   Banknote,
+  Calculator,
   CalendarClock,
   CreditCard,
   Crown,
@@ -50,7 +51,11 @@ interface NavItem {
   roles?: string[];
   superAdmin?: boolean;
   badge?: 'pending' | 'conflicts' | 'lowStock';
+  /** Muted group header printed above this item when it starts a new section. */
+  section?: string;
 }
+
+const FINANCE_SECTION = 'Finance & Accounting';
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -60,14 +65,15 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/customers', label: 'Customers', icon: Users },
   { to: '/transfers', label: 'Stock Transfers', icon: Truck, roles: ['owner_admin', 'store_manager'] },
   { to: '/sales', label: 'Sales & Returns', icon: History },
-  { to: '/credit', label: 'Credit & Installments', icon: CreditCard },
   { to: '/repairs', label: 'Repairs', icon: Wrench },
   { to: '/suppliers', label: 'Suppliers & POs', icon: Package, roles: ['owner_admin', 'store_manager'] },
+  { to: '/credit', label: 'Credit & Installments', icon: CreditCard, section: FINANCE_SECTION },
   { to: '/expenses', label: 'Expenses', icon: Receipt, roles: ['owner_admin', 'store_manager'] },
   { to: '/shifts', label: 'Shifts & Commissions', icon: Banknote },
   { to: '/digest', label: 'Daily Digest', icon: CalendarClock, roles: ['owner_admin', 'store_manager'] },
   { to: '/reports/pnl', label: 'Profit & Loss', icon: TrendingUp, roles: ['owner_admin', 'store_manager'] },
   { to: '/zreport', label: 'Z-Report', icon: FileBarChart2, roles: ['owner_admin', 'store_manager'] },
+  { to: '/accounting', label: 'Accounting', icon: Calculator, roles: ['owner_admin', 'store_manager'] },
   { to: '/import-export', label: 'Import / Export', icon: FileSpreadsheet, roles: ['owner_admin', 'store_manager'] },
   { to: '/sync', label: 'Sync Center', icon: RefreshCw, badge: 'conflicts' },
   { to: '/audit', label: 'Audit Trail', icon: ScrollText, roles: ['owner_admin'] },
@@ -91,6 +97,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/digest': 'Daily Digest & Reminders',
   '/reports/pnl': 'Profit & Loss Statement',
   '/zreport': 'End-of-Day Z-Report',
+  '/accounting': 'Accounting',
   '/import-export': 'Import / Export Center',
   '/sync': 'Sync & Conflicts Center',
   '/audit': 'Audit Trail',
@@ -146,7 +153,7 @@ export function Layout() {
         )}
       </div>
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
-        {navItems.map((item) => {
+        {navItems.map((item, index) => {
           const Icon = item.icon;
           const count =
             item.badge === 'pending'
@@ -156,35 +163,46 @@ export function Layout() {
                 : item.badge === 'lowStock'
                   ? lowStockAlerts.length
                   : 0;
+          // Only sections the role can actually see get a header, and only once each.
+          const header = item.section && item.section !== navItems[index - 1]?.section ? item.section : null;
           return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === '/'}
-              onClick={() => setSidebarOpen(false)}
-              title={collapsed ? item.label : undefined}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                  collapsed ? 'justify-center px-2' : ''
-                } ${
-                  isActive
-                    ? 'bg-emerald-500/15 font-semibold text-emerald-300'
-                    : 'text-slate-400 hover:bg-navy-800 hover:text-slate-200'
-                }`
-              }
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="flex-1">{item.label}</span>}
-              {!collapsed && count > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                    item.badge === 'conflicts' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'
-                  }`}
-                >
-                  {count}
-                </span>
-              )}
-            </NavLink>
+            <Fragment key={item.to}>
+              {header &&
+                (collapsed ? (
+                  <div className="mx-1 my-2 border-t border-navy-700" role="separator" />
+                ) : (
+                  <div className="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    {header}
+                  </div>
+                ))}
+              <NavLink
+                to={item.to}
+                end={item.to === '/'}
+                onClick={() => setSidebarOpen(false)}
+                title={collapsed ? item.label : undefined}
+                className={({ isActive }) =>
+                  `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    collapsed ? 'justify-center px-2' : ''
+                  } ${
+                    isActive
+                      ? 'bg-emerald-500/15 font-semibold text-emerald-300'
+                      : 'text-slate-400 hover:bg-navy-800 hover:text-slate-200'
+                  }`
+                }
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {!collapsed && <span className="flex-1">{item.label}</span>}
+                {!collapsed && count > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      item.badge === 'conflicts' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </NavLink>
+            </Fragment>
           );
         })}
       </nav>
