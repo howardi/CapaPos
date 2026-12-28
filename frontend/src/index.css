@@ -53,13 +53,14 @@
 
 html.dark {
   color-scheme: dark;
-  --c-navy-500: 47 74 125;
-  --c-navy-600: 36 59 102;
-  --c-navy-700: 26 45 79;
-  --c-navy-800: 18 32 58;
-  --c-navy-850: 14 27 48;
-  --c-navy-900: 11 21 38;
-  --c-navy-950: 6 13 28;
+  /* Neutral "ink" ramp: the old blue-saturated navy read as a generic AI dark theme. */
+  --c-navy-500: 62 68 80;
+  --c-navy-600: 51 56 66;
+  --c-navy-700: 40 44 52;
+  --c-navy-800: 30 33 40;
+  --c-navy-850: 24 27 33;
+  --c-navy-900: 18 20 25;
+  --c-navy-950: 12 14 18;
 
   --c-slate-50: 248 250 252;
   --c-slate-100: 241 245 249;
@@ -95,7 +96,7 @@ html.dark {
 
   --c-violet-300: 196 181 253;
 
-  --shadow-card: 0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2);
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.28);
 }
 
 @layer base {
