@@ -40,6 +40,7 @@ import { SyncBadge } from './SyncBadge';
 import { NotificationBell } from './NotificationBell';
 import { BackButton } from './BackButton';
 import { RenewalBanner } from './RenewalBanner';
+import { UpdateBanner } from './UpdateBanner';
 
 interface NavItem {
   to: string;
@@ -287,6 +288,7 @@ export function Layout() {
           </div>
         </header>
         <main className="min-w-0 flex-1 p-3 sm:p-4 lg:p-6">
+          <UpdateBanner />
           <RenewalBanner />
           <Outlet />
         </main>

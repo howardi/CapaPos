@@ -138,7 +138,7 @@ docker run -d --name uchpos-mongo -p 27017:27017 mongo:7
 1. Push the repo to GitHub, then **Add New Project** in Vercel.
 2. Set **Root Directory** to `frontend`, framework **Vite**. Build command `npm run build`, output `dist`.
 3. Add environment variable `VITE_API_URL` = your deployed backend URL (e.g. `https://your-api.onrender.com`).
-4. Deploy. `frontend/vercel.json` rewrites every route to `index.html` (excluding the service worker and static assets, with `sw.js` served no-cache and hashed assets immutable), and the service worker precaches the whole app shell so the PWA boots offline after the first visit.
+4. Deploy. `frontend/vercel.json` rewrites every route to `index.html` (excluding the service worker and static assets, with `sw.js` served no-cache and hashed assets immutable), and the service worker precaches the whole app shell so the PWA boots offline after the first visit. A till that stays open across a deploy re-checks `sw.js` every 20 minutes and on tab focus, then shows a **Reload now** banner instead of reloading mid-sale.
 
 ### Backend (Render, Railway, Heroku or any container host)
 
