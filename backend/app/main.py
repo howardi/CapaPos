@@ -56,6 +56,25 @@ logger.info(
     settings.environment,
 )
 
+# The API answers GETs straight in a browser, so it must never be a frame or a MIME
+# guesser, and it holds no page to embed. CSP is left off deliberately: this origin only
+# serves JSON, and a policy strict enough to be worth having would break the /docs page.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
+    "Cache-Control": "no-store",
+}
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    for header, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
+    return response
+
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(sync.router)

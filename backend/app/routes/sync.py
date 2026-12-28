@@ -26,17 +26,27 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "vendor_credit_payment", "audit_log", "cash_drawer_shift"}
 
 
+class _ForeignRecordError(Exception):
+    """A sync write tried to overwrite a record that another store owns."""
+
+
 class _StampedCollection:
     """Pass-through collection that stamps server receipt time onto every write.
 
     A terminal records a sale offline with its own clock, so the document can arrive
     days later carrying an `updated_at` that is already behind the watermark its peers
     pulled. Replication therefore keys on `synced_at`, which only this server writes.
+
+    Every `replace_one` keyed by a client-supplied `_id` also has to prove ownership:
+    an upsert on a foreign id would otherwise hand that record to the attacker's store
+    and delete it from its real owner's pulls.
     """
 
-    def __init__(self, collection: Any, stamp: str) -> None:
+    def __init__(self, collection: Any, stamp: str, tenant_id: str = "", name: str = "") -> None:
         self._collection = collection
         self._stamp = stamp
+        self._tenant_id = tenant_id
+        self._name = name
 
     def __getattr__(self, name: str) -> Any:
         if name == "replace_one":
@@ -47,10 +57,25 @@ class _StampedCollection:
             return self._insert_one
         return getattr(self._collection, name)
 
+    async def _reject_foreign_id(self, spec: dict) -> None:
+        if not self._tenant_id or "tenant_id" in spec:
+            return
+        record_id = spec.get("_id")
+        if not isinstance(record_id, str):
+            return
+        owner = await self._collection.find_one({"_id": record_id}, {"tenant_id": 1})
+        foreign = (owner or {}).get("tenant_id")
+        if foreign not in (None, "", self._tenant_id):
+            raise _ForeignRecordError(
+                f"Refused: that {self._name or 'record'} id belongs to another store"
+            )
+
     async def _replace_one(self, spec: dict, doc: dict, *args: Any, **kwargs: Any) -> Any:
+        await self._reject_foreign_id(spec)
         return await self._collection.replace_one(spec, {**doc, "synced_at": self._stamp}, *args, **kwargs)
 
     async def _update_one(self, spec: dict, update: dict, *args: Any, **kwargs: Any) -> Any:
+        await self._reject_foreign_id(spec)
         if isinstance(update, dict):
             set_clause = dict(update.get("$set") or {})
             set_clause["synced_at"] = self._stamp
@@ -64,15 +89,16 @@ class _StampedCollection:
 class _StampedDB:
     """Every document written during one push batch shares one receipt stamp."""
 
-    def __init__(self, db: Any, stamp: str) -> None:
+    def __init__(self, db: Any, stamp: str, tenant_id: str = "") -> None:
         self._db = db
         self._stamp = stamp
+        self._tenant_id = tenant_id
 
     def __getattr__(self, name: str) -> Any:
-        return _StampedCollection(getattr(self._db, name), self._stamp)
+        return _StampedCollection(getattr(self._db, name), self._stamp, self._tenant_id, name)
 
     def __getitem__(self, name: str) -> _StampedCollection:
-        return _StampedCollection(self._db[name], self._stamp)
+        return _StampedCollection(self._db[name], self._stamp, self._tenant_id, name)
 
 
 VOLATILE_FIELDS = {"updated_at", "created_at", "synced_at", "_id", "tenant_id", "device_id"}
@@ -253,6 +279,13 @@ async def _apply_sale(
         return _conflict(event.client_event_id, "Sale has no line items")
 
     tenant_id = await resolve_tenant_id(db, user)
+    # Checked before anything is written: a sale keyed on another store's id must be refused
+    # here rather than midway, after the accessory decrement below has already landed.
+    sale_id = sale.get("id")
+    if sale_id:
+        existing_sale = await db.sales.find_one({"_id": sale_id}, {"tenant_id": 1})
+        if existing_sale and existing_sale.get("tenant_id") not in (None, "", tenant_id):
+            return _conflict(event.client_event_id, "Refused: that sale belongs to another store")
     serialized_items = [i for i in items if i.get("type") == "serialized"]
     accessory_items = [i for i in items if i.get("type") == "accessory"]
 
@@ -1186,9 +1219,14 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                     event.client_event_id,
                     f"Unsupported combination: {event.entity_type}/{event.action}",
                 )
+    except _ForeignRecordError as exc:
+        logger.warning("Refused cross-tenant sync write for event %s: %s", event.client_event_id, exc)
+        result = _conflict(event.client_event_id, str(exc))
     except Exception as exc:  # noqa: BLE001 - one bad event must not kill the batch
+        # Only the driver's own text is logged: a Mongo error message can name another
+        # tenant's id and index keys, and the terminal stores whatever this returns.
         logger.exception("Failed to process event %s", event.client_event_id)
-        result = _conflict(event.client_event_id, f"Server error: {exc}")
+        result = _conflict(event.client_event_id, f"Server error ({type(exc).__name__})")
 
     if result.status == "conflict":
         try:
@@ -1205,7 +1243,9 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
 
 @router.post("/push", response_model=SyncPushOut)
 async def sync_push(body: SyncPushIn, user: dict = Depends(current_user)) -> SyncPushOut:
-    db = _StampedDB(get_db(), now_iso())
+    # The batch's tenant is resolved from the token once, so every write below can prove
+    # the id it is upserting already belongs to this store.
+    db = _StampedDB(get_db(), now_iso(), await resolve_tenant_id(get_db(), user))
     results: list[SyncPushResult] = []
     # Earlier timestamps win: process in chronological order so the first
     # terminal to sell an IMEI is the one the server accepts.
@@ -1214,7 +1254,7 @@ async def sync_push(body: SyncPushIn, user: dict = Depends(current_user)) -> Syn
             results.append(await process_event(db, event, user))
         except Exception as exc:  # noqa: BLE001 - safety net for claim-time DB errors
             logger.exception("Failed to process event %s", event.client_event_id)
-            results.append(_conflict(event.client_event_id, f"Server error: {exc}"))
+            results.append(_conflict(event.client_event_id, f"Server error ({type(exc).__name__})"))
     return SyncPushOut(results=results, server_time=now_iso())
 
 
@@ -1441,14 +1481,16 @@ async def sync_record(
     collection = RECORD_COLLECTIONS.get(entity_type)
     if collection is None:
         raise HTTPException(status_code=422, detail=f"Unknown entity type '{entity_type}'")
-    if user["role"] == "cashier" and entity_type in ("expense", "cash_drawer_shift"):
+    if user["role"] == "cashier" and entity_type in ("expense", "cash_drawer_shift", "audit_log"):
         return {
             "found": False,
             "entity_type": entity_type,
             "collection": collection,
             "record_id": record_id,
             "doc": None,
-            "reason": "Cashiers cannot read expense or drawer records",
+            # Audit snapshots hold full before/after records, including the cost prices
+            # the pull path strips for cashiers, so the record endpoint must refuse them too.
+            "reason": "Cashiers cannot read expense, drawer or audit records",
             "server_time": now_iso(),
         }
 

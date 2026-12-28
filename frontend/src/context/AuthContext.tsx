@@ -4,17 +4,21 @@ import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier 
 import {
   cacheAuthProfile,
   db,
+  DEVICE_TENANT_KEY,
   ensureSettings,
   findCachedAuthProfile,
   getCachedAuthProfile,
   recordCachedAuthFailure,
   saveCachedAuthTokens,
   saveOfflineUsers,
+  setDeviceTenantId,
   touchCachedAuthProfile,
+  wipeDeviceBusinessStorage,
   wipeDeviceCache,
 } from '../db/dexie';
 import { api, setAuthToken, setRefreshHandler, setUnauthorizedHandler } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
+import { useToast } from './ToastContext';
 
 // Old product name kept on purpose: renaming it signs every cached offline session out.
 const SESSION_KEY = 'capapos_session';
@@ -96,11 +100,29 @@ async function failedCredential(userId: string, message: string): Promise<Error>
   return new Error(message);
 }
 
+/**
+ * A till handed from one store to another cannot keep the first store's rows: applyPull
+ * only writes what the new tenant sends, so anything left behind would sit on the device
+ * readable and ownerless. The outbox is dropped rather than flushed because the caller has
+ * already swapped in the new token, which would post the old store's sales under the wrong
+ * tenant. Returns whether the device was cleared, so the caller can say so out loud.
+ */
+async function resetIfStoreChanged(nextTenantId: string): Promise<boolean> {
+  if (!nextTenantId) return false;
+  const recorded = await db.meta.get(DEVICE_TENANT_KEY);
+  const current = recorded?.value ?? '';
+  if (!current || current === nextTenantId) return false;
+  await wipeDeviceCache();
+  wipeDeviceBusinessStorage();
+  return true;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session>(loadSession);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
   const currentUserId = useRef<string | null>(session.user?.id ?? null);
   const refreshInFlight = useRef<Promise<boolean> | null>(null);
+  const { toast } = useToast();
 
   const persist = useCallback((next: Session) => {
     setSession(next);
@@ -220,6 +242,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const adoptSession = useCallback(
     async (response: LoginResponse, password: string | null) => {
+      const cleared = await resetIfStoreChanged(response.user?.tenant_id ?? '');
+      if (cleared) {
+        toast('warning', 'Signed in to a different store — the previous store\u2019s offline data was cleared from this device.');
+      }
       setAuthToken(response.access_token);
       if (response.settings) {
         const existing = await db.settings.get(response.settings.id);
@@ -229,6 +255,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       await saveOfflineUsers(response.offline_users as OfflineUser[]);
       await db.meta.put({ key: 'last_synced_at', value: response.server_time });
+      if (response.user?.tenant_id) {
+        // After the wipe, because clearing the device clears this key too.
+        await setDeviceTenantId(response.user.tenant_id);
+      }
       persist({ token: response.access_token, user: response.user, offline: false });
       if (password) {
         await cacheCredentials(response, password);
@@ -242,7 +272,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Signing in also pulls the tenant's data, which is what makes this device usable offline.
       void syncEngine.syncNow();
     },
-    [cacheCredentials, persist, refreshSettings],
+    [cacheCredentials, persist, refreshSettings, toast],
   );
 
   const login = useCallback(

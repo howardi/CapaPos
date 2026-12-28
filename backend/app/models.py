@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 EntityType = Literal[
     "sale",
@@ -25,6 +25,31 @@ EntityType = Literal[
 ]
 SyncAction = Literal["create", "update", "adjust"]
 Role = Literal["cashier", "store_manager", "owner_admin"]
+
+# How deep a sync payload may nest. Mongo itself stops at 100 levels; a sync record never
+# needs more than a handful, and a bound here is what keeps a hostile body from turning the
+# validator into a recursion cost.
+_MAX_PAYLOAD_DEPTH = 12
+
+
+def _reject_query_operators(value: Any, depth: int = 0) -> None:
+    """Refuse any `$`-prefixed key, at any depth, before a payload value reaches a filter.
+
+    Several sync handlers read an id out of the payload and drop it straight into a
+    query (`{"_id": payload.get("id"), ...}`). A dict value there is not a typo:
+    `{"$ne": None}` matches any record and `{"$regex": ...}` is a scan, so a payload
+    must stay plain data for those lookups to mean what they say.
+    """
+    if depth > _MAX_PAYLOAD_DEPTH:
+        raise ValueError("payload is nested too deeply")
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            if str(key).startswith("$"):
+                raise ValueError("payload field names must not start with $")
+            _reject_query_operators(nested, depth + 1)
+    elif isinstance(value, list):
+        for nested in value:
+            _reject_query_operators(nested, depth + 1)
 
 
 class LoginRequest(BaseModel):
@@ -54,7 +79,13 @@ class SyncEventIn(BaseModel):
     entity_type: EntityType
     action: SyncAction
     payload: dict[str, Any]
-    created_at: str
+    created_at: str = Field(max_length=64)
+
+    @field_validator("payload")
+    @classmethod
+    def payload_holds_plain_values(cls, payload: dict[str, Any]) -> dict[str, Any]:
+        _reject_query_operators(payload)
+        return payload
 
 
 class SyncPushIn(BaseModel):

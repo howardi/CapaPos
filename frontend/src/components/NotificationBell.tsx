@@ -92,7 +92,7 @@ export function NotificationBell() {
       label: `Overdue installment: ${account.customer_name}`,
       detail: `Balance due ${account.due_date.slice(0, 10)}`,
       tone: 'red',
-      to: '/credit?filter=overdue',
+      to: '/credit',
     });
   }
 

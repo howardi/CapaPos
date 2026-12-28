@@ -68,6 +68,9 @@ import { localDateKey, nowIso, receiptNo, startOfDayIso, uuid } from '../lib/uti
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
 
+/** meta key holding the tenant whose rows this device currently caches. */
+export const DEVICE_TENANT_KEY = 'device_tenant_id';
+
 export type NewSerializedUnit = Omit<
   SerializedUnit,
   'id' | 'status' | 'sale_id' | 'sold_at' | 'branch_id' | 'created_at' | 'updated_at'
@@ -2945,6 +2948,27 @@ export async function wipeDeviceCache(): Promise<void> {
   await Promise.all(db.tables.map((table) => table.clear()));
 }
 
+// Business data that lives outside IndexedDB. The names are frozen — renaming one orphans
+// whatever a real till already cached — and 'capapos_theme' is deliberately absent because a
+// colour preference carries no store data.
+const DEVICE_BUSINESS_KEYS = ['capapos_pos_cart'];
+
+/**
+ * Clear the non-IndexedDB business data that a wipe leaves behind.
+ *
+ * A POS cart survives a tab refresh, so without this the next operator to sign in on the
+ * same tab — even into a different store — would resume selling the previous cart.
+ */
+export function wipeDeviceBusinessStorage(): void {
+  for (const key of DEVICE_BUSINESS_KEYS) {
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      // A private-mode tab that refuses sessionStorage has nothing left to clear.
+    }
+  }
+}
+
 /* ---------------------------------- sync queue helpers ---------------------------------- */
 
 export async function getPendingEvents(limit = 100): Promise<SyncEvent[]> {
@@ -3461,6 +3485,40 @@ export async function exportBackup(): Promise<BackupFile> {
   };
 }
 
+/**
+ * Which store this device is holding data for. AuthContext records it on every online
+ * sign-in; the settings document is the fallback for a cache written before that existed.
+ */
+export async function deviceTenantId(): Promise<string> {
+  const recorded = await db.meta.get(DEVICE_TENANT_KEY);
+  if (recorded?.value) return recorded.value;
+  const [settings] = await db.settings.toArray();
+  return settings?.tenant_id ?? '';
+}
+
+export async function setDeviceTenantId(tenantId: string): Promise<void> {
+  await db.meta.put({ key: DEVICE_TENANT_KEY, value: tenantId });
+}
+
+/**
+ * A backup is one store's whole database, including its unsynced outbox. Restoring store
+ * B's file onto a store A till would therefore queue B's sales for push under A's token,
+ * which the server accepts because the tenant comes from the token, not the payload — so
+ * the mismatch has to be caught here, before anything is written.
+ */
+export async function assertBackupBelongsToThisStore(file: Partial<BackupFile>): Promise<void> {
+  const backupTenant = (file.settings ?? [])
+    .map((entry) => String(entry?.tenant_id ?? ''))
+    .find(Boolean);
+  if (!backupTenant) return;
+  const current = await deviceTenantId();
+  if (current && current !== backupTenant) {
+    throw new UchPosError(
+      'That backup belongs to a different store. Sign in to the store it came from first.',
+    );
+  }
+}
+
 export async function restoreBackup(raw: unknown): Promise<void> {
   const file = raw as Partial<BackupFile> | null;
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
@@ -3469,6 +3527,8 @@ export async function restoreBackup(raw: unknown): Promise<void> {
   if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 8) {
     throw new UchPosError('Unsupported backup format version');
   }
+  const tenantId = await deviceTenantId();
+  await assertBackupBelongsToThisStore(file);
   const list = (key: keyof BackupFile): never[] =>
     (Array.isArray(file[key]) ? (file[key] as never[]) : []) as never[];
 
@@ -3547,6 +3607,9 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.cash_drawer_shifts.bulkAdd(list('cash_drawer_shifts')),
         db.warranty_claims.bulkAdd(list('warranty_claims')),
       ]);
+      // The restore replaces meta wholesale, so put back the marker the store-switch
+      // guard reads — without it the next sign-in would not know what to clear.
+      if (tenantId) await setDeviceTenantId(tenantId);
     },
   );
 }

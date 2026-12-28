@@ -9,10 +9,10 @@ import calendar
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ..db import get_db
-from ..security import settings_doc_id
+from ..security import client_ip, record_failed_attempt, refuse_locked_out, settings_doc_id
 
 router = APIRouter(prefix="/api/verify", tags=["verify"])
 
@@ -57,11 +57,24 @@ def _warranty_info(sold_at: Any, warranty_months: Any) -> dict[str, Any]:
 
 
 @router.get("/{receipt_code}")
-async def verify_receipt(receipt_code: str) -> dict[str, Any]:
+async def verify_receipt(receipt_code: str, request: Request) -> dict[str, Any]:
     db = get_db()
-    sale = await db.sales.find_one({"receipt_no": receipt_code.strip()})
-    if sale is None:
+    # Guessing a code used to be a ten-thousand-shot exercise; the throttle is what stops
+    # the remaining space from being walked at all from one address.
+    attempt_key = f"verify:{client_ip(request)}"
+    await refuse_locked_out(db, attempt_key)
+    code = receipt_code.strip()
+    matches = await db.sales.find({"receipt_no": code}).limit(2).to_list(2)
+    if not matches:
+        await record_failed_attempt(db, attempt_key)
         raise HTTPException(status_code=404, detail="Receipt not found")
+    if len(matches) > 1:
+        # Codes are generated per till, so two stores can theoretically mint the same one.
+        # Returning whichever Mongo happens to yield first would publish the wrong store's
+        # receipt, so an ambiguous code verifies nothing.
+        await record_failed_attempt(db, attempt_key)
+        raise HTTPException(status_code=404, detail="Receipt not found")
+    sale = matches[0]
 
     tenant_id = sale.get("tenant_id") or ""
     if tenant_id:
@@ -71,13 +84,11 @@ async def verify_receipt(receipt_code: str) -> dict[str, Any]:
             or {}
         )
     else:
-        # Pre-tenant single-store sales still verify against the one settings doc;
-        # a stamped sale can never reach this branch.
-        settings_doc = (
-            await db.settings.find_one({"_id": sale.get("branch_id") or "MAIN"})
-            or await db.settings.find_one(sort=[("updated_at", -1)])
-            or {}
-        )
+        # Pre-tenant single-store sales still verify against the legacy unscoped settings id.
+        # There is deliberately no "newest settings doc" fallback: this endpoint is public,
+        # and guessing the shop behind an unstamped receipt would publish another store's
+        # name, logo and phone. Blank branding is the correct answer for an unknown owner.
+        settings_doc = await db.settings.find_one({"_id": sale.get("branch_id") or "MAIN"}) or {}
 
     unit_ids = [
         item.get("entity_id")

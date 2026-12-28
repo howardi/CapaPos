@@ -1,22 +1,27 @@
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pymongo.errors import DuplicateKeyError
 
 from ..db import get_db
 from ..models import LoginRequest, RefreshRequest, RegisterRequest
 from ..plans import FOUNDING_BETA_TRIAL_DAYS
 from ..security import (
+    clear_failed_attempts,
+    client_ip,
     create_refresh_token,
     create_token,
     current_user,
     hash_password,
+    is_reserved_username,
     is_valid_pin,
     make_pin_hash,
     new_id,
     now_iso,
     read_refresh_token,
+    record_failed_attempt,
+    refuse_locked_out,
     settings_doc_id,
     user_is_super_admin,
     verify_password,
@@ -149,18 +154,24 @@ async def _find_login_candidates(db, identifier: str) -> list[dict[str, Any]]:
 
 
 @router.post("/login")
-async def login(body: LoginRequest) -> dict[str, Any]:
+async def login(body: LoginRequest, request: Request) -> dict[str, Any]:
     db = get_db()
+    # Keyed on IP + what was typed, so guessing one account cannot lock out the others
+    # behind the same office IP, and one person cannot spray passwords across accounts.
+    attempt_key = f"login:{client_ip(request)}:{body.username.strip().lower()}"
+    await refuse_locked_out(db, attempt_key)
     user = None
     for candidate in await _find_login_candidates(db, body.username):
         if verify_password(body.password, candidate.get("password_hash", "")):
             user = candidate
             break
     if user is None:
+        await record_failed_attempt(db, attempt_key)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
     if not user.get("active", True):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated")
 
+    await clear_failed_attempts(db, attempt_key)
     return await _login_payload(db, user)
 
 
@@ -182,14 +193,22 @@ async def refresh(body: RefreshRequest) -> dict[str, Any]:
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-async def register(body: RegisterRequest) -> dict[str, Any]:
+async def register(body: RegisterRequest, request: Request) -> dict[str, Any]:
     """Self-serve store creation: one tenant, one owner login, one trial subscription."""
     db = get_db()
     business_name = body.business_name.strip()
     username = body.username.strip()
+    # Unauthenticated and it creates billable tenants, so it needs the same per-IP ceiling
+    # as login — otherwise one script can fill the cluster with trial stores.
+    attempt_key = f"register:{client_ip(request)}"
+    await refuse_locked_out(db, attempt_key)
     if not is_valid_pin(body.pin):
         raise HTTPException(status_code=422, detail="PIN must be 4-6 digits")
+    if is_reserved_username(username):
+        await record_failed_attempt(db, attempt_key)
+        raise HTTPException(status_code=403, detail="That username is reserved")
     if await db.users.find_one({"username": username}):
+        # Not counted: a person trying to pick a free handle is doing the intended thing.
         raise HTTPException(status_code=409, detail="That username is taken — pick another")
 
     ts = now_iso()

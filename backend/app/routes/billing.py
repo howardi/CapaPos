@@ -307,11 +307,17 @@ async def verify_payment(
 
     tx_data = data.get("data") or {}
     applied = False
+    db = get_db()
+    tenant_id = await resolve_tenant_id(db, user)
     if data.get("status") and tx_data.get("status") == "success":
         metadata = tx_data.get("metadata") or {}
-        tenant_id = metadata.get("tenant_id") or await resolve_tenant_id(get_db(), user)
+        # The reference came from the caller, so the tenant must too: trusting metadata
+        # straight off the payment record would let one store credit another's plan.
+        claimed = metadata.get("tenant_id") or ""
+        if claimed and claimed != tenant_id:
+            raise HTTPException(status_code=403, detail="That payment belongs to another store.")
         applied = await _apply_paid_plan(
-            get_db(),
+            db,
             tenant_id,
             metadata.get("plan_id") or "pro",
             metadata.get("billing_cycle") or "monthly",
@@ -319,8 +325,6 @@ async def verify_payment(
             int(tx_data.get("amount") or 0) / 100,
             tx_data.get("currency") or "NGN",
         )
-    db = get_db()
-    tenant_id = await resolve_tenant_id(db, user)
     sub = await db.subscriptions.find_one({"_id": tenant_id})
     return {
         "paid": bool(data.get("status") and tx_data.get("status") == "success"),

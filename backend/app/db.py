@@ -124,6 +124,9 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("cash_drawer_shifts", "staff_id", {}),
     ("cash_drawer_shifts", "status", {}),
     ("cash_drawer_shifts", "created_at", {}),
+    # Login throttling rows are only useful for a few minutes; the TTL reaper keeps a
+    # guessing run from leaving permanent residue in the cluster.
+    ("login_attempts", "expires_at", {"expireAfterSeconds": 0}),
 ]
 
 # Sync pulls filter every tenant collection on the server's own receipt stamp, so the

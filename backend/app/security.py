@@ -7,7 +7,7 @@ from typing import Any
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import get_settings
@@ -15,6 +15,13 @@ from .db import get_db
 
 ROLES = {"cashier", "store_manager", "owner_admin"}
 PIN_RE = re.compile(r"^\d{4,6}$")
+
+# A till sits behind one office IP, so counting failures per IP + identifier stops online
+# password/PIN guessing (a 4-digit PIN is only 10k combinations) without letting a spammer
+# lock a real shopkeeper out of their own account.
+LOGIN_WINDOW_SECONDS = 900
+LOGIN_MAX_ATTEMPTS = 10
+LOGIN_LOCKOUT_SECONDS = 900
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -35,6 +42,71 @@ def now_iso() -> str:
 
 def new_id() -> str:
     return uuid.uuid4().hex
+
+
+def _fmt(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _parse(dt: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(dt).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
+def client_ip(request: Request) -> str:
+    """The caller's address as the edge proxy saw it.
+
+    Vercel overwrites x-forwarded-for at its edge, so the first entry cannot be forged
+    by the client the way a bare X-Forwarded-For on an unprotected origin could.
+    """
+    forwarded = request.headers.get("x-forwarded-for") or ""
+    if forwarded.strip():
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+async def lockout_seconds_left(db, key: str) -> int:
+    doc = await db.login_attempts.find_one({"_id": key})
+    until = _parse((doc or {}).get("locked_until"))
+    if until is None:
+        return 0
+    return max(0, int((until - datetime.now(timezone.utc)).total_seconds()))
+
+
+async def record_failed_attempt(db, key: str) -> None:
+    now = datetime.now(timezone.utc)
+    doc = await db.login_attempts.find_one({"_id": key}) or {}
+    window = _parse(doc.get("window_started_at"))
+    counting = window is not None and (now - window).total_seconds() <= LOGIN_WINDOW_SECONDS
+    attempts = int(doc.get("count") or 0) + 1 if counting else 1
+    updates: dict[str, Any] = {
+        "count": attempts,
+        "window_started_at": _fmt(window if counting and window else now),
+        "updated_at": _fmt(now),
+        # A real BSON date, because the TTL index only reads that type — it is what keeps
+        # this collection from accumulating one row per guessed username forever.
+        "expires_at": now + timedelta(seconds=LOGIN_WINDOW_SECONDS + LOGIN_LOCKOUT_SECONDS),
+    }
+    if attempts >= LOGIN_MAX_ATTEMPTS:
+        updates["locked_until"] = _fmt(now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS))
+        updates["count"] = 0
+    await db.login_attempts.update_one({"_id": key}, {"$set": updates}, upsert=True)
+
+
+async def clear_failed_attempts(db, key: str) -> None:
+    await db.login_attempts.delete_one({"_id": key})
+
+
+async def refuse_locked_out(db, key: str) -> None:
+    seconds = await lockout_seconds_left(db, key)
+    if seconds:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {seconds} seconds.",
+            headers={"Retry-After": str(seconds)},
+        )
 
 
 def hash_password(password: str) -> str:
@@ -138,6 +210,21 @@ def user_is_super_admin(user: dict[str, Any]) -> bool:
     settings = get_settings()
     names = {name.strip().lower() for name in settings.super_admin_usernames.split(",") if name.strip()}
     return (user.get("username") or "").lower() in names
+
+
+def is_reserved_username(username: str) -> bool:
+    """Names the self-serve signup flow must never hand out.
+
+    user_is_super_admin() recognises a platform admin purely by username, so letting a
+    stranger register one of these would be a one-request path to the whole fleet.
+    """
+    name = (username or "").strip().lower()
+    if not name:
+        return False
+    settings = get_settings()
+    reserved = {x.strip().lower() for x in settings.super_admin_usernames.split(",") if x.strip()}
+    reserved |= {x.strip().lower() for x in settings.bootstrap_admin_username.split(",") if x.strip()}
+    return name in reserved
 
 
 async def require_super_admin(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:

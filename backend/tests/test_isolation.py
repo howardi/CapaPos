@@ -25,7 +25,9 @@ os.environ.setdefault("MONGO_URI", "mongodb://127.0.0.1:27017")
 os.environ["MONGO_DB"] = os.environ.get("MONGO_DB", "uchpos_isolation")
 os.environ["ENVIRONMENT"] = "development"
 os.environ["JWT_SECRET"] = "isolation-test-secret-not-used-in-production"
-os.environ["SUPER_ADMIN_USERNAMES"] = ""
+# One reserved name, so the signup flow has something it must refuse to hand out.
+RESERVED_ADMIN = "iso-reserved-root"
+os.environ["SUPER_ADMIN_USERNAMES"] = RESERVED_ADMIN
 
 # This suite wipes the database it runs against, so a hosted cluster must be unreachable
 # from here no matter what MONGO_URI was passed.
@@ -39,7 +41,7 @@ import httpx  # noqa: E402
 from app.db import connect, disconnect, ensure_indexes, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.seed import seed_admin  # noqa: E402
-from app.security import hash_password, verify_password  # noqa: E402
+from app.security import LOGIN_MAX_ATTEMPTS, hash_password, verify_password  # noqa: E402
 
 PASS = 0
 FAIL = 0
@@ -168,6 +170,9 @@ async def run() -> int:
     db = get_db()
     for name in TENANTED_COLLECTIONS:
         await db[name].delete_many({})
+    # Lockout state is keyed on the test client's address, so a leftover row from a previous
+    # run would make the first login attempt of this one already look locked.
+    await db.login_attempts.delete_many({})
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", timeout=30) as client:
@@ -709,6 +714,294 @@ async def run() -> int:
         check("a non-sheet Google link is refused", not_sheet.status_code == 400, str(not_sheet.status_code))
         anon_sheet = await client.post("/api/integrations/sheets/fetch", json={"url": "https://docs.google.com/spreadsheets/d/x/edit"})
         check("the sheet proxy needs a token", anon_sheet.status_code in (401, 403), str(anon_sheet.status_code))
+
+        # ---------- claimed ids cannot be re-issued ----------
+        # A sale is the one record whose create touches five collections, so the ownership
+        # check has to run before any of them. These probes assert both halves: the refusal,
+        # and that the attacker's own rows never moved either.
+        prod_a_before = int((await db.products.find_one({"_id": prod_a}))["quantity_on_hand"])
+        prod_b_before = int((await db.products.find_one({"_id": prod_b}))["quantity_on_hand"])
+
+        takeover = await push(client_b, [event("sale", "create", {
+            "sale": {
+                "id": sale_id_a,
+                "receipt_no": f"ISO-TAKEN-{uuid.uuid4().hex[:6].upper()}",
+                "branch_id": "MAIN",
+                "items": [{
+                    "type": "accessory", "entity_id": prod_b, "name": "Isolation Test Charger",
+                    "qty": 1, "unit_price": 7500, "line_total": 7500, "cost_price": 1,
+                }],
+                "subtotal": 7500, "discount": 0, "total": 7500,
+                "payments": [{"method": "Cash", "amount": 7500}],
+                "payment_status": "paid",
+                "created_at": ts(-30), "updated_at": ts(),
+            }
+        })])
+        stolen_v = list(takeover.values())[0]
+        check(
+            "B cannot publish a sale under A's sale id",
+            stolen_v["status"] == "conflict" and "another store" in stolen_v["message"],
+            str(stolen_v),
+        )
+        check("the refusal ships no copy of A's receipt back", stolen_v.get("server_doc") is None, str(stolen_v)[:200])
+        stolen = await db.sales.find_one({"_id": sale_id_a})
+        check("A's receipt total survives the attempt", float(stolen["total"]) == 15000, str(stolen["total"]))
+        check("A still owns the receipt", stolen["tenant_id"] == tenant_a)
+
+        tradein = await push(client_b, [event("sale", "create", {
+            "sale": {
+                "id": uid("sal"),
+                "receipt_no": f"ISO-B-{uuid.uuid4().hex[:6].upper()}",
+                "branch_id": "MAIN",
+                "items": [{
+                    "type": "accessory", "entity_id": prod_b, "name": "Isolation Test Charger",
+                    "qty": 1, "unit_price": 7500, "line_total": 7500,
+                }],
+                "subtotal": 7500, "discount": 0, "total": 7500,
+                "payments": [{"method": "Cash", "amount": 7500}],
+                "payment_status": "paid",
+                "created_at": ts(-30), "updated_at": ts(),
+            },
+            # A device A bought, re-labelled as B's trade-in: accepting it would move the
+            # unit into B's partition and drop it out of A's pulls.
+            "trade_in_units": [unit_doc(unit_a)],
+        })])
+        tradein_v = list(tradein.values())[0]
+        check(
+            "B cannot absorb A's device by naming it a trade-in",
+            tradein_v["status"] == "conflict" and "belongs to another store" in tradein_v["message"],
+            str(tradein_v),
+        )
+        kept_unit = await db.serialized_units.find_one({"_id": unit_a})
+        check("A's device keeps its owner", kept_unit["tenant_id"] == tenant_a)
+        check("A's device is still on A's shelf", kept_unit["status"] == "in_stock", str(kept_unit["status"]))
+        check(
+            "both refusals landed before any write",
+            int((await db.products.find_one({"_id": prod_b}))["quantity_on_hand"]) == prod_b_before
+            and await db.sales.count_documents({"tenant_id": tenant_b}) == 0,
+        )
+
+        # ---------- the write wrapper is the backstop ----------
+        # stock_ledger is handled without its own ownership check: everything else in the
+        # push path funnels through _StampedCollection, which must refuse it there.
+        ledger_id = uid("led")
+        res_led = await push(client_a, [event("stock_ledger", "adjust", {
+            "id": ledger_id, "product_id": prod_a, "change": 3, "reason": "Physical count",
+            "created_at": ts(), "updated_at": ts(),
+        })])
+        check("A can post its own stock adjustment", list(res_led.values())[0]["status"] == "applied", str(list(res_led.values())))
+        check(
+            "the adjustment moves A's stock by exactly its delta",
+            int((await db.products.find_one({"_id": prod_a}))["quantity_on_hand"]) == prod_a_before + 3,
+        )
+        res_led_b = await push(client_b, [event("stock_ledger", "adjust", {
+            "id": ledger_id, "product_id": prod_b, "change": 5, "reason": "Claimed count",
+            "created_at": ts(), "updated_at": ts(),
+        })])
+        led_v = list(res_led_b.values())[0]
+        check(
+            "B cannot claim A's stock ledger id",
+            led_v["status"] == "conflict" and "belongs to another store" in led_v["message"],
+            str(led_v),
+        )
+        led_row = await db.stock_ledger.find_one({"_id": ledger_id})
+        check("the ledger line keeps A's tenant and delta", led_row["tenant_id"] == tenant_a and int(led_row["change"]) == 3)
+
+        # ---------- every guarded collection refuses the same takeover ----------
+        exp_a = uid("exp")
+        await push(client_a, [event("expense", "create", {
+            "id": exp_a, "category": "Transport", "amount": 2500, "payment_method": "Cash",
+            "branch_id": "MAIN", "date": ts()[:10], "created_at": ts(), "updated_at": ts(),
+        })])
+        shift_a = uid("shf")
+        await push(client_a, [event("cash_drawer_shift", "create", {
+            "id": shift_a, "staff_name": "Alpha Cashier", "status": "open", "opening_float": 5000,
+            "branch_id": "MAIN", "opened_at": ts(), "created_at": ts(), "updated_at": ts(),
+        })])
+        for label, entity_type, payload in (
+            ("device", "serialized_unit", unit_doc(unit_a)),
+            ("customer", "customer", {
+                "id": backdated_id, "name": "Renamed By B", "customer_type": "walk_in",
+                "created_at": ts(), "updated_at": ts(600),
+            }),
+            ("expense", "expense", {
+                "id": exp_a, "category": "Transport", "amount": 999, "branch_id": "MAIN",
+                "created_at": ts(), "updated_at": ts(600),
+            }),
+            ("shift", "cash_drawer_shift", {
+                "id": shift_a, "staff_name": "Someone Else", "status": "open", "opening_float": 0,
+                "created_at": ts(), "updated_at": ts(600),
+            }),
+        ):
+            res_probe = await push(client_b, [event(entity_type, "update", payload)])
+            probe_v = list(res_probe.values())[0]
+            check(
+                f"B cannot overwrite A's {label} by id",
+                probe_v["status"] == "conflict" and "another store" in probe_v["message"],
+                str(probe_v),
+            )
+            check(f"the {label} refusal leaks nothing back", probe_v.get("server_doc") is None, str(probe_v)[:200])
+        check(
+            "A's customer row is untouched by the rename attempt",
+            (await db.customers.find_one({"_id": backdated_id}))["name"] == "Offline Till Customer",
+        )
+        check(
+            "A's expense row is untouched by the re-price attempt",
+            float((await db.expenses.find_one({"_id": exp_a}))["amount"]) == 2500,
+        )
+        kept_shift = await db.cash_drawer_shifts.find_one({"_id": shift_a})
+        check(
+            "A's drawer keeps its own float and staff name",
+            kept_shift["tenant_id"] == tenant_a
+            and float(kept_shift["opening_float"]) == 5000
+            and kept_shift["staff_name"] == "Alpha Cashier",
+            str(kept_shift)[:200],
+        )
+
+        # ---------- NoSQL operator injection through a sync payload ----------
+        prod_count = await db.products.count_documents({})
+        flat = await client_b.post("/api/sync/push", json={"events": [
+            event("product", "update", {"id": prod_a, "quantity_on_hand": {"$ne": None}, "updated_at": ts(600)}),
+        ]})
+        check("a top-level $-operator is rejected before it reaches Mongo", flat.status_code == 422, str(flat.text)[:200])
+        nested = await client_b.post("/api/sync/push", json={"events": [
+            event("product", "update", {"id": prod_a, "compatible_models": [{"$regex": ".*"}], "updated_at": ts(600)}),
+        ]})
+        check("a $-operator buried in a nested list is rejected too", nested.status_code == 422, str(nested.status_code))
+        deep_tree: dict[str, Any] = {"id": uid("cus"), "name": "Deep", "created_at": ts(), "updated_at": ts()}
+        cursor_node = deep_tree
+        for _ in range(30):
+            cursor_node["inner"] = cursor_node = {}
+        endless = await client_b.post("/api/sync/push", json={"events": [event("customer", "create", deep_tree)]})
+        check("an absurdly nested payload is refused rather than walked", endless.status_code == 422, str(endless.status_code))
+        check(
+            "the rejected batches wrote nothing at all",
+            await db.products.count_documents({}) == prod_count
+            and int((await db.products.find_one({"_id": prod_a}))["quantity_on_hand"]) == prod_a_before + 3,
+        )
+
+        # ---------- reserved platform names ----------
+        reserved_reg = await client.post("/api/auth/register", json={
+            "business_name": "Copycat Root", "owner_name": "Attacker", "email": "", "phone": "",
+            "username": RESERVED_ADMIN, "password": "AnotherPass123", "pin": "9999",
+            "currency_code": "NGN",
+        })
+        check("signup refuses to hand out a reserved super-admin name", reserved_reg.status_code == 403, str(reserved_reg.status_code))
+        reserved_staff = await client_a.post("/api/auth/users", json={
+            "username": RESERVED_ADMIN, "display_name": "Sneaky", "role": "cashier",
+            "password": "StaffPass123", "pin": "2468",
+        })
+        check("an owner cannot mint the reserved name as staff either", reserved_staff.status_code == 403, str(reserved_staff.status_code))
+        check(
+            "no account exists under the reserved name",
+            await db.users.count_documents({"username": RESERVED_ADMIN}) == 0,
+        )
+        reg_rows = await db.login_attempts.find({"_id": {"$regex": "^register:"}}).to_list(5)
+        check(
+            "a refused signup is counted against the per-IP register budget",
+            bool(reg_rows) and int(reg_rows[0]["count"]) >= 1,
+            str(reg_rows),
+        )
+        check("a normal owner still cannot reach the fleet", (await client_a.get("/api/super-admin/kpis")).status_code in (401, 403))
+
+        # ---------- guessing ceilings ----------
+        locky = await register_store(client, "Locky", "7777")
+        locky_name = locky["user"]["username"]
+        bad = None
+        for _ in range(3):
+            bad = await client.post("/api/auth/login", json={"username": locky_name, "password": "WrongPass123"})
+        check("a wrong password is still a plain 401 below the ceiling", bad.status_code == 401, str(bad.status_code))
+        rows = await db.login_attempts.find({"_id": {"$regex": locky_name}}).to_list(5)
+        check("failures are counted per account", bool(rows) and int(rows[0]["count"]) == 3, str(rows))
+        ok_again = await client.post("/api/auth/login", json={"username": locky_name, "password": locky["password"]})
+        check("the right password inside the window still gets in", ok_again.status_code == 200, str(ok_again.status_code))
+        check("a success clears the counter", await db.login_attempts.count_documents({"_id": {"$regex": locky_name}}) == 0)
+        last = None
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            last = await client.post("/api/auth/login", json={"username": locky_name, "password": "WrongPass123"})
+        check("every attempt up to the ceiling is a 401", last.status_code == 401, str(last.status_code))
+        blocked = await client.post("/api/auth/login", json={"username": locky_name, "password": "WrongPass123"})
+        check("past the ceiling the form stops answering", blocked.status_code == 429, str(blocked.status_code))
+        check(
+            "the lockout tells the caller how long to wait",
+            int(blocked.headers.get("retry-after") or 0) > 0,
+            str(dict(blocked.headers)),
+        )
+        right = await client.post("/api/auth/login", json={"username": locky_name, "password": locky["password"]})
+        check("the lockout covers the correct password too", right.status_code == 429, str(right.status_code))
+        check("one locked account does not lock out its neighbours", (
+            await client.post("/api/auth/login", json={"username": "bravo@example.test", "password": b["password"]})
+        ).status_code == 200)
+
+        client_locky = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {locky['access_token']}"},
+        )
+        pin_bad = None
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            pin_bad = await client_locky.post("/api/auth/verify-pin", json={"pin": "1111"})
+        check("a wrong manager PIN is a 401 up to the ceiling", pin_bad.status_code == 401, str(pin_bad.status_code))
+        pin_blocked = await client_locky.post("/api/auth/verify-pin", json={"pin": "7777"})
+        check("the PIN oracle stops answering after ten guesses", pin_blocked.status_code == 429, str(pin_blocked.status_code))
+
+        # ---------- cashier redaction travels on the pull, not just the record endpoint ----------
+        cashier_row = await db.users.find_one({"tenant_id": tenant_a, "role": "cashier"})
+        cashier_re = await client.post(
+            "/api/auth/login", json={"username": cashier_row["username"], "password": "StaffPass123"}
+        )
+        check("the test cashier can sign in again", cashier_re.status_code == 200, str(cashier_re.status_code))
+        client_cashier2 = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {cashier_re.json()['access_token']}"},
+        )
+        pull_cashier = await pull(client_cashier2)
+        check(
+            "a cashier pulls no audit snapshots",
+            pull_cashier["audit_logs"] == [],
+            str(pull_cashier["audit_logs"])[:200],
+        )
+        check("a cashier pulls no staff list", pull_cashier["users"] == [], str(pull_cashier["users"]))
+        check("a cashier pulls no expenses", pull_cashier["expenses"] == [], str(pull_cashier["expenses"]))
+        check("a cashier pulls no drawer shifts", pull_cashier["cash_drawer_shifts"] == [], str(pull_cashier["cash_drawer_shifts"]))
+        check(
+            "the cashiers' sales copy holds no cost prices",
+            bool(pull_cashier["sales"]) and all("cost_price" not in str(s) for s in pull_cashier["sales"]),
+            str(pull_cashier["sales"])[:200],
+        )
+        audit_row = await db.audit_logs.find_one({"tenant_id": tenant_a})
+        check("the owner's activity is auditable server-side", audit_row is not None)
+        audit_id = (audit_row or {}).get("_id", "")
+        cash_audit = (await client_cashier2.get(
+            "/api/sync/record", params={"entity_type": "audit_log", "record_id": audit_id}
+        )).json()
+        check(
+            "a cashier cannot read an audit snapshot by id either",
+            cash_audit["found"] is False and bool(cash_audit.get("reason")),
+            str(cash_audit)[:200],
+        )
+        check("the owner reads its own audit snapshot", (await client_a.get(
+            "/api/sync/record", params={"entity_type": "audit_log", "record_id": audit_id}
+        )).json()["found"] is True)
+        check("B cannot read A's audit snapshot by id", (await client_b.get(
+            "/api/sync/record", params={"entity_type": "audit_log", "record_id": audit_id}
+        )).json()["found"] is False)
+
+        # ---------- transport hardening ----------
+        hdr_resp = await client.get("/api/health")
+        check("the API refuses MIME sniffing", hdr_resp.headers.get("x-content-type-options") == "nosniff", str(dict(hdr_resp.headers)))
+        check("the API refuses to be framed", hdr_resp.headers.get("x-frame-options") == "DENY")
+        check("referrer leakage is limited", hdr_resp.headers.get("referrer-policy") == "strict-origin-when-cross-origin")
+        check("API responses are not cacheable", "no-store" in (hdr_resp.headers.get("cache-control") or ""))
+        check(
+            "health reports status without leaking the connection string",
+            "mongodb" not in str(hdr_resp.json()).lower(),
+            str(hdr_resp.json()),
+        )
+        err = await client.post("/api/sync/push", json={"events": [event("bogus", "create", {})]})
+        check("a malformed request never echoes a stack trace", "Traceback" not in err.text, err.text[:200])
+
+        await client_locky.aclose()
+        await client_cashier2.aclose()
 
         # ---------- auth walls ----------
         anon = await client.get("/api/sync/pull")

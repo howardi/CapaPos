@@ -54,10 +54,28 @@ export function localDateKey(date = new Date()): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+// Receipt codes are the only credential the public /verify endpoint asks for, and the date
+// and branch parts are guessable, so this suffix carries all the entropy. Math.random() is
+// both predictable and able to return fewer characters than asked for.
+// Exactly 32 symbols so the byte reduction below stays unbiased, and without I, L, O or U
+// because a cashier retypes this code from a printed slip.
+const RECEIPT_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+function receiptSuffix(length: number): string {
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && 'getRandomValues' in crypto) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < length; i += 1) out += RECEIPT_ALPHABET[bytes[i] % RECEIPT_ALPHABET.length];
+  return out;
+}
+
 export function receiptNo(branchId: string): string {
   const stamp = localDateKey().replace(/-/g, '');
-  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `RCP-${branchId.slice(0, 4).toUpperCase()}-${stamp}-${rand}`;
+  return `RCP-${branchId.slice(0, 4).toUpperCase()}-${stamp}-${receiptSuffix(6)}`;
 }
 
 export function warrantyExpiry(soldAtIso: string, warrantyMonths: number): string {
