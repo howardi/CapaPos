@@ -16,6 +16,7 @@ import { Modal } from '../components/Modal';
 import { RiderFormModal } from '../components/RiderModal';
 import { ReceiptView } from '../components/ReceiptView';
 import { SaleSignatureButton } from '../components/SaleSignatureButton';
+import { SendSigningLinkButton } from '../components/SendSigningLinkButton';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 
 interface ReceiptModalProps {
@@ -79,7 +80,7 @@ export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = fals
       <div className="animate-sheet-up relative mx-auto flex max-h-[92dvh] w-[95vw] max-w-md flex-col overflow-hidden rounded-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:max-w-2xl sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Receipt {sale.receipt_no}</h2>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="flex rounded-lg bg-navy-800 p-0.5">
               {FORMAT_LABELS.map((f) => (
                 <button
@@ -92,6 +93,7 @@ export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = fals
               ))}
             </div>
             <SaleSignatureButton sale={sale} onSaved={setSale} />
+            <SendSigningLinkButton sale={sale} settings={settings} customerPhone={whatsappPhone} />
             {whatsappHref && (
               <a
                 className="btn-secondary !px-3 !py-1.5 text-xs"

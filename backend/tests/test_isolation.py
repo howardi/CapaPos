@@ -65,6 +65,7 @@ TENANTED_COLLECTIONS = (
     "vendor_credits", "vendor_credit_payments", "repair_tickets", "suppliers",
     "purchase_orders", "expenses", "cash_drawer_shifts", "transfers", "subscriptions",
     "creditor_payments", "warranty_claims", "riders", "billing_transactions", "google_token",
+    "signature_links",
 )
 
 
@@ -515,6 +516,139 @@ async def run() -> int:
                 check("verify hides customer contacts", "customer" not in vbody or not vbody.get("customer"))
             missing = await client.get("/api/verify/NO-SUCH-RECEIPT")
             check("unknown receipt is a 404", missing.status_code == 404, str(missing.status_code))
+
+        # ---------- remote receipt signing links ----------
+        # A customer who never stood in the shop signs from a link on their own phone. That page is
+        # public, so every invariant below has to hold against a caller with no session at all.
+        sign_prod = uid("prd")
+        res_sign_prod = await push(client_a, [event("product", "create", {
+            **product_doc(sign_prod),
+            "sku": f"ISO-SIGN-{uuid.uuid4().hex[:6].upper()}",
+            "name": "Isolation Test Speaker", "category": "Speakers",
+        })])
+        check("A stocks the item the remote sale carries", list(res_sign_prod.values())[0]["status"] == "applied",
+              str(list(res_sign_prod.values())))
+        sign_sale = uid("sal")
+        sign_receipt = f"ISO-S-{uuid.uuid4().hex[:6].upper()}"
+        res_sign_sale = await push(client_a, [event("sale", "create", {"sale": {
+            "id": sign_sale, "receipt_no": sign_receipt, "branch_id": "MAIN",
+            "customer_name": "Remote Ada",
+            "items": [{"type": "accessory", "entity_id": sign_prod, "name": "Isolation Test Speaker",
+                       "qty": 1, "unit_price": 20000, "line_total": 20000, "cost_price": 12000}],
+            "subtotal": 20000, "discount": 0, "dispatch_fee": 1500, "total": 21500,
+            "payments": [{"method": "Cash", "amount": 15000}],
+            "payment_status": "partial", "created_at": ts(), "updated_at": ts(),
+        }})])
+        check("the sale waiting on a remote mark applies", list(res_sign_sale.values())[0]["status"] == "applied",
+              str(list(res_sign_sale.values())))
+
+        mint = await client_a.post(f"/api/sales/{sign_sale}/signature-link")
+        check("the owner mints a signing link for their own sale", mint.status_code == 201, str(mint.status_code))
+        minted = mint.json() if mint.status_code == 201 else {}
+        token = minted.get("url", "").rsplit("/", 1)[-1]
+        check("the link is a public signing route, not an API call", "/#/sign/" in minted.get("url", ""), str(minted)[:160])
+        check("the link says when it dies", bool(minted.get("expires_at")), str(minted)[:160])
+        link_row = await db.signature_links.find_one({"tenant_id": tenant_a, "sale_id": sign_sale})
+        check("the store keeps the link, and only its digest", bool(link_row) and token and token not in json.dumps(link_row, default=str),
+              str(link_row)[:200])
+        check("the stored digest is the sha-256 of the token",
+              bool(link_row) and link_row["token_hash"] == hashlib.sha256(token.encode("utf-8")).hexdigest())
+        check("the link is bound to one receipt in one tenant",
+              bool(link_row) and link_row["receipt_no"] == sign_receipt and link_row["tenant_id"] == tenant_a)
+        check("the link starts unused", bool(link_row) and link_row.get("used_at") is None, str(link_row)[:160])
+
+        foreign_mint = await client_b.post(f"/api/sales/{sign_sale}/signature-link")
+        check("store B cannot mint a link for A's sale", foreign_mint.status_code == 404, str(foreign_mint.status_code))
+        anon_mint = await client.post(f"/api/sales/{sign_sale}/signature-link")
+        check("a stranger cannot mint a link at all", anon_mint.status_code == 401, str(anon_mint.status_code))
+        check("the refusals issued no extra link", await db.signature_links.count_documents({"sale_id": sign_sale}) == 1,
+              str(await db.signature_links.count_documents({"sale_id": sign_sale})))
+
+        bogus = await client.get("/api/public/sign/not-a-real-token")
+        check("a guessed token is a 404, not a hint", bogus.status_code == 404, str(bogus.status_code))
+        guess_rows = await db.login_attempts.find({"_id": {"$regex": "^sign:"}}).to_list(5)
+        check("token guessing is counted so it can be throttled", bool(guess_rows) and int(guess_rows[0]["count"]) == 1,
+              str(guess_rows))
+
+        pub = await client.get(f"/api/public/sign/{token}")
+        check("the public invoice opens with the token alone", pub.status_code == 200, str(pub.status_code))
+        invoice = pub.json() if pub.status_code == 200 else {}
+        invoice_text = json.dumps(invoice)
+        for secret in ("cost_price", "purchase_price", "profit", "margin", "payments", "tenant_id",
+                       "customer_phone", "created_by", "token_hash", "audit"):
+            check(f"the signing page never carries {secret}", secret not in invoice_text, invoice_text[:200])
+        check("guessing stops counting once a real token is shown",
+              await db.login_attempts.count_documents({"_id": {"$regex": "^sign:"}}) == 0)
+        check("the invoice is the right receipt from the right store",
+              invoice.get("receipt_no") == sign_receipt and invoice.get("store", {}).get("name") == "Alpha Renamed",
+              str(invoice.get("store")))
+        check("the invoice carries the money the customer owes",
+              invoice.get("subtotal") == 20000 and invoice.get("dispatch_fee") == 1500
+              and invoice.get("total") == 21500 and invoice.get("amount_paid") == 15000
+              and invoice.get("balance_due") == 6500, str(invoice)[:240])
+        check("the invoice lists the line without a cost", len(invoice.get("items", [])) == 1
+              and invoice.get("items", [{}])[0].get("amount") == 20000)
+        check("the invoice starts unsigned", invoice.get("already_signed") is False, str(invoice.get("already_signed")))
+
+        for label, payload in (
+            ("oversized", {"customer_signature": "data:image/png;base64," + "S" * 60_000, "customer_signed_name": "Ada"}),
+            ("html", {"customer_signature": "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+                      "customer_signed_name": "Ada"}),
+            ("svg", {"customer_signature": "data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+",
+                     "customer_signed_name": "Ada"}),
+            ("empty", {"customer_signature": "", "customer_signed_name": "   "}),
+        ):
+            refused = await client.post(f"/api/public/sign/{token}", json=payload)
+            check(f"a {label} signature is refused on the public route", refused.status_code == 400, str(refused.status_code))
+        half_done = await db.sales.find_one({"_id": sign_sale})
+        check("refusals signed nothing", not half_done.get("customer_signature"), str(half_done)[:160])
+        check("refusals did not spend the link",
+              (await db.signature_links.find_one({"_id": link_row["_id"]}))["used_at"] is None)
+
+        # A second link minted while the first is still live must die with the signature, or "one mark
+        # per receipt" would only mean "one mark per link".
+        second = await client_a.post(f"/api/sales/{sign_sale}/signature-link")
+        second_token = second.json().get("url", "").rsplit("/", 1)[-1] if second.status_code == 201 else ""
+        check("a store can hand out a spare link", second.status_code == 201, str(second.status_code))
+        signed = await client.post(f"/api/public/sign/{token}", json={
+            "customer_signature": TINY_WEBP, "customer_signed_name": "  Remote Ada  ",
+        })
+        check("the customer signs from the street", signed.status_code == 200, str(signed.status_code)[:200])
+        marked = await db.sales.find_one({"_id": sign_sale})
+        check("the remote mark lands on the sale", marked.get("customer_signature") == TINY_WEBP, str(marked)[:160])
+        check("the typed name is trimmed to what was typed", marked.get("customer_signed_name") == "Remote Ada")
+        check("remote signing leaves the money alone",
+              float(marked["total"]) == 21500 and float(marked["subtotal"]) == 20000, str(marked.get("total")))
+        check("remote signing stamps the sale for the next pull", bool(marked.get("synced_at")), str(marked.get("synced_at")))
+
+        again = await client.post(f"/api/public/sign/{token}", json={"customer_signature": TINY_WEBP, "customer_signed_name": "Twice"})
+        check("a spent link refuses a second mark", again.status_code == 410, str(again.status_code))
+        reread = await client.get(f"/api/public/sign/{token}")
+        check("a spent link will not re-open the invoice", reread.status_code == 410, str(reread.status_code))
+        retired = await client.get(f"/api/public/sign/{second_token}")
+        check("signing retires every other link for that receipt", retired.status_code == 410, str(retired.status_code))
+
+        stale = await client_a.post(f"/api/sales/{sale_id_a}/signature-link")
+        stale_token = stale.json().get("url", "").rsplit("/", 1)[-1] if stale.status_code == 201 else ""
+        stale_row = await db.signature_links.find_one({"token_hash": hashlib.sha256(stale_token.encode("utf-8")).hexdigest()})
+        await db.signature_links.update_one({"_id": stale_row["_id"]}, {"$set": {"expires_at": ts(-3600)}})
+        check("an expired link reads as gone", (await client.get(f"/api/public/sign/{stale_token}")).status_code == 410)
+        check("an expired link signs nothing", (await client.post(
+            f"/api/public/sign/{stale_token}", json={"customer_signature": TINY_WEBP, "customer_signed_name": "Late"},
+        )).status_code == 410)
+        check("expiry left the sale it pointed at untouched",
+              (await db.sales.find_one({"_id": sale_id_a}))["customer_signature"] == sig_a)
+
+        pull_signed = await pull(client_a)
+        by_id = {s["id"]: s for s in pull_signed["sales"]}
+        check("A's next pull carries the remotely signed receipt",
+              by_id.get(sign_sale, {}).get("customer_signature") == TINY_WEBP, str(by_id.get(sign_sale, {}).keys()))
+        pull_b_signed = await pull(client_b)
+        check("B never receives A's remotely signed receipt", all(s["id"] != sign_sale for s in pull_b_signed["sales"]))
+        audit_rows = await db.audit_logs.find({"tenant_id": tenant_a, "action": {"$in": ["signature_link_created", "sale_signed_remote"]}}).to_list(20)
+        check("issuing and signing are both audited", len(audit_rows) >= 2, str([r.get("action") for r in audit_rows]))
+        check("the audit trail carries no usable token", token not in json.dumps(
+            [{k: v for k, v in r.items() if k != "_id"} for r in audit_rows], default=str))
 
         # ---------- backdated writes still replicate ----------
         # A till that records a sale offline stamps its own (possibly slow) clock on the

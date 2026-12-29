@@ -8,7 +8,7 @@ from pymongo.errors import DuplicateKeyError
 
 from ..audit import log_audit
 from ..db import get_db
-from ..models import SyncEventIn, SyncPushIn, SyncPushOut, SyncPushResult
+from ..models import MAX_SIGNATURE_CHARS, SyncEventIn, SyncPushIn, SyncPushOut, SyncPushResult
 from ..security import current_user, new_id, now_iso, settings_doc_id
 from .billing import resolve_tenant_id
 
@@ -37,11 +37,6 @@ CASHIER_ALLOWED = {
     "cash_drawer_shift",
     "rider",
 }
-
-# The pad compresses to 40KB before it is queued, so anything longer than the base64 of that is not a
-# signature the app produced. Bounding it here is what stops a hostile client from parking megabytes
-# of arbitrary image on every sale document.
-_MAX_SIGNATURE_CHARS = 45_000
 
 DELIVERY_STATUSES = {"pending_dispatch", "out_for_delivery", "delivered", "failed"}
 
@@ -581,7 +576,7 @@ async def _apply_sale_signature(
     signature = payload.get("customer_signature") or ""
     if not isinstance(signature, str):
         return _conflict(event.client_event_id, "Signature must be a data URL string")
-    if len(signature) > _MAX_SIGNATURE_CHARS:
+    if len(signature) > MAX_SIGNATURE_CHARS:
         return _conflict(event.client_event_id, "Signature image is too large to store")
     signed_name = str(payload.get("customer_signed_name") or "")[:120]
     signed_at = str(payload.get("customer_signed_at") or "")[:40] or now_iso()

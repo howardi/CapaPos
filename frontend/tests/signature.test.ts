@@ -7,6 +7,7 @@ import {
   serverDocFor,
 } from '../src/lib/syncConflicts';
 import { SIGNATURE_MAX_BYTES } from '../src/lib/images';
+import { buildSigningLinkMessage, whatsappLink } from '../src/lib/whatsapp';
 import type { SyncEvent } from '../src/lib/types';
 
 /** Mirrors the payload `updateSaleSignature` queues. */
@@ -87,5 +88,45 @@ describe('signature sync events', () => {
     // The server bounds `customer_signature` at 45,000 characters. A mark the app accepts has to fit,
     // or the sale's signature would sit in the outbox rejecting itself forever.
     expect(SIGNATURE_MAX_BYTES).toBeLessThan(45_000);
+  });
+});
+
+describe('remote signing link message', () => {
+  const LINK = 'https://uchpos.vercel.app/#/sign/kQ7_x9Tt2pLm4vRn8bWe1d';
+
+  const message = (customerName?: string) =>
+    buildSigningLinkMessage({
+      storeName: 'Capa Electronics',
+      customerName,
+      receiptNo: 'MAIN-0001',
+      url: LINK,
+    });
+
+  it('says who, what and where in one line', () => {
+    expect(message('Ada Obi')).toBe(
+      'Hi Ada Obi, please review and sign your receipt #MAIN-0001 from Capa Electronics: ' + LINK,
+    );
+  });
+
+  it('still reads as a sentence for a walk-in sale with no name on file', () => {
+    expect(message()).toBe(
+      'Hi, please review and sign your receipt #MAIN-0001 from Capa Electronics: ' + LINK,
+    );
+  });
+
+  it('carries no money the receipt does not already show', () => {
+    // The link is what does the talking. Totals typed into the message are a second copy of the invoice
+    // that can disagree with the one the server renders, and cost prices must never leave the shop.
+    expect(message('Ada Obi')).not.toMatch(/[₦$£€]/);
+    expect(message('Ada Obi')).not.toMatch(/\d[,.]\d{2}/);
+    expect(message('Ada Obi').toLowerCase()).not.toContain('cost');
+  });
+
+  it('survives the WhatsApp encoding with its token intact', () => {
+    // `#/` is percent-encoded in the text parameter, and a link the customer cannot open defeats the
+    // whole feature, so the decoded href has to match what the app was given.
+    const href = whatsappLink('08039998888', message('Ada Obi'), { currency_code: 'NGN' });
+    expect(href.startsWith('https://wa.me/2348039998888?text=')).toBe(true);
+    expect(decodeURIComponent(href)).toContain(LINK);
   });
 });

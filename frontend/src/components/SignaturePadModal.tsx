@@ -1,14 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
 import { Modal } from './Modal';
-import { SIGNATURE_MAX_BYTES, signatureDataUrl } from '../lib/images';
-import { nowIso } from '../lib/utils';
+import { useSignaturePad } from './useSignaturePad';
+import type { SignatureResult } from './useSignaturePad';
 
-export interface SignatureResult {
-  /** PNG data URL of the drawn mark, or empty when the customer typed a name instead of signing. */
-  customer_signature: string;
-  customer_signed_at: string;
-  customer_signed_name?: string;
-}
+export type { SignatureResult };
 
 interface SignaturePadModalProps {
   open: boolean;
@@ -21,111 +15,19 @@ interface SignaturePadModalProps {
   title?: string;
 }
 
-const PAD_HEIGHT = 180;
-const STROKE_WIDTH = 2.4;
-
 /**
  * Captures the acceptance mark at the till. Two ways out, because a shop counter is not a place where
  * every customer will put a finger on a screen: draw it, or type the name, which the receipt prints
  * as a signed-name line rather than as a blank the customer supposedly filled in.
+ *
+ * The drawing itself lives in useSignaturePad, which the customer's own remote signing page shares, so
+ * a mark made on the shop tablet and one made on a phone are the same mark on the same paper.
  */
 export function SignaturePadModal({ open, onClose, onSave, customerName, receiptNo, title }: SignaturePadModalProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const drawing = useRef(false);
-  const lastPoint = useRef<{ x: number; y: number } | null>(null);
-  const [hasInk, setHasInk] = useState(false);
-  const [typedName, setTypedName] = useState(customerName ?? '');
-  const [error, setError] = useState<string | null>(null);
+  const pad = useSignaturePad({ customerName, active: open });
 
-  useEffect(() => {
-    if (!open) return;
-    setHasInk(false);
-    setTypedName(customerName ?? '');
-    setError(null);
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    // A backing store matched to device pixels, or a signature drawn on a phone looks like jagged
-    // graphite and prints worse than the pen stroke it is meant to replace.
-    const ratio = Math.max(1, window.devicePixelRatio || 1);
-    canvas.width = Math.round(canvas.clientWidth * ratio);
-    canvas.height = Math.round(PAD_HEIGHT * ratio);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.scale(ratio, ratio);
-    // Black on transparent: the receipt is always white paper, so this reads in either theme and
-    // needs no colour correction on the way to the printer.
-    ctx.strokeStyle = '#000';
-    ctx.lineWidth = STROKE_WIDTH;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-  }, [customerName, open]);
-
-  const pointFrom = (event: PointerEvent | React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
-  };
-
-  const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.setPointerCapture(event.pointerId);
-    drawing.current = true;
-    lastPoint.current = pointFrom(event);
-    setError(null);
-  };
-
-  const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawing.current || !lastPoint.current) return;
-    const ctx = canvasRef.current?.getContext('2d');
-    if (!ctx) return;
-    const next = pointFrom(event);
-    const prev = lastPoint.current;
-    // Straight segments between sparse pointer samples turn a fast signature into a polygon, so each
-    // new sample extends a curve whose control point is the previous one.
-    ctx.beginPath();
-    ctx.moveTo(prev.x, prev.y);
-    ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + next.x) / 2, (prev.y + next.y) / 2);
-    ctx.stroke();
-    lastPoint.current = next;
-    if (!hasInk) setHasInk(true);
-  };
-
-  const onPointerUp = () => {
-    drawing.current = false;
-    lastPoint.current = null;
-  };
-
-  const clear = () => {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d');
-    if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
-    setHasInk(false);
-    setTypedName(customerName ?? '');
-    setError(null);
-  };
-
-  const saveDrawing = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (!hasInk) {
-      setError('Nothing to save yet — sign in the box, or type the name below.');
-      return;
-    }
-    try {
-      const dataUrl = signatureDataUrl(canvas, SIGNATURE_MAX_BYTES);
-      onSave({ customer_signature: dataUrl, customer_signed_at: nowIso() });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save that signature');
-    }
-  };
-
-  const saveTyped = () => {
-    const name = typedName.trim();
-    if (!name) {
-      setError('Type the name the receipt should show, or sign in the box.');
-      return;
-    }
-    onSave({ customer_signature: '', customer_signed_at: nowIso(), customer_signed_name: name });
+  const submit = (result: SignatureResult | null) => {
+    if (result) onSave(result);
   };
 
   return (
@@ -135,14 +37,14 @@ export function SignaturePadModal({ open, onClose, onSave, customerName, receipt
       title={title ?? 'Customer signature'}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button className="btn-secondary" onClick={clear}>
+          <button className="btn-secondary" onClick={pad.clear}>
             Clear
           </button>
           <div className="flex gap-2">
             <button className="btn-secondary" onClick={onClose}>
               Skip
             </button>
-            <button className="btn-primary" onClick={saveDrawing}>
+            <button className="btn-primary" onClick={() => submit(pad.drawSignature())}>
               Save Signature
             </button>
           </div>
@@ -156,17 +58,14 @@ export function SignaturePadModal({ open, onClose, onSave, customerName, receipt
         </p>
         <div className="overflow-hidden rounded-lg border border-navy-600 bg-white">
           <canvas
-            ref={canvasRef}
-            style={{ height: PAD_HEIGHT, touchAction: 'none' }}
+            ref={pad.canvasRef}
+            style={{ height: pad.padHeight, touchAction: 'none' }}
             className="block w-full cursor-crosshair"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
+            {...pad.canvasProps}
             aria-label="Signature area"
           />
         </div>
-        {error && <p className="text-sm text-rose-400">{error}</p>}
+        {pad.error && <p className="text-sm text-rose-400">{pad.error}</p>}
         <div className="rounded-lg border border-navy-700 bg-navy-800/60 p-3">
           <label className="label" htmlFor="signed-name">
             Won&apos;t sign the screen? Type their name
@@ -176,10 +75,10 @@ export function SignaturePadModal({ open, onClose, onSave, customerName, receipt
               id="signed-name"
               className="input w-full"
               placeholder="e.g. Ada Obi"
-              value={typedName}
-              onChange={(event) => setTypedName(event.target.value)}
+              value={pad.typedName}
+              onChange={(event) => pad.setTypedName(event.target.value)}
             />
-            <button className="btn-secondary shrink-0" onClick={saveTyped}>
+            <button className="btn-secondary shrink-0" onClick={() => submit(pad.useTypedName())}>
               Use Typed Name
             </button>
           </div>

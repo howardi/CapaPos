@@ -9,6 +9,8 @@ import type {
   PushResponse,
   RegisterRequest,
   RegisterResponse,
+  SignatureLink,
+  SigningInvoice,
   SubscriptionSnapshot,
   SuperAdminKpis,
   SuperAdminTenant,
@@ -171,6 +173,27 @@ export const api = {
 
   verifyReceipt(receiptCode: string): Promise<VerifiedReceipt> {
     return request<VerifiedReceipt>(`/api/verify/${encodeURIComponent(receiptCode)}`, {}, 15000);
+  },
+
+  /** A single-use link the customer opens on their own phone. Minting one needs the store's session. */
+  createSignatureLink(saleId: string): Promise<SignatureLink> {
+    return request<SignatureLink>(`/api/sales/${encodeURIComponent(saleId)}/signature-link`, { method: 'POST' }, 20000);
+  },
+
+  /** The two public calls below answer without a session, so a signed-in staff token is ignored. */
+  signingInvoice(token: string): Promise<SigningInvoice> {
+    return request<SigningInvoice>(`/api/public/sign/${encodeURIComponent(token)}`, {}, 15000);
+  },
+
+  submitSignature(
+    token: string,
+    body: { customer_signature: string; customer_signed_name: string },
+  ): Promise<{ status: string; signed_at: string; signed_name: string }> {
+    return request<{ status: string; signed_at: string; signed_name: string }>(
+      `/api/public/sign/${encodeURIComponent(token)}`,
+      { method: 'POST', body: JSON.stringify(body) },
+      30000,
+    );
   },
 
   /** The signed-in account's own picture; null removes it. No route reaches another user. */

@@ -12,6 +12,7 @@ import { Modal } from '../components/Modal';
 import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
+import { SendSigningLinkButton } from '../components/SendSigningLinkButton';
 import { ItemImage } from '../components/ItemImage';
 import type { CustomerType, DeliveryStatus, Product, ReturnedItem, Rider, Sale, SaleItem } from '../lib/types';
 import {
@@ -1305,6 +1306,7 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
       </div>
       <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
         <SaleSignatureButton sale={sale} onSaved={setSale} />
+        <SendSigningLinkButton sale={sale} settings={settings} customerPhone={phone} />
         {phone && (
           <a
             className="btn-secondary !px-3 !py-1.5 text-xs"

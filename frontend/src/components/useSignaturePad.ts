@@ -1,0 +1,146 @@
+import { useEffect, useRef, useState } from 'react';
+import { SIGNATURE_MAX_BYTES, signatureDataUrl } from '../lib/images';
+import { nowIso } from '../lib/utils';
+
+export interface SignatureResult {
+  /** PNG data URL of the drawn mark, or empty when the customer typed a name instead of signing. */
+  customer_signature: string;
+  customer_signed_at: string;
+  customer_signed_name?: string;
+}
+
+const PAD_HEIGHT = 180;
+const STROKE_WIDTH = 2.4;
+
+/**
+ * The drawing half of signature capture, shared by the till's modal and the customer's own
+ * signing page. Both need the same mark — same device-pixel backing store, same curve
+ * smoothing, same 40KB ceiling — and neither should be the copy that drifts.
+ *
+ * `active` is what resets the sheet: the modal passes its open flag, the public page passes true
+ * once its invoice has loaded.
+ */
+export function useSignaturePad({
+  customerName,
+  active = true,
+}: {
+  customerName?: string;
+  active?: boolean;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const drawing = useRef(false);
+  const lastPoint = useRef<{ x: number; y: number } | null>(null);
+  const [hasInk, setHasInk] = useState(false);
+  const [typedName, setTypedName] = useState(customerName ?? '');
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    setHasInk(false);
+    setTypedName(customerName ?? '');
+    setError(null);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    // A backing store matched to device pixels, or a signature drawn on a phone looks like jagged
+    // graphite and prints worse than the pen stroke it is meant to replace.
+    const ratio = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.round(canvas.clientWidth * ratio);
+    canvas.height = Math.round(PAD_HEIGHT * ratio);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.scale(ratio, ratio);
+    // Black on transparent: the receipt is always white paper, so this reads in either theme and
+    // needs no colour correction on the way to the printer.
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = STROKE_WIDTH;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+  }, [active, customerName]);
+
+  const pointFrom = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+
+  const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.setPointerCapture(event.pointerId);
+    drawing.current = true;
+    lastPoint.current = pointFrom(event);
+    setError(null);
+  };
+
+  const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawing.current || !lastPoint.current) return;
+    const ctx = canvasRef.current?.getContext('2d');
+    if (!ctx) return;
+    const next = pointFrom(event);
+    const prev = lastPoint.current;
+    // Straight segments between sparse pointer samples turn a fast signature into a polygon, so each
+    // new sample extends a curve whose control point is the previous one.
+    ctx.beginPath();
+    ctx.moveTo(prev.x, prev.y);
+    ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + next.x) / 2, (prev.y + next.y) / 2);
+    ctx.stroke();
+    lastPoint.current = next;
+    if (!hasInk) setHasInk(true);
+  };
+
+  const onPointerUp = () => {
+    drawing.current = false;
+    lastPoint.current = null;
+  };
+
+  const clear = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setHasInk(false);
+    setTypedName(customerName ?? '');
+    setError(null);
+  };
+
+  /** Null means the mark was refused, and `error` says why. */
+  const drawSignature = (): SignatureResult | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    if (!hasInk) {
+      setError('Nothing to save yet — sign in the box, or type the name below.');
+      return null;
+    }
+    try {
+      return { customer_signature: signatureDataUrl(canvas, SIGNATURE_MAX_BYTES), customer_signed_at: nowIso() };
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save that signature');
+      return null;
+    }
+  };
+
+  const useTypedName = (): SignatureResult | null => {
+    const name = typedName.trim();
+    if (!name) {
+      setError('Type the name the receipt should show, or sign in the box.');
+      return null;
+    }
+    return { customer_signature: '', customer_signed_at: nowIso(), customer_signed_name: name };
+  };
+
+  return {
+    canvasRef,
+    canvasProps: {
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel: onPointerUp,
+    },
+    padHeight: PAD_HEIGHT,
+    hasInk,
+    error,
+    typedName,
+    setTypedName,
+    clear,
+    drawSignature,
+    useTypedName,
+  };
+}

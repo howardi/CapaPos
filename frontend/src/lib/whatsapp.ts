@@ -371,3 +371,21 @@ export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   if (settings.phone) lines.push(`Store: ${settings.phone}`);
   return lines.join('\n');
 }
+
+export interface SigningLinkArgs {
+  storeName: string;
+  customerName?: string;
+  receiptNo: string;
+  url: string;
+}
+
+/**
+ * The whole message is one sentence and a link, because it lands in a stranger's WhatsApp on a phone
+ * that has never seen this shop. Anything longer reads as a scam and does not get opened.
+ */
+export function buildSigningLinkMessage(args: SigningLinkArgs): string {
+  const customer = (args.customerName ?? '').trim();
+  return `Hi${customer ? ` ${customer}` : ''}, please review and sign your receipt #${args.receiptNo} from ${
+    args.storeName
+  }: ${args.url}`;
+}

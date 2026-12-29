@@ -68,6 +68,10 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("repair_tickets", [("tenant_id", 1), ("ticket_number", 1)], {"unique": True}),
     ("purchase_orders", [("tenant_id", 1), ("po_number", 1)], {"unique": True}),
     ("warranty_claims", [("tenant_id", 1), ("claim_number", 1)], {"unique": True}),
+    # A public signing token resolves by its hash and exactly once, so the hash is both the
+    # lookup key and the thing that must never repeat. Only the digest is ever stored.
+    ("signature_links", "token_hash", {"unique": True}),
+    ("signature_links", [("tenant_id", 1), ("sale_id", 1)], {}),
     # Every sync pull filters on tenant + watermark, so the delta indexes lead with tenant.
     ("users", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("products", [("tenant_id", 1), ("updated_at", 1)], {}),

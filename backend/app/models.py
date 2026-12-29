@@ -40,6 +40,17 @@ _MAX_PAYLOAD_DEPTH = 12
 # genuinely sends is a sale carrying every line item and trade-in unit.
 _MAX_PAYLOAD_UNITS = 200_000
 
+# The pad compresses to 40KB before it is queued, so anything longer than the base64 of that is not a
+# signature the app produced. Bounding it here is what stops a hostile client from parking megabytes of
+# arbitrary image on every sale document. It lives beside the payload guards because the sync push and
+# the public remote-signing page enforce the same ceiling — a customer signing on their own phone must
+# never get a looser limit than a till.
+MAX_SIGNATURE_CHARS = 45_000
+
+# What the canvas actually draws. A bare `data:image/` test still admits SVG, which is markup rather
+# than pixels, so a signature is accepted only as one of the raster types a browser can encode.
+SIGNATURE_IMAGE_PREFIXES = ("data:image/png", "data:image/webp", "data:image/jpeg")
+
 
 def _reject_query_operators(value: Any, depth: int = 0) -> int:
     """Refuse any `$`-prefixed key, at any depth, before a payload value reaches a filter.
@@ -125,6 +136,19 @@ class SyncPushResult(BaseModel):
 class SyncPushOut(BaseModel):
     results: list[SyncPushResult]
     server_time: str
+
+
+class SignatureSubmitIn(BaseModel):
+    """One remote customer's acceptance mark: a drawn image, or a typed name instead of one.
+
+    The length bounds sit far above what the route actually accepts, on purpose. Refusing here would
+    answer a customer who just touched the screen with a validation dump; letting the value reach the
+    route turns the same case into a sentence they can read. The ceiling is not removed — a body still
+    has a maximum, and it is the same one every other write in this app carries.
+    """
+
+    customer_signature: str = Field(default="", max_length=_MAX_PAYLOAD_UNITS)
+    customer_signed_name: str = Field(default="", max_length=1_000)
 
 
 class UserCreate(BaseModel):

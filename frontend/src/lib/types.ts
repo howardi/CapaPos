@@ -677,6 +677,32 @@ export interface VerifiedReceipt {
   items: VerifiedReceiptItem[];
 }
 
+/** The link a store sends out so a customer can sign a receipt from anywhere. */
+export interface SignatureLink {
+  url: string;
+  expires_at: string;
+}
+
+/** What a signing link shows its holder: the receipt, minus everything the shop keeps to itself. */
+export interface SigningInvoice {
+  store: { name: string; logo_url: string; phone: string; address: string };
+  receipt_no: string;
+  date: string;
+  customer_name: string;
+  currency_symbol: string;
+  currency_decimal_places: number;
+  items: Array<{ name: string; qty: number; unit_price: number; amount: number }>;
+  subtotal: number;
+  discount: number;
+  dispatch_fee: number;
+  total: number;
+  amount_paid: number;
+  balance_due: number;
+  already_signed: boolean;
+  signed_at: string;
+  signed_name: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   actor_id: string;

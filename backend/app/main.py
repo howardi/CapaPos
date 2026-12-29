@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
 from .db import connect, disconnect, ensure_indexes, get_db, init_client
-from .routes import auth, billing, integrations, inventory, reports, super_admin, sync, users, verify
+from .routes import auth, billing, integrations, inventory, reports, signing, super_admin, sync, users, verify
 from .security import now_iso
 from .seed import seed_on_startup
 
@@ -84,6 +84,8 @@ app.include_router(integrations.router)
 app.include_router(billing.router)
 app.include_router(super_admin.router)
 app.include_router(verify.router)
+app.include_router(signing.link_router)
+app.include_router(signing.public_router)
 
 
 @app.get("/")

@@ -8,6 +8,7 @@ const Homepage = lazy(() => import('./pages/Homepage').then((m) => ({ default: m
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('./pages/RegisterPage').then((m) => ({ default: m.RegisterPage })));
 const VerifyPage = lazy(() => import('./pages/VerifyPage').then((m) => ({ default: m.VerifyPage })));
+const SignPage = lazy(() => import('./pages/SignPage').then((m) => ({ default: m.SignPage })));
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })));
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const PosPage = lazy(() => import('./pages/PosPage').then((m) => ({ default: m.PosPage })));
@@ -81,13 +82,15 @@ export default function App() {
   const { user, settings, settingsStatus } = useAuth();
   const location = useLocation();
 
-  // Customers scan a QR on the receipt, so the portal must render without a session.
-  if (location.pathname.startsWith('/verify')) {
+  // Customers scan a QR on the receipt, so the portal must render without a session. The same is true of
+  // a signing link opened on a phone that has never heard of this shop.
+  if (location.pathname.startsWith('/verify') || location.pathname.startsWith('/sign')) {
     return (
       <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/verify" element={<VerifyPage />} />
           <Route path="/verify/:receiptCode" element={<VerifyPage />} />
+          <Route path="/sign/:token" element={<SignPage />} />
         </Routes>
       </Suspense>
     );

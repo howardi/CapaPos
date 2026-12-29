@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = ""
     # Vercel preview URLs get random hostnames, so they are matched by pattern.
     cors_origin_regex: str = r"^https://[a-z0-9-]+\.vercel\.app$"
+    # Public origin of the customer-facing app. A signing link is built here because the API
+    # hostname does not serve /#/sign/<token>. Left blank, the route uses the caller's own
+    # Origin header — the frontend origin for every real browser — so a preview deploy links
+    # to its own preview instead of production.
+    frontend_origin: str = ""
 
     # Bootstrap owner for a private single-store install (see app/seed.py). Left blank
     # on purpose: a shared beta database must not gain a guessable owner account.
