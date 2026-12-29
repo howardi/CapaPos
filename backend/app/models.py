@@ -141,6 +141,12 @@ class UserUpdate(BaseModel):
     active: bool | None = None
 
 
+class ProfileUpdate(BaseModel):
+    """Self-service edits to the signed-in account. Omitting a key leaves it untouched."""
+
+    avatar_url: str | None = None
+
+
 class PrintSettings(BaseModel):
     format: Literal["thermal_58mm", "thermal_80mm", "invoice_a4"] = "thermal_58mm"
     auto_print: bool = False

@@ -41,6 +41,7 @@ import { BrandLogo } from './BrandLogo';
 import { SyncBadge } from './SyncBadge';
 import { NotificationBell } from './NotificationBell';
 import { BackButton } from './BackButton';
+import { UserAvatar } from './UserAvatar';
 import { RenewalBanner } from './RenewalBanner';
 import { UpdateBanner } from './UpdateBanner';
 
@@ -208,15 +209,19 @@ export function Layout() {
       </nav>
       <div className="border-t border-navy-700 px-3 py-3">
         <div className={`mb-2 flex items-center gap-2 px-1 ${collapsed ? 'justify-center' : ''}`}>
-          <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy-700 text-xs font-bold text-emerald-300">
-            {user?.display_name?.slice(0, 2).toUpperCase() ?? '??'}
-            <span
-              className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-navy-950 ${
-                isOnline ? 'bg-emerald-500' : 'bg-red-400'
-              }`}
-              title={isOnline ? 'Online — syncing' : 'Offline — changes are queued locally'}
-            />
-          </div>
+          <UserAvatar
+            name={user?.display_name}
+            avatarUrl={user?.avatar_url}
+            className="h-8 w-8 text-xs"
+            badge={
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-navy-950 ${
+                  isOnline ? 'bg-emerald-500' : 'bg-red-400'
+                }`}
+                title={isOnline ? 'Online — syncing' : 'Offline — changes are queued locally'}
+              />
+            }
+          />
           {!collapsed && (
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-semibold text-slate-200">{user?.display_name}</div>
@@ -296,6 +301,9 @@ export function Layout() {
                 {syncState.lastError}
               </span>
             )}
+            {/* Never gated by breakpoint: on a till the drawer needs a tap first, so this is the face
+                the operator actually sees. */}
+            <UserAvatar name={user?.display_name} avatarUrl={user?.avatar_url} className="h-7 w-7 text-[10px]" />
             <button
               className="btn-ghost !px-2"
               onClick={toggle}

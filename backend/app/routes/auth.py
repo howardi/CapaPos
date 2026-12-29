@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pymongo.errors import DuplicateKeyError
 
 from ..db import get_db
-from ..models import LoginRequest, RefreshRequest, RegisterRequest
+from ..models import LoginRequest, ProfileUpdate, RefreshRequest, RegisterRequest
 from ..plans import FOUNDING_BETA_TRIAL_DAYS
 from ..security import (
     clear_failed_attempts,
@@ -41,6 +41,23 @@ CURRENCY_SYMBOLS = {
     "CAD": "C$",
 }
 
+# The client squeezes an avatar down to 160px and 40KB before sending, and a profile travels inside
+# the login payload, so the ceiling is enforced here too rather than trusted.
+AVATAR_MAX_CHARS = 40 * 1024
+# Raster data URLs only: an SVG can carry a script and a remote URL would make an offline till phone
+# home just to paint a face.
+AVATAR_DATA_URL = re.compile(r"\Adata:image/(?:webp|jpeg);base64,[A-Za-z0-9+/=]+\Z")
+
+
+def _clean_avatar(value: str | None) -> str:
+    if value is None or value.strip() == "":
+        return ""
+    if len(value) > AVATAR_MAX_CHARS:
+        raise HTTPException(status_code=422, detail="That photo is still too large — try a smaller one")
+    if not AVATAR_DATA_URL.match(value):
+        raise HTTPException(status_code=422, detail="A profile photo must be a WebP or JPEG image")
+    return value
+
 
 def _public_user(user: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -52,6 +69,7 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
         "tenant_id": user.get("tenant_id") or "",
         "branch_id": user.get("branch_id") or "MAIN",
         "is_super_admin": user_is_super_admin(user),
+        "avatar_url": user.get("avatar_url") or "",
     }
 
 
@@ -247,3 +265,25 @@ async def register(body: RegisterRequest, request: Request) -> dict[str, Any]:
 @router.get("/me")
 async def me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     return _public_user(user)
+
+
+@router.patch("/me")
+async def update_me(
+    body: ProfileUpdate, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    """Self-service profile edit: staff may change their own picture and nothing else.
+
+    Deliberately un-audited — an audit snapshot travels to every device that pulls audit_logs, so
+    pasting a 40KB avatar in there would multiply the payload across the whole store.
+    """
+    if "avatar_url" not in body.model_fields_set:
+        raise HTTPException(status_code=422, detail="Nothing to update")
+    db = get_db()
+    avatar_url = _clean_avatar(body.avatar_url)
+    result = await db.users.update_one(
+        {"_id": user["_id"], "tenant_id": user.get("tenant_id")},
+        {"$set": {"avatar_url": avatar_url, "updated_at": now_iso()}},
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+    return _public_user({**user, "avatar_url": avatar_url})

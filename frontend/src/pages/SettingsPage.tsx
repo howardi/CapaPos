@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CreditCard, Download, Eraser, FileUp, KeyRound, LayoutTemplate, LogOut, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
-import { db, exportBackup, listCachedAuthProfiles, logAudit, restoreBackup, updateSettings } from '../db/dexie';
+import { Camera, CreditCard, Download, Eraser, FileUp, KeyRound, LayoutTemplate, LogOut, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { db, cacheUserAvatar, exportBackup, listCachedAuthProfiles, logAudit, restoreBackup, updateSettings } from '../db/dexie';
+import { AVATAR_BUDGET, compressImageToDataUrl } from '../lib/images';
 import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { IMPORT_KINDS, downloadTemplate, type ImportKind } from '../lib/dataImport';
 import { formatDateTime, uuid } from '../lib/utils';
@@ -14,6 +15,7 @@ import { useToast } from '../context/ToastContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { Modal } from '../components/Modal';
+import { UserAvatar } from '../components/UserAvatar';
 import { DataImportModal } from '../components/DataImportModal';
 import { ReceiptView } from '../components/ReceiptView';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
@@ -94,6 +96,7 @@ export function SettingsPage() {
       </div>
       {tab === 'store' ? (
         <div className="space-y-4">
+          <ProfileCard />
           <StoreSettingsForm />
           <DeviceAuthCard />
           <DataImportCard />
@@ -143,6 +146,88 @@ async function resizeToDataUrl(file: File, maxSide: number): Promise<string> {
   if (!context) return dataUrl;
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
   return canvas.toDataURL('image/png');
+}
+
+/**
+ * The signed-in operator's own picture. It is stored on the user row rather than in the sync
+ * outbox, so the server has to be reached to change it — an offline till sees initials and a clear
+ * message instead of a photo that would silently disagree with every other device.
+ */
+function ProfileCard() {
+  const { user, applyProfile } = useAuth();
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+
+  async function saveAvatar(avatarUrl: string | null) {
+    if (!user) return;
+    setBusy(true);
+    try {
+      const next = await api.updateProfile({ avatar_url: avatarUrl });
+      await cacheUserAvatar(next.id, next.avatar_url ?? '');
+      applyProfile(next);
+      toast('success', avatarUrl ? 'Profile photo saved' : 'Profile photo removed');
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not save your photo');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onFile(file?: File) {
+    if (!file) return;
+    if (!navigator.onLine) {
+      toast('warning', 'A profile photo needs a connection — nothing was changed on this till');
+      return;
+    }
+    try {
+      await saveAvatar(await compressImageToDataUrl(file, AVATAR_BUDGET));
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not read that image');
+    }
+  }
+
+  if (!user) return null;
+
+  return (
+    <div className="card p-5">
+      <h3 className="mb-4 flex items-center gap-2 text-sm font-semibold text-slate-200">
+        <Camera className="h-4 w-4" /> Your Profile
+      </h3>
+      <div className="flex flex-wrap items-center gap-4">
+        <UserAvatar name={user.display_name} avatarUrl={user.avatar_url} className="h-14 w-14 text-base" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-slate-100">{user.display_name}</div>
+          <div className="truncate text-xs text-slate-500">
+            {user.role.replace(/_/g, ' ')} · @{user.username}
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <label className="btn-secondary cursor-pointer !py-1.5 text-xs">
+            <Upload className="h-3.5 w-3.5" /> {user.avatar_url ? 'Change photo' : 'Upload photo'}
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => void onFile(e.target.files?.[0])}
+            />
+          </label>
+          {user.avatar_url && (
+            <button
+              type="button"
+              className="btn-ghost !py-1.5 text-xs text-red-400"
+              disabled={busy}
+              onClick={() => void saveAvatar(null)}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Remove
+            </button>
+          )}
+        </div>
+      </div>
+      <p className="mt-3 text-xs text-slate-500">
+        Shown to your staff on this till. Resized to 160px and kept under 40KB so it still syncs.
+      </p>
+    </div>
+  );
 }
 
 function StoreSettingsForm() {

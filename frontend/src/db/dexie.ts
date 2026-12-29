@@ -2931,6 +2931,19 @@ export async function cacheAuthProfile(entry: AuthCacheEntry): Promise<void> {
   await db.auth_cache.put(entry);
 }
 
+/**
+ * Mirrors a profile picture into the two rows this device unlocks from, so the face survives a
+ * refresh and an offline sign-in. The server holds the copy that matters; this only stops the
+ * local cache from showing a stale default until the next online login.
+ */
+export async function cacheUserAvatar(userId: string, avatarUrl: string): Promise<void> {
+  await db.transaction('rw', [db.users_offline, db.auth_cache], async () => {
+    const [user, profile] = await Promise.all([db.users_offline.get(userId), db.auth_cache.get(userId)]);
+    if (user) await db.users_offline.put({ ...user, avatar_url: avatarUrl });
+    if (profile) await db.auth_cache.put({ ...profile, avatar_url: avatarUrl });
+  });
+}
+
 export async function getCachedAuthProfile(userId: string): Promise<AuthCacheEntry | undefined> {
   return db.auth_cache.get(userId);
 }
@@ -3401,6 +3414,9 @@ export async function applyPull(pull: PullPayload): Promise<void> {
           username: user.username ?? existing?.username ?? '',
           display_name: user.display_name ?? existing?.display_name ?? '',
           role: (user.role as OfflineUser['role']) ?? existing?.role ?? 'cashier',
+          // The pull carries no picture on purpose — 40KB per staff member would ride every delta.
+          // Without this line a sync would erase the face the device already knows.
+          avatar_url: existing?.avatar_url ?? '',
           pin_salt: existing?.pin_salt ?? '',
           pin_hash: existing?.pin_hash ?? '',
           updated_at: user.updated_at ?? existing?.updated_at ?? '',

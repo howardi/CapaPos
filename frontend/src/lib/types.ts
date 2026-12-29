@@ -700,6 +700,7 @@ export interface OfflineUser {
   tenant_id?: string;
   branch_id?: string;
   is_super_admin?: boolean;
+  avatar_url?: string;
   pin_salt: string;
   pin_hash: string;
   updated_at: string;
@@ -860,6 +861,7 @@ export interface AuthUser {
   tenant_id?: string;
   branch_id?: string;
   is_super_admin?: boolean;
+  avatar_url?: string;
 }
 
 /**
@@ -886,6 +888,8 @@ export interface AuthCacheEntry {
   cached_at: string;
   last_used_at: string;
   failed_attempts: number;
+  /** Optional because every cache row written before avatars existed simply has no key. */
+  avatar_url?: string;
 }
 
 export interface LoginResponse {

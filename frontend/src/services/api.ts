@@ -1,5 +1,6 @@
 import type { ParsedTab } from '../lib/dataImport';
 import type {
+  AuthUser,
   BillingTransaction,
   CheckoutInit,
   LoginResponse,
@@ -170,6 +171,11 @@ export const api = {
 
   verifyReceipt(receiptCode: string): Promise<VerifiedReceipt> {
     return request<VerifiedReceipt>(`/api/verify/${encodeURIComponent(receiptCode)}`, {}, 15000);
+  },
+
+  /** The signed-in account's own picture; null removes it. No route reaches another user. */
+  updateProfile(patch: { avatar_url: string | null }): Promise<AuthUser> {
+    return request<AuthUser>('/api/auth/me', { method: 'PATCH', body: JSON.stringify(patch) });
   },
 
   createUser(input: {

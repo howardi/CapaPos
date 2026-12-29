@@ -56,6 +56,8 @@ FAIL = 0
 SHARED_SKU = "ISO-CHG-01"
 SHARED_BARCODE = "8801234500012"
 SHARED_IMEI = "999999999999901"
+# A real 1×1 WebP, which is what the client actually sends after squeezing a photo to 160px.
+TINY_WEBP = "data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAQAcJaQAA3AA/v89AAAA"
 
 TENANTED_COLLECTIONS = (
     "users", "products", "serialized_units", "sales", "customers", "stock_ledger",
@@ -294,6 +296,41 @@ async def run() -> int:
         check("a refresh token cannot authorize an API call", forged_me.status_code == 401, str(forged_me.status_code))
         junk = await client.post("/api/auth/refresh", json={"refresh_token": f"junk-{uid('jwt')}"})
         check("a bogus refresh token is rejected", junk.status_code == 401, str(junk.status_code))
+
+        # ---------- self-service profile picture ----------
+        avatar = await client_b.patch("/api/auth/me", json={"avatar_url": TINY_WEBP})
+        check("an owner can save their own photo", avatar.status_code == 200, str(avatar.status_code))
+        check("the saved photo comes back on the profile", avatar.json()["avatar_url"] == TINY_WEBP)
+        check(
+            "the photo is stored on the owner row",
+            (await db.users.find_one({"_id": b["user"]["id"]}))["avatar_url"] == TINY_WEBP,
+        )
+        relogin = await client.post(
+            "/api/auth/login", json={"username": b["user"]["username"], "password": b["password"]}
+        )
+        check("login carries the photo to a till", relogin.json()["user"]["avatar_url"] == TINY_WEBP)
+        oversized = await client_b.patch(
+            "/api/auth/me", json={"avatar_url": "data:image/webp;base64," + "A" * 41000}
+        )
+        check("a photo over the sync budget is refused", oversized.status_code == 422, str(oversized.status_code))
+        svg = await client_b.patch("/api/auth/me", json={"avatar_url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="})
+        check("a vector masquerading as a photo is refused", svg.status_code == 422, str(svg.status_code))
+        remote = await client_b.patch("/api/auth/me", json={"avatar_url": "https://example.test/me.png"})
+        check("a remote photo URL is refused", remote.status_code == 422, str(remote.status_code))
+        empty = await client_b.patch("/api/auth/me", json={})
+        check("an empty profile patch changes nothing", empty.status_code == 422, str(empty.status_code))
+        check(
+            "a refused photo leaves the stored one alone",
+            (await db.users.find_one({"_id": b["user"]["id"]}))["avatar_url"] == TINY_WEBP,
+        )
+        sneaky = await client_b.patch("/api/auth/me", json={"avatar_url": TINY_WEBP, "id": a["user"]["id"]})
+        check(
+            "a profile patch can only reach its own row",
+            sneaky.status_code == 200
+            and (await db.users.find_one({"_id": a["user"]["id"]})).get("avatar_url", "") == "",
+        )
+        cleared = await client_b.patch("/api/auth/me", json={"avatar_url": None})
+        check("an owner can remove their own photo", cleared.status_code == 200 and cleared.json()["avatar_url"] == "")
 
         # ---------- pull scoping ----------
         pull_a = await pull(client_a)
@@ -607,6 +644,17 @@ async def run() -> int:
             "a cashier is told why an expense record is unreadable",
             cashier_expense["found"] is False and bool(cashier_expense.get("reason")),
             str(cashier_expense),
+        )
+        cashier_photo = await client_cashier.patch("/api/auth/me", json={"avatar_url": TINY_WEBP})
+        check(
+            "a cashier saves their own photo without any extra rights",
+            cashier_photo.status_code == 200,
+            str(cashier_photo.status_code),
+        )
+        check(
+            "the cashier photo reaches the cashier row and nowhere else",
+            (await db.users.find_one({"_id": cashier["_id"]})).get("avatar_url") == TINY_WEBP
+            and (await db.users.find_one({"_id": a["user"]["id"]})).get("avatar_url", "") == "",
         )
         await client_cashier.aclose()
 

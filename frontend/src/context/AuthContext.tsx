@@ -53,6 +53,7 @@ interface AuthContextValue {
   settings: StoreSettings;
   settingsStatus: SettingsStatus;
   refreshSettings: () => Promise<StoreSettings>;
+  applyProfile: (next: AuthUser) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -86,6 +87,7 @@ function profileToUser(entry: AuthCacheEntry): AuthUser {
     tenant_id: entry.tenant_id,
     branch_id: entry.branch_id,
     is_super_admin: entry.is_super_admin,
+    avatar_url: entry.avatar_url ?? '',
   };
 }
 
@@ -272,6 +274,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cached_at: nowIso(),
       last_used_at: nowIso(),
       failed_attempts: 0,
+      avatar_url: me.avatar_url ?? previous?.avatar_url ?? '',
     };
     await cacheAuthProfile(entry);
   }, []);
@@ -400,6 +403,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [persist, session.token]);
 
   /**
+   * Adopts a profile the server has just confirmed, so a picture the operator uploaded appears in
+   * the shell immediately instead of on their next sign-in.
+   */
+  const applyProfile = useCallback(
+    (next: AuthUser) => {
+      persist({ ...session, user: next });
+    },
+    [persist, session],
+  );
+
+  /**
    * `wipeDevice: false` leaves every offline credential and queued change on this device, so
    * the next shift unlocks with a PIN straight away. `true` hands the terminal back empty.
    */
@@ -438,6 +452,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             settings,
             settingsStatus,
             refreshSettings,
+            applyProfile,
           }
         : null,
     [
@@ -452,6 +467,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       signOut,
       refreshSettings,
+      applyProfile,
     ],
   );
 

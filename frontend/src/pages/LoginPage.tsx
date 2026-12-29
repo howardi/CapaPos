@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { db, listCachedAuthProfiles } from '../db/dexie';
 import { useSyncState } from '../context/SyncContext';
 import { BrandLogo } from '../components/BrandLogo';
+import { UserAvatar } from '../components/UserAvatar';
 import { ApiError } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
 
@@ -16,12 +17,7 @@ interface UnlockProfile {
   role: string;
   hasPin: boolean;
   hasPassword: boolean;
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  const letters = `${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? ''}`;
-  return (letters || name.slice(0, 2) || '?').toUpperCase();
+  avatarUrl: string;
 }
 
 export function LoginPage() {
@@ -52,6 +48,7 @@ export function LoginPage() {
         role: user.role,
         hasPin: Boolean(user.pin_hash),
         hasPassword: false,
+        avatarUrl: user.avatar_url ?? '',
       });
     }
     for (const entry of cachedProfiles ?? []) {
@@ -63,6 +60,7 @@ export function LoginPage() {
         role: entry.role,
         hasPin: Boolean(entry.pin_hash) || Boolean(legacy?.hasPin),
         hasPassword: Boolean(entry.verifier_hash),
+        avatarUrl: entry.avatar_url || legacy?.avatarUrl || '',
       });
     }
     return [...merged.values()].sort((a, b) => a.display_name.localeCompare(b.display_name));
@@ -259,9 +257,11 @@ export function LoginPage() {
                             : 'border-navy-700 bg-navy-800/60 hover:border-navy-600'
                         }`}
                       >
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy-700 text-xs font-semibold text-emerald-300">
-                          {initials(profile.display_name)}
-                        </span>
+                        <UserAvatar
+                          name={profile.display_name}
+                          avatarUrl={profile.avatarUrl}
+                          className="h-8 w-8 text-xs"
+                        />
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-medium text-slate-100">
                             {profile.display_name}
