@@ -2770,7 +2770,9 @@ export async function logAudit(entry: AuditInput): Promise<void> {
 
 export async function updateSettings(patch: Partial<StoreSettings>): Promise<StoreSettings> {
   let updated!: StoreSettings;
-  await db.transaction('rw', [db.settings, db.sync_queue], async () => {
+  // db.meta belongs in the scope because ensureSettings reads the recorded tenant to spot a legacy
+  // scaffold, and Dexie aborts the whole parent transaction over any table it does not list.
+  await db.transaction('rw', [db.settings, db.sync_queue, db.meta], async () => {
     const current = await ensureSettings();
     // An edit is the owner speaking, so the row stops being a scaffold from this point on.
     updated = { ...current, ...patch, id: current.id, local_draft: false, updated_at: nowIso() };
