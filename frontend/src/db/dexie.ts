@@ -311,30 +311,47 @@ export async function ensureSettings(): Promise<StoreSettings> {
     };
     await db.settings.put(settings);
   } else {
-    const missing: Partial<StoreSettings> = {};
-    if (!settings.receipt_templates) missing.receipt_templates = builtInTemplates();
-    if (!settings.bank_accounts) missing.bank_accounts = [];
-    if (!settings.currency_code) missing.currency_code = 'NGN';
-    if (settings.currency_decimal_places == null) missing.currency_decimal_places = 2;
-    if (settings.vendor_credit_cashier_visible == null) missing.vendor_credit_cashier_visible = true;
-    if (settings.vendor_credit_hide_financials == null) missing.vendor_credit_hide_financials = true;
-    if (settings.repair_default_warranty_days == null) missing.repair_default_warranty_days = 30;
-    if (!settings.customer_types) missing.customer_types = defaultPosCustomerTypes();
-    if (settings.wholesale_margin_pct == null) missing.wholesale_margin_pct = 15;
-    if (settings.dispatch_fee_default == null) missing.dispatch_fee_default = 0;
-    // Documents written before the onboarding step existed are stores that were already running,
-    // so absence of the flag means complete. A scaffold stays unanswered: only the server decides.
-    if (!settings.local_draft && settings.onboarding_completed == null) missing.onboarding_completed = true;
-    if (Object.keys(missing).length > 0) {
+    const current: StoreSettings = settings;
+    // One read-modify-write, because a document pulled from the store can land between these steps
+    // and rewriting a row read before it arrived is exactly how device defaults end up beating the
+    // store's own settings forever.
+    settings = await db.transaction('rw', db.settings, db.meta, async () => {
+      const row = (await db.settings.get(DEFAULT_BRANCH_ID)) ?? current;
+      // Scaffolds written before `local_draft` existed invented their own tenant and answered
+      // `onboarding_completed: false`. The tenant the server gave this device at sign-in is the
+      // store's own word, so a row disagreeing with it is not the store's document.
+      const recorded = await db.meta.get(DEVICE_TENANT_KEY);
+      const legacyScaffold =
+        !row.local_draft &&
+        row.onboarding_completed === false &&
+        !!recorded?.value &&
+        row.tenant_id !== recorded.value;
+      const missing: Partial<StoreSettings> = {};
+      if (legacyScaffold) missing.local_draft = true;
+      if (!row.receipt_templates) missing.receipt_templates = builtInTemplates();
+      if (!row.bank_accounts) missing.bank_accounts = [];
+      if (!row.currency_code) missing.currency_code = 'NGN';
+      if (row.currency_decimal_places == null) missing.currency_decimal_places = 2;
+      if (row.vendor_credit_cashier_visible == null) missing.vendor_credit_cashier_visible = true;
+      if (row.vendor_credit_hide_financials == null) missing.vendor_credit_hide_financials = true;
+      if (row.repair_default_warranty_days == null) missing.repair_default_warranty_days = 30;
+      if (!row.customer_types) missing.customer_types = defaultPosCustomerTypes();
+      if (row.wholesale_margin_pct == null) missing.wholesale_margin_pct = 15;
+      if (row.dispatch_fee_default == null) missing.dispatch_fee_default = 0;
+      // Documents written before the onboarding step existed are stores that were already running,
+      // so absence of the flag means complete. A scaffold stays unanswered: only the server decides.
+      if (!row.local_draft && !legacyScaffold && row.onboarding_completed == null) {
+        missing.onboarding_completed = true;
+      }
+      if (Object.keys(missing).length === 0) return row;
       // Re-stamping a scaffold's `updated_at` would let it outrank the store's real document on
       // every later pull, which is how a fresh till ended up locked on defaults forever.
-      settings = {
-        ...settings,
-        ...missing,
-        updated_at: settings.local_draft ? settings.updated_at : nowIso(),
-      };
-      await db.settings.put(settings);
-    }
+      const draft = row.local_draft || legacyScaffold;
+      const next: StoreSettings = { ...row, ...missing };
+      next.updated_at = draft ? row.updated_at : nowIso();
+      await db.settings.put(next);
+      return next;
+    });
   }
   return settings;
 }
@@ -3353,7 +3370,10 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const settings of safe(pull.settings)) {
         if (!settings.id) continue;
         const existing = await db.settings.get(settings.id);
-        if (!existing || existing.local_draft || (existing.updated_at || '') <= settings.updated_at) {
+        // The pull is scoped to the signed-in tenant, so a local row carrying a different tenant id
+        // is a scaffold this device invented — it loses to the store's document whatever its stamp.
+        const foreignTenant = !!existing && existing.tenant_id !== settings.tenant_id;
+        if (!existing || existing.local_draft || foreignTenant || (existing.updated_at || '') <= settings.updated_at) {
           await db.settings.put(settings);
         }
       }

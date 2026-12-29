@@ -165,6 +165,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsubscribe = syncEngine.subscribe(() => {
       void refreshSettings();
     });
+    // With no network there is no answer to wait for, so an offline unlock reaches the app at once
+    // instead of sitting behind a spinner for the length of a timeout.
+    if (!navigator.onLine) {
+      setSettingsStatus('unconfirmed');
+      return unsubscribe;
+    }
     const timer = setTimeout(() => {
       setSettingsStatus((current) => (current === 'pending' ? 'unconfirmed' : current));
     }, SETTINGS_ANSWER_TIMEOUT_MS);
@@ -279,8 +285,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthToken(response.access_token);
       if (response.settings) {
         const existing = await db.settings.get(response.settings.id);
-        // A scaffold of defaults always loses to the store's real document, whatever its stamp says.
-        if (!existing || existing.local_draft || (existing.updated_at || '') <= response.settings.updated_at) {
+        // The store's real document beats a scaffold of defaults whatever its stamp says, and it also
+        // beats a row belonging to some other tenant — which is what the old scaffold left behind.
+        const foreignTenant =
+          !!existing && !!response.user?.tenant_id && existing.tenant_id !== response.user.tenant_id;
+        if (!existing || existing.local_draft || foreignTenant || (existing.updated_at || '') <= response.settings.updated_at) {
           await db.settings.put(response.settings);
         }
       }
@@ -299,10 +308,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           refresh_expires_at: response.refresh_expires_at ?? '',
         });
       }
-      await refreshSettings();
-      // Signing in is the server answering for this tenant — with a document or with none. Either
-      // way the settings now on disk are the store's, which is all the onboarding gate may judge.
-      setSettingsStatus('ready');
+      const hydrated = await refreshSettings();
+      // Signing in is the server answering for this tenant, so the row on disk is now either that
+      // answer — which the onboarding gate may judge — or a scaffold the answer has not displaced
+      // yet, which it may not.
+      setSettingsStatus(hydrated.local_draft ? 'pending' : 'ready');
       // Signing in also pulls the tenant's data, which is what makes this device usable offline.
       void syncEngine.syncNow();
     },
