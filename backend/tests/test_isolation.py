@@ -374,6 +374,52 @@ async def run() -> int:
         stock_after = await db.products.find_one({"_id": prod_a})
         check("stock decremented for the owner only", int(stock_after["quantity_on_hand"]) == 8)
 
+        # ---------- customer signature on a finished sale ----------
+        sig_a = "data:image/png;base64," + "A" * 4096
+        res_sig = await push(client_a, [event("sale_signature", "update", {
+            "sale_id": sale_id_a,
+            "receipt_no": sale_a["sale"]["receipt_no"],
+            "customer_signature": sig_a,
+            "customer_signed_at": ts(),
+            "customer_signed_name": "Ada Obi",
+        })])
+        check("A signs its own sale", list(res_sig.values())[0]["status"] == "applied", str(list(res_sig.values())))
+        signed = await db.sales.find_one({"_id": sale_id_a})
+        check("the signature lands on the sale", signed["customer_signature"] == sig_a, str(signed)[:160])
+        check(
+            "signing leaves the money and status alone",
+            float(signed["total"]) == 15000 and signed.get("status") != "returned",
+            str({k: signed.get(k) for k in ("total", "status")}),
+        )
+        res_sig_b = await push(client_b, [event("sale_signature", "update", {
+            "sale_id": sale_id_a,
+            "customer_signature": sig_a,
+            "customer_signed_at": ts(),
+        })])
+        check("B cannot sign A's sale", list(res_sig_b.values())[0]["status"] == "conflict", str(list(res_sig_b.values())))
+        after_foreign = await db.sales.find_one({"_id": sale_id_a})
+        check("the rejected signature never reached A's record", after_foreign["customer_signature"] == sig_a)
+        res_sig_big = await push(client_a, [event("sale_signature", "update", {
+            "sale_id": sale_id_a,
+            "customer_signature": "data:image/png;base64," + "B" * 60000,
+        })])
+        check("an oversized signature is refused", list(res_sig_big.values())[0]["status"] == "conflict", str(list(res_sig_big.values())))
+        res_sig_html = await push(client_a, [event("sale_signature", "update", {
+            "sale_id": sale_id_a,
+            "customer_signature": "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+        })])
+        check("a non-image payload is refused", list(res_sig_html.values())[0]["status"] == "conflict", str(list(res_sig_html.values())))
+        still_signed = await db.sales.find_one({"_id": sale_id_a})
+        check(
+            "refused signatures left the accepted mark intact",
+            still_signed["customer_signature"] == sig_a and still_signed["customer_signed_name"] == "Ada Obi",
+        )
+        pull_a4 = await pull(client_a)
+        check(
+            "A's pull hands the signature back to other tills",
+            any(s.get("customer_signature") == sig_a for s in pull_a4["sales"]),
+        )
+
         # ---------- inventory lookup ----------
         look_a = (await client_a.get("/api/inventory/lookup", params={"q": SHARED_SKU})).json()
         look_b = (await client_b.get("/api/inventory/lookup", params={"q": SHARED_SKU})).json()

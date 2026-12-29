@@ -23,7 +23,20 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 # audit_log is insert-only and can never be edited, so cashiers may append it.
 # Cashiers open/close their own drawer, so cash_drawer_shift is allowed;
 # expenses stay manager+.
-CASHIER_ALLOWED = {"sale", "customer", "credit_payment", "vendor_credit_payment", "audit_log", "cash_drawer_shift"}
+CASHIER_ALLOWED = {
+    "sale",
+    "sale_signature",
+    "customer",
+    "credit_payment",
+    "vendor_credit_payment",
+    "audit_log",
+    "cash_drawer_shift",
+}
+
+# The pad compresses to 40KB before it is queued, so anything longer than the base64 of that is not a
+# signature the app produced. Bounding it here is what stops a hostile client from parking megabytes
+# of arbitrary image on every sale document.
+_MAX_SIGNATURE_CHARS = 45_000
 
 
 class _ForeignRecordError(Exception):
@@ -518,6 +531,55 @@ async def _apply_sale_update(
         db, user, "sale_returned", "sale", sale_id,
         before={"status": existing.get("status")},
         after={"status": sale_doc.get("status"), "restock_units": len(restock_units)},
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_sale_signature(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    """Acceptance mark on a finished sale: three fields, and deliberately nothing else.
+
+    A signature cannot go through `sale`/`update` because that handler is built for returns — it zeroes
+    a credit account's balance and marks it returned. This one sets the mark, the stamp and the typed
+    name on the sale document and leaves every figure and status exactly where it was.
+    """
+    sale_id = payload.get("sale_id")
+    if not sale_id:
+        return _conflict(event.client_event_id, "Signature is missing a sale id")
+    tenant_id = await resolve_tenant_id(db, user)
+    existing = await db.sales.find_one({"_id": sale_id, "tenant_id": tenant_id})
+    if existing is None:
+        return _conflict(event.client_event_id, "Sale not found on the server for this store")
+
+    signature = payload.get("customer_signature") or ""
+    if not isinstance(signature, str):
+        return _conflict(event.client_event_id, "Signature must be a data URL string")
+    if len(signature) > _MAX_SIGNATURE_CHARS:
+        return _conflict(event.client_event_id, "Signature image is too large to store")
+    signed_name = str(payload.get("customer_signed_name") or "")[:120]
+    signed_at = str(payload.get("customer_signed_at") or "")[:40] or now_iso()
+    if signature and not signature.startswith("data:image/"):
+        return _conflict(event.client_event_id, "Signature must be an image data URL")
+
+    ts = now_iso()
+    # `synced_at` is left to the stamped collection: every write in one push batch shares the server's
+    # single receipt stamp, which is what peers' pull cursors compare against.
+    await db.sales.update_one(
+        {"_id": sale_id, "tenant_id": tenant_id},
+        {
+            "$set": {
+                "customer_signature": signature,
+                "customer_signed_at": signed_at,
+                "customer_signed_name": signed_name,
+                "updated_at": ts,
+            }
+        },
+    )
+    await log_audit(
+        db, user, "sale_signed", "sale", sale_id,
+        before={"signed": bool(existing.get("customer_signature") or existing.get("customer_signed_name"))},
+        after={"signed": True, "typed_name": bool(signature == "" and signed_name)},
     )
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
@@ -1148,6 +1210,8 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_sale(db, event, payload, user)
             elif event.entity_type == "sale" and event.action == "update":
                 result = await _apply_sale_update(db, event, payload, user)
+            elif event.entity_type == "sale_signature":
+                result = await _apply_sale_signature(db, event, payload, user)
             elif event.entity_type == "stock_ledger" and event.action == "adjust":
                 result = await _apply_stock_ledger(db, event, payload, user)
             elif event.entity_type == "credit_payment" and event.action == "create":
@@ -1450,6 +1514,7 @@ async def sync_pull(
 
 RECORD_COLLECTIONS: dict[str, str] = {
     "sale": "sales",
+    "sale_signature": "sales",
     "serialized_unit": "serialized_units",
     "stock_ledger": "stock_ledger",
     "product": "products",

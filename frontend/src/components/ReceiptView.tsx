@@ -164,6 +164,38 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
     </>
   );
 
+  /* ------------------------------- acceptance mark ------------------------------- */
+
+  const signedName = (sale.customer_signed_name ?? '').trim();
+  const signedStamp = sale.customer_signed_at ? formatDateTime(sale.customer_signed_at) : '';
+  // A drawn mark and a typed name are both acceptance; neither is the same as a blank line waiting
+  // for a pen, which is what `show_signature_line` controls.
+  const hasAcceptance = Boolean(sale.customer_signature || signedName);
+  const acceptanceCaption = [sale.customer_name, signedStamp].filter(Boolean).join(' · ');
+
+  const thermalAcceptance = hasAcceptance ? (
+    <div style={{ marginTop: 6, textAlign: 'center' }}>
+      <div style={{ fontWeight: 'bold', fontSize: fontSize - 1 }}>Received and accepted</div>
+      {sale.customer_signature ? (
+        <img
+          src={sale.customer_signature}
+          alt="Customer signature"
+          style={{
+            width: fmt === 'thermal_80mm' ? 200 : 150,
+            maxWidth: '100%',
+            display: 'block',
+            margin: '2px auto',
+          }}
+        />
+      ) : (
+        <div style={{ borderBottom: '1px solid #000', display: 'inline-block', minWidth: 120, padding: '0 4px' }}>
+          {signedName}
+        </div>
+      )}
+      {acceptanceCaption && <div style={{ fontSize: Math.max(fontSize - 1.5, 8) }}>{acceptanceCaption}</div>}
+    </div>
+  ) : null;
+
   /* ------------------------------- thermal layouts ------------------------------- */
 
   if (fmt === 'thermal_58mm' || fmt === 'thermal_80mm') {
@@ -228,6 +260,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         )}
         {divider}
         {print.show_warranty_terms && warrantyText && <div>{warrantyText}</div>}
+        {thermalAcceptance}
         {footerText && <div style={{ textAlign: 'center', marginTop: 3 }}>{footerText}</div>}
         {showPowered && <div style={{ textAlign: 'center', marginTop: 3 }}>Powered by UchPOS</div>}
         {print.show_qr_code && (
@@ -394,9 +427,24 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         <div style={{ textAlign: 'center', fontSize: fontSize - 1 }}>
           {footerText && <div>{footerText}</div>}
           {showPowered && <div>Powered by UchPOS</div>}
-          {print.show_signature_line && (
+          {(print.show_signature_line || hasAcceptance) && (
             <div style={{ marginTop: 40 }}>
+              {sale.customer_signature ? (
+                <img
+                  src={sale.customer_signature}
+                  alt="Customer signature"
+                  style={{ height: 52, maxWidth: 200, display: 'block', margin: '0 auto 2px' }}
+                />
+              ) : (
+                signedName && <div style={{ minHeight: 24, lineHeight: '24px' }}>{signedName}</div>
+              )}
               <div style={{ width: 200, borderTop: `1px solid ${accent}`, paddingTop: 2 }}>Customer signature</div>
+              {(signedName || signedStamp) && (
+                <div style={{ width: 200, textAlign: 'left', fontSize: Math.max(fontSize - 2, 8), marginTop: 2 }}>
+                  {signedName ? `${signedName}${signedStamp ? ' — ' : ''}` : ''}
+                  {signedStamp}
+                </div>
+              )}
             </div>
           )}
         </div>

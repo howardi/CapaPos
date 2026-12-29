@@ -34,6 +34,7 @@ import {
   localUpdatedAtOf,
   lookupServerDoc,
   recordIdOf,
+  serverDocFor,
   SYNC_COLLECTIONS,
 } from '../lib/syncConflicts';
 import { formatDateTime } from '../lib/utils';
@@ -118,7 +119,7 @@ function ConflictRow({
   onKeepServer: () => void;
 }) {
   const local = localDocFor(event);
-  const server = row.doc;
+  const server = serverDocFor(event, row.doc);
   const recordId = recordIdOf(event) || '—';
   const diffCount = server ? diffRecords(local, server).length : 0;
   const serverStamp = docUpdatedAt(server);

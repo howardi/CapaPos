@@ -943,6 +943,43 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   return sale;
 }
 
+export interface SaleSignatureInput {
+  /** PNG/WebP data URL from the pad, or empty when the customer typed their name instead. */
+  customer_signature?: string;
+  customer_signed_at?: string;
+  customer_signed_name?: string;
+}
+
+/**
+ * Stamps an acceptance mark onto a finished sale. This rides its own `sale_signature` entity rather
+ * than `sale`/`update` because that path is built for returns: the server handler zeroes a credit
+ * balance and flips the account to `returned`, so a signature sent through it would silently write off
+ * a debt. The handler below only ever sets the three acceptance fields.
+ */
+export async function updateSaleSignature(saleId: string, input: SaleSignatureInput): Promise<Sale> {
+  const sale = await db.sales.get(saleId);
+  if (!sale) throw new UchPosError('Sale not found');
+  const ts = nowIso();
+  const updated: Sale = {
+    ...sale,
+    customer_signature: input.customer_signature ?? '',
+    customer_signed_at: input.customer_signed_at ?? ts,
+    customer_signed_name: input.customer_signed_name ?? '',
+    updated_at: ts,
+  };
+  await db.transaction('rw', [db.sales, db.sync_queue], async () => {
+    await db.sales.put(updated);
+    await enqueue('sale_signature', 'update', {
+      sale_id: updated.id,
+      receipt_no: updated.receipt_no,
+      customer_signature: updated.customer_signature,
+      customer_signed_at: updated.customer_signed_at,
+      customer_signed_name: updated.customer_signed_name,
+    });
+  });
+  return updated;
+}
+
 export interface RestockSpec {
   unit_id: string;
   new_status: 'in_stock' | 'returned' | 'damaged';

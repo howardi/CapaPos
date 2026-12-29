@@ -113,6 +113,17 @@ export function buildSaleWhatsAppMessage(args: SaleMessageArgs): string {
     lines.push(`Installment plan: ${credit.installment_plan}`);
     lines.push(`Due date: ${formatDate(credit.due_date)}`);
   }
+  const signedName = (sale.customer_signed_name ?? '').trim();
+  if (sale.customer_signature || signedName) {
+    // A WhatsApp message carries text only, so the drawn mark cannot travel here — what the buyer
+    // needs to see is that the goods were accepted, and by whom.
+    lines.push('');
+    lines.push(
+      `Signed by: ${signedName || sale.customer_name || 'customer'}${
+        sale.customer_signed_at ? ` on ${formatDate(sale.customer_signed_at)}` : ''
+      }`,
+    );
+  }
   if (settings.receipt_footer) {
     lines.push('');
     lines.push(settings.receipt_footer);

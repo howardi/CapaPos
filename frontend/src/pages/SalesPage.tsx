@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
@@ -10,6 +10,7 @@ import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
 import type { CustomerType, ReturnedItem, Sale, SaleItem } from '../lib/types';
 import {
   buildItemizedRows,
@@ -696,8 +697,11 @@ function ItemizedSalesTab() {
   );
 }
 
-function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
+function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () => void }) {
   const { settings } = useAuth();
+  // Local copy so the acceptance mark lands in the header the moment it is captured.
+  const [sale, setSale] = useState(saleProp);
+  useEffect(() => setSale(saleProp), [saleProp]);
     const customer = useLiveQuery(
     async () => (sale.customer_id ? db.customers.get(sale.customer_id) : undefined),
     [sale.customer_id],
@@ -725,6 +729,16 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
         <p className="text-slate-400">
           Status: <span className="text-slate-200">{sale.status}</span>
         </p>
+        {isSigned(sale) && (
+          <p className="text-slate-400">
+            Signed by:{' '}
+            <span className="text-slate-200">
+              {(sale.customer_signed_name || sale.customer_name || 'customer').trim()}
+              {sale.customer_signed_at ? ` · ${formatDateTime(sale.customer_signed_at)}` : ''}
+            </span>
+            {!sale.customer_signature && <span className="ml-1 text-slate-500">(typed)</span>}
+          </p>
+        )}
         {sale.company_name && (
           <p className="text-slate-400">
             Company: <span className="text-slate-200">{sale.company_name}</span>
@@ -746,8 +760,9 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
           </p>
         )}
       </div>
-      {phone && (
-        <div className="mb-3 flex justify-end">
+      <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+        <SaleSignatureButton sale={sale} onSaved={setSale} />
+        {phone && (
           <a
             className="btn-secondary !px-3 !py-1.5 text-xs"
             href={whatsappLink(phone, buildSaleWhatsAppMessage({ settings, sale, credit }), settings)}
@@ -756,8 +771,8 @@ function SaleDetailModal({ sale, onClose }: { sale: Sale; onClose: () => void })
           >
             <MessageCircle className="h-3.5 w-3.5" /> Send receipt on WhatsApp
           </a>
-        </div>
-      )}
+        )}
+      </div>
       <div className="overflow-x-auto">
         <table className="w-full" style={{ minWidth: '440px' }}>
           <thead>

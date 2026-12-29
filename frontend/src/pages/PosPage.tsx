@@ -13,6 +13,7 @@ import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVis
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
+import { SaleSignatureButton } from '../components/SaleSignatureButton';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
 
 interface ReceiptModalProps {
@@ -28,8 +29,12 @@ const FORMAT_LABELS: Array<{ value: ReceiptFormat; label: string }> = [
   { value: 'invoice_a4', label: 'A4' },
 ];
 
-export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: ReceiptModalProps) {
+export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = false }: ReceiptModalProps) {
   const { settings } = useAuth();
+  // Held locally so a signature shows on the preview the instant it is captured, instead of only after
+  // the till next reads the sale back out of IndexedDB.
+  const [sale, setSale] = useState(saleProp);
+  useEffect(() => setSale(saleProp), [saleProp]);
   const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
   // Corporate buyers get the A4 invoice by default; the cashier can still switch back.
   const [format, setFormat] = useState<ReceiptFormat>(
@@ -84,6 +89,7 @@ export function ReceiptModal({ sale, credit, onClose, autoPrint = false }: Recei
                 </button>
               ))}
             </div>
+            <SaleSignatureButton sale={sale} onSaved={setSale} />
             {whatsappHref && (
               <a
                 className="btn-secondary !px-3 !py-1.5 text-xs"

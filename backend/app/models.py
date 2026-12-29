@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 
 EntityType = Literal[
     "sale",
+    "sale_signature",
     "serialized_unit",
     "stock_ledger",
     "product",

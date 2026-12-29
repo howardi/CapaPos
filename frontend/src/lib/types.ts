@@ -26,6 +26,25 @@ export type CarrierLock = 'Unlocked' | 'Locked';
 
 export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'POS Card' | 'Trade-In Credit';
 
+/**
+ * How money left the business. Deliberately its own vocabulary rather than `PaymentMethod`, which
+ * describes money coming in and carries `Trade-In Credit`, a thing no expense can be paid with.
+ */
+export type ExpensePaymentMethod = 'cash' | 'bank_transfer' | 'pos_card' | 'other';
+
+export const EXPENSE_PAYMENT_METHODS: { value: ExpensePaymentMethod; label: string }[] = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'pos_card', label: 'POS Card' },
+  { value: 'other', label: 'Other' },
+];
+
+/** Expenses recorded before this field existed have no payment method, which is not the same lie as "cash". */
+export function expensePaymentLabel(method?: string | null): string {
+  if (!method) return 'Unspecified';
+  return EXPENSE_PAYMENT_METHODS.find((m) => m.value === method)?.label ?? 'Other';
+}
+
 export type LedgerReason =
   | 'sale'
   | 'intake'
@@ -79,6 +98,8 @@ export interface Product {
   quantity_on_hand: number;
   reorder_level: number;
   target_stock_level?: number;
+  /** Compressed product photo, capped at 320px and 50KB by the uploader so a till can hold thousands offline. */
+  image_url?: string;
   branch_id: string;
   created_at: string;
   updated_at: string;
@@ -156,6 +177,11 @@ export interface Sale {
   currency_code?: string;
   currency_symbol?: string;
   currency_decimal_places?: number;
+  /** Hand-drawn acceptance captured at the till: a PNG/WebP data URL, capped at 40KB by the pad. */
+  customer_signature?: string;
+  customer_signed_at?: string;
+  /** Typed stand-in for a customer who will not sign a screen; printed under the signature block. */
+  customer_signed_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -558,6 +584,8 @@ export interface Expense {
   branch_id: string;
   category: string;
   amount: number;
+  /** Absent on records made before the field existed, which reads as Unspecified, never as Cash. */
+  payment_method?: ExpensePaymentMethod;
   note: string;
   date: string;
   deleted?: boolean;
@@ -625,6 +653,7 @@ export interface AuditLogEntry {
 
 export type SyncEntityType =
   | 'sale'
+  | 'sale_signature'
   | 'serialized_unit'
   | 'stock_ledger'
   | 'product'

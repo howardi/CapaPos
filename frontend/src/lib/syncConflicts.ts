@@ -4,6 +4,7 @@ import type { SyncEntityType, SyncEvent } from './types';
 /** Mongo collection behind each sync entity — the label a conflict is filed against. */
 export const SYNC_COLLECTIONS: Record<SyncEntityType, string> = {
   sale: 'sales',
+  sale_signature: 'sales',
   serialized_unit: 'serialized_units',
   stock_ledger: 'stock_ledger',
   product: 'products',
@@ -40,7 +41,7 @@ export function recordIdFor(entityType: SyncEntityType, raw: unknown): string {
     const saleId = asPayload(payload.sale).id;
     if (typeof saleId === 'string' && saleId) return saleId;
   }
-  for (const key of ['id', 'account_id', 'product_id', 'unit_id', 'po_id', 'order_id', 'ticket_id']) {
+  for (const key of ['id', 'account_id', 'product_id', 'unit_id', 'po_id', 'order_id', 'ticket_id', 'sale_id']) {
     const value = payload[key];
     if (typeof value === 'string' && value) return value;
   }
@@ -58,7 +59,26 @@ export function localDocFor(event: SyncEvent): Payload {
     const sale = asPayload(payload.sale);
     if (Object.keys(sale).length > 0) return sale;
   }
+  if (event.entity_type === 'sale_signature') {
+    // `sale_id` names the record rather than being a field of it, so leaving it in the doc would
+    // show a phantom difference in the conflict table.
+    const { sale_id: _saleId, ...fields } = payload;
+    return fields;
+  }
   return payload;
+}
+
+/**
+ * Entities that patch a handful of fields onto a record instead of carrying the whole document.
+ * Comparing one against a full server row would report every untouched column as a difference,
+ * so the server copy is narrowed to the fields this event actually speaks for.
+ */
+const PARTIAL_RECORD_ENTITIES = new Set<SyncEntityType>(['sale_signature']);
+
+export function serverDocFor(event: SyncEvent, serverDoc: Payload | null | undefined): Payload | null {
+  if (!serverDoc || !PARTIAL_RECORD_ENTITIES.has(event.entity_type)) return serverDoc ?? null;
+  const local = localDocFor(event);
+  return Object.fromEntries(Object.keys(local).map((field) => [field, serverDoc[field]]));
 }
 
 /** Newest timestamp the terminal itself recorded for the changed record. */
@@ -145,7 +165,7 @@ export function isIdenticalToServer(event: SyncEvent, serverDoc: Payload | null 
   if (!serverDoc) return false;
   const local = localDocFor(event);
   if (Object.keys(local).length === 0) return false;
-  return diffRecords(local, serverDoc).length === 0;
+  return diffRecords(local, serverDocFor(event, serverDoc)).length === 0;
 }
 
 export interface ServerDocLookup {
@@ -229,6 +249,8 @@ export function describeSyncEvent(event: SyncEvent): string {
       return `Expense ${str(payload.category)} ${num(payload.amount) ?? ''}`.trim();
     case 'cash_drawer_shift':
       return `Cash drawer ${recordIdOf(event)}`;
+    case 'sale_signature':
+      return `Signature on ${str(payload.receipt_no) || recordIdOf(event)}`;
     case 'warranty_claim':
       return `Warranty claim ${str(payload.claim_number) || recordIdOf(event)} (${str(payload.imei_or_serial)})`;
   }
