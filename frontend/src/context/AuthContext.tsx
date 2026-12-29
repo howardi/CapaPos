@@ -407,9 +407,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [persist, session.token],
   );
 
+  /**
+   * Locking keeps the token and the cached credentials, so this is a hand-off, not an exit — the
+   * next operator unlocks from `/login` rather than whichever till page the last one was left on,
+   * and `fromLock` sends them straight to the PIN pad instead of the online password form.
+   */
   const lock = useCallback(() => {
     persist({ token: session.token, user: null, offline: false });
-  }, [persist, session.token]);
+    navigate('/login', { replace: true, state: { fromLock: true } });
+  }, [persist, session.token, navigate]);
 
   /**
    * Adopts a profile the server has just confirmed, so a picture the operator uploaded appears in

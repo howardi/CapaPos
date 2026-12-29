@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { CloudOff, KeyRound, Lock, LogIn, Mail, User, Wifi } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -23,7 +23,10 @@ interface UnlockProfile {
 export function LoginPage() {
   const { login, offlineLogin, offlinePasswordLogin } = useAuth();
   const syncState = useSyncState();
-  const [mode, setMode] = useState<'online' | 'pin'>('online');
+  // A lock is a staff handover, not a cold start: the person at the till already has cached
+  // credentials, so the PIN pad must be up even when the network happens to be alive.
+  const unlockedHere = (useLocation().state as { fromLock?: boolean } | null)?.fromLock === true;
+  const [mode, setMode] = useState<'online' | 'pin'>(() => (unlockedHere ? 'pin' : 'online'));
   const [method, setMethod] = useState<'pin' | 'password'>('pin');
   const [identifier, setIdentifier] = useState('');
   const [account, setAccount] = useState('');
@@ -75,8 +78,9 @@ export function LoginPage() {
   const passwordRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (profiles.length > 0) setMode(online ? 'online' : 'pin');
-  }, [online, profiles.length]);
+    if (profiles.length === 0) return;
+    setMode(online && !unlockedHere ? 'online' : 'pin');
+  }, [online, profiles.length, unlockedHere]);
 
   // "Online" in the browser is not "the API answers", so probe before trusting the tab choice.
   useEffect(() => {
