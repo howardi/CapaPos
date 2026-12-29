@@ -17,6 +17,8 @@ interface SignaturePadModalProps {
   /** Prefills the typed-name fallback so a cashier rarely has to write it. */
   customerName?: string;
   receiptNo?: string;
+  /** The same pad captures proof of delivery, where "Customer signature" would be the wrong word. */
+  title?: string;
 }
 
 const PAD_HEIGHT = 180;
@@ -27,7 +29,7 @@ const STROKE_WIDTH = 2.4;
  * every customer will put a finger on a screen: draw it, or type the name, which the receipt prints
  * as a signed-name line rather than as a blank the customer supposedly filled in.
  */
-export function SignaturePadModal({ open, onClose, onSave, customerName, receiptNo }: SignaturePadModalProps) {
+export function SignaturePadModal({ open, onClose, onSave, customerName, receiptNo, title }: SignaturePadModalProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
   const lastPoint = useRef<{ x: number; y: number } | null>(null);
@@ -130,7 +132,7 @@ export function SignaturePadModal({ open, onClose, onSave, customerName, receipt
     <Modal
       open={open}
       onClose={onClose}
-      title="Customer signature"
+      title={title ?? 'Customer signature'}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button className="btn-secondary" onClick={clear}>

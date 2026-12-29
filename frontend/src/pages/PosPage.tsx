@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard, ChevronUp, Package, Truck, Building2 } from 'lucide-react';
+import { Minus, Plus, Printer, Repeat, ScanBarcode, Trash2, User as UserIcon, X, MessageCircle, CreditCard, ChevronUp, Package, Truck, Building2, Bike, Banknote } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import type { CreditAccount, Customer, CustomerType, InstallmentPlan, Payment, PaymentMethod, PriceTier, Product, ReceiptFormat, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
+import type { CreditAccount, Customer, CustomerType, InstallmentPlan, Payment, PaymentMethod, PriceTier, Product, ReceiptFormat, Rider, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
 import { localDateKey, pinHashMatches, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
@@ -13,6 +13,7 @@ import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVis
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { ItemImage } from '../components/ItemImage';
 import { Modal } from '../components/Modal';
+import { RiderFormModal } from '../components/RiderModal';
 import { ReceiptView } from '../components/ReceiptView';
 import { SaleSignatureButton } from '../components/SaleSignatureButton';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
@@ -75,7 +76,7 @@ export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = fals
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
+      <div className="animate-sheet-up relative mx-auto flex max-h-[92dvh] w-[95vw] max-w-md flex-col overflow-hidden rounded-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:max-w-2xl sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Receipt {sale.receipt_no}</h2>
           <div className="flex items-center gap-2">
@@ -112,7 +113,7 @@ export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = fals
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
+        <div className="thin-scroll flex-1 overflow-auto bg-navy-800/40 p-5">
           <div id="receipt-print-area" className="mx-auto space-y-4">
             {Array.from({ length: printCopies }).map((_, index) => (
               <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
@@ -163,6 +164,11 @@ interface PosSnapshot {
   installmentPlan: InstallmentPlan;
   dueDate: string;
   dispatchFee: string;
+  riderId: string;
+  deliveryAddress: string;
+  podOn: boolean;
+  podAmount: string;
+  dispatchOverride: boolean;
 }
 
 function readCartSnapshot(): PosSnapshot | null {
@@ -217,6 +223,12 @@ export function PosPage() {
   const [browseCategory, setBrowseCategory] = useState('All');
   const [inStockOnly, setInStockOnly] = useState(true);
   const [dispatchFee, setDispatchFee] = useState(() => restored?.dispatchFee ?? '');
+  const [riderId, setRiderId] = useState(() => restored?.riderId ?? '');
+  const [deliveryAddress, setDeliveryAddress] = useState(() => restored?.deliveryAddress ?? '');
+  const [podOn, setPodOn] = useState(() => restored?.podOn ?? false);
+  const [podAmount, setPodAmount] = useState(() => restored?.podAmount ?? '');
+  const [dispatchOverride, setDispatchOverride] = useState(() => restored?.dispatchOverride ?? false);
+  const [showRiderModal, setShowRiderModal] = useState(false);
   const [posTypeOverride, setPosTypeOverride] = useState<CustomerType | ''>('');
   const [showCartSheet, setShowCartSheet] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -230,8 +242,8 @@ export function PosPage() {
   }, []);
 
   // Idle auto-lock: snapshot the cart so nothing is lost, then require a PIN to resume.
-  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee });
-  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee };
+  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, deliveryAddress, podOn, podAmount, dispatchOverride });
+  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, deliveryAddress, podOn, podAmount, dispatchOverride };
 
   useEffect(() => {
     if (!user) return;
@@ -388,6 +400,15 @@ export function PosPage() {
   const priceTier: PriceTier = posTypeOverride ? typePriceTier : activeCustomer?.default_price_tier ?? typePriceTier;
   const wholesaleMargin = settings.wholesale_margin_pct ?? 15;
 
+  // Riders are pulled for every role, so the picker works on a till that has never seen the network.
+  const activeRiders = useLiveQuery(
+    async () => (await db.riders.toArray()).filter((rider) => rider.active && !rider.deleted),
+    [],
+    [] as Rider[],
+  );
+  const showDispatch = customerBehavior.delivery_required || dispatchOverride;
+  const selectedRider = activeRiders.find((rider) => rider.id === riderId);
+
   const visibleCustomerTypes = posVisibleCustomerTypes(settings);
   // A customer tagged with a type the owner has since switched off still has to show truthfully.
   const customerTypeOptions = CUSTOMER_TYPES.filter(
@@ -426,6 +447,13 @@ export function PosPage() {
     }
   }, [customerId, posTypeOverride]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The buyer's saved address is where the parcel has to land, so carry it in rather than
+  // make the cashier retype it in front of a queue.
+  useEffect(() => {
+    if (!showDispatch) return;
+    setDeliveryAddress((current) => current || activeCustomer?.delivery_address || '');
+  }, [customerId, posTypeOverride, showDispatch]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Re-price untouched cart lines when the attached customer changes the expected tier.
   useEffect(() => {
     setCart((current) => {
@@ -455,6 +483,13 @@ export function PosPage() {
   const remaining = amountDue(total, paid, tradeInValue);
   const change = changeDue(total, paid, tradeInValue);
   const overCreditLimit = creditMode && creditLimit > 0 && remaining > creditHeadroom;
+
+  // What the rider owes the till on return is exactly what the buyer still has not paid here.
+  function togglePod() {
+    const next = !podOn;
+    setPodOn(next);
+    setPodAmount(next ? String(round2(remaining)) : '');
+  }
 
   function addToCart(item: Omit<CartRow, 'cart_key'>) {
     const duplicate = cart.some((c) => c.type === 'serialized' && c.entity_id === item.entity_id);
@@ -666,6 +701,18 @@ export function PosPage() {
         customerType: activeType,
         priceTier,
         dispatchFee: dispatchFeeValue,
+        ...(showDispatch
+          ? {
+              delivery: {
+                riderId: riderId || undefined,
+                riderName: selectedRider?.name,
+                riderPhone: selectedRider?.phone,
+                deliveryAddress: deliveryAddress.trim() || undefined,
+                paymentOnDelivery: podOn,
+                ...(podOn && podAmount.trim() !== '' ? { podAmountDue: round2(Number(podAmount) || 0) } : {}),
+              },
+            }
+          : {}),
         ...(creditMode ? { credit: { installmentPlan, dueDate } } : {}),
       });
       setReceiptSale(sale);
@@ -750,6 +797,11 @@ export function PosPage() {
       setTradeIns([]);
       setCreditMode(false);
       setDispatchFee('');
+      setRiderId('');
+      setDeliveryAddress('');
+      setPodOn(false);
+      setPodAmount('');
+      setDispatchOverride(false);
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not complete sale');
     }
@@ -990,6 +1042,82 @@ export function PosPage() {
                 aria-label="Dispatch fee"
               />
             </span>
+          </div>
+        )}
+        {!customerBehavior.delivery_required && (
+          <button
+            className={`inline-flex w-fit items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-colors ${
+              dispatchOverride
+                ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+            }`}
+            onClick={() => setDispatchOverride((value) => !value)}
+          >
+            <Bike className="h-3.5 w-3.5" />
+            {dispatchOverride ? 'Dispatch rider required' : 'Requires Dispatch Rider'}
+          </button>
+        )}
+        {showDispatch && (
+          <div className="space-y-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-2">
+            <div className="flex items-center gap-2">
+              <select
+                className="input min-w-0 flex-1 !py-1.5 text-sm"
+                value={riderId}
+                onChange={(e) => setRiderId(e.target.value)}
+                aria-label="Dispatch rider"
+              >
+                <option value="">
+                  {activeRiders.length === 0 ? 'No riders registered yet' : '— Select rider —'}
+                </option>
+                {activeRiders.map((rider) => (
+                  <option key={rider.id} value={rider.id}>
+                    {rider.name}
+                    {rider.company_or_plate ? ` · ${rider.company_or_plate}` : ''} · {rider.phone}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="btn-secondary shrink-0 !px-2.5 !py-1.5"
+                title="Add a rider"
+                onClick={() => setShowRiderModal(true)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <input
+              className="input !py-1.5 text-sm"
+              value={deliveryAddress}
+              onChange={(e) => setDeliveryAddress(e.target.value)}
+              placeholder="Delivery address"
+              aria-label="Delivery address"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-colors ${
+                  podOn
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                    : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+                }`}
+                onClick={togglePod}
+              >
+                <Banknote className="h-3.5 w-3.5" />
+                Payment on Delivery
+              </button>
+              {podOn && (
+                <span className="flex items-center gap-1.5">
+                  <span className="text-[10px] uppercase tracking-wide text-slate-400">Collect</span>
+                  <input
+                    className="input !w-28 !py-1.5 text-right text-sm"
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    value={podAmount}
+                    onChange={(e) => setPodAmount(e.target.value)}
+                    aria-label="POD amount due"
+                  />
+                </span>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -1508,6 +1636,12 @@ export function PosPage() {
       />
 
       <TradeInModal open={showTradeIn} onClose={() => setShowTradeIn(false)} onAdd={addTradeIn} />
+
+      <RiderFormModal
+        open={showRiderModal}
+        onClose={() => setShowRiderModal(false)}
+        onSaved={(rider) => setRiderId(rider.id)}
+      />
 
       <ManagerPinModal
         open={overrideReason !== null}

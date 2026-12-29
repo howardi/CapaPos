@@ -23,20 +23,37 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 # audit_log is insert-only and can never be edited, so cashiers may append it.
 # Cashiers open/close their own drawer, so cash_drawer_shift is allowed;
 # expenses stay manager+.
+# rider + sale_delivery are allowed: sending a parcel out and walking it through the
+# statuses is counter work. Settling the money a rider owes stays a manager action and
+# is gated in the app, not here.
 CASHIER_ALLOWED = {
     "sale",
     "sale_signature",
+    "sale_delivery",
     "customer",
     "credit_payment",
     "vendor_credit_payment",
     "audit_log",
     "cash_drawer_shift",
+    "rider",
 }
 
 # The pad compresses to 40KB before it is queued, so anything longer than the base64 of that is not a
 # signature the app produced. Bounding it here is what stops a hostile client from parking megabytes
 # of arbitrary image on every sale document.
 _MAX_SIGNATURE_CHARS = 45_000
+
+DELIVERY_STATUSES = {"pending_dispatch", "out_for_delivery", "delivered", "failed"}
+
+# Length caps on the dispatch snapshot: the rider's name and phone are copied onto the sale so a
+# reprint years later still says who carried the box, and an unbounded string here would park
+# arbitrary text on every sale document.
+_DELIVERY_FIELD_LIMITS = {
+    "rider_id": 64,
+    "rider_name": 120,
+    "rider_phone": 40,
+    "delivery_address": 400,
+}
 
 # How an expense left the shop. Absent means "recorded before this field existed", which the app shows
 # as Unspecified; anything else is either a client bug or a push built to corrupt the Money Out ledger.
@@ -589,6 +606,70 @@ async def _apply_sale_signature(
         db, user, "sale_signed", "sale", sale_id,
         before={"signed": bool(existing.get("customer_signature") or existing.get("customer_signed_name"))},
         after={"signed": True, "typed_name": bool(signature == "" and signed_name)},
+    )
+    return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+
+async def _apply_sale_delivery(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    """Dispatch progress on a finished sale: delivery fields only, never the money.
+
+    A status tap cannot ride `sale`/`update` because that handler is the returns path — it replaces
+    the whole document, so a dispatch update from the counter would wipe a proof-of-delivery
+    signature that another till captured in the meantime. This one sets named fields and leaves
+    totals, tender and the return status exactly where they were.
+    """
+    sale_id = payload.get("sale_id")
+    if not sale_id:
+        return _conflict(event.client_event_id, "Delivery update is missing a sale id")
+    tenant_id = await resolve_tenant_id(db, user)
+    existing = await db.sales.find_one({"_id": sale_id, "tenant_id": tenant_id})
+    if existing is None:
+        return _conflict(event.client_event_id, "Sale not found on the server for this store")
+
+    changes: dict[str, Any] = {}
+    status = payload.get("delivery_status")
+    if status is not None:
+        if status not in DELIVERY_STATUSES:
+            return _conflict(event.client_event_id, "Unknown delivery status")
+        changes["delivery_status"] = status
+    for key, limit in _DELIVERY_FIELD_LIMITS.items():
+        if payload.get(key) is not None:
+            changes[key] = str(payload[key])[:limit]
+    for key in ("payment_on_delivery", "pod_settled"):
+        if key in payload:
+            changes[key] = bool(payload[key])
+    if changes.get("pod_settled") and not existing.get("pod_settled"):
+        # Saying the rider brought the cash back closes a shortfall in the till, so the owner —
+        # not the person who sent the parcel out — has to be the one who says it.
+        if user["role"] == "cashier":
+            return _conflict(
+                event.client_event_id, "Only a manager or owner can mark POD money settled"
+            )
+    if payload.get("pod_amount_due") is not None:
+        try:
+            changes["pod_amount_due"] = max(0.0, round(float(payload["pod_amount_due"]), 2))
+        except (TypeError, ValueError):
+            return _conflict(event.client_event_id, "POD amount must be a number")
+    for key in ("dispatched_at", "delivered_at"):
+        stamp = str(payload.get(key) or "")[:40]
+        # The first tap wins: whoever marked the parcel out keeps that moment, so a second
+        # till replaying the same advance later cannot backdate the dispatch trail.
+        if stamp and not existing.get(key):
+            changes[key] = stamp
+    if not changes:
+        return SyncPushResult(client_event_id=event.client_event_id, status="applied")
+
+    ts = now_iso()
+    await db.sales.update_one(
+        {"_id": sale_id, "tenant_id": tenant_id},
+        {"$set": {**changes, "updated_at": ts}},
+    )
+    await log_audit(
+        db, user, "delivery_updated", "sale", sale_id,
+        before={k: existing.get(k) for k in changes},
+        after=changes,
     )
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
@@ -1190,6 +1271,31 @@ async def _apply_warranty_claim(
     return result
 
 
+async def _apply_rider(
+    db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
+) -> SyncPushResult:
+    """The store's rider directory. The replace-upsert refuses a foreign id, and the tenant
+    it is stamped with comes from the token — a payload that names another store's rider row
+    is rejected rather than adopted.
+    """
+    if not str(payload.get("name") or "").strip():
+        return _conflict(event.client_event_id, "Rider name is required")
+    if not str(payload.get("phone") or "").strip():
+        return _conflict(event.client_event_id, "Rider phone number is required")
+    payload = {
+        **payload,
+        "name": str(payload["name"]).strip()[:120],
+        "phone": str(payload["phone"]).strip()[:40],
+        "company_or_plate": str(payload.get("company_or_plate") or "")[:120],
+        "notes": str(payload.get("notes") or "")[:1000],
+        "active": bool(payload.get("active", True)),
+    }
+    result, _ = await _apply_staleness_upsert(
+        db, event, payload, await resolve_tenant_id(db, user), "riders"
+    )
+    return result
+
+
 def _product_image_error(payload: dict[str, Any]) -> str | None:
     """An item photo is optional, small and an image — anything else is refused before it is stored.
 
@@ -1240,6 +1346,8 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_sale_update(db, event, payload, user)
             elif event.entity_type == "sale_signature":
                 result = await _apply_sale_signature(db, event, payload, user)
+            elif event.entity_type == "sale_delivery":
+                result = await _apply_sale_delivery(db, event, payload, user)
             elif event.entity_type == "stock_ledger" and event.action == "adjust":
                 result = await _apply_stock_ledger(db, event, payload, user)
             elif event.entity_type == "credit_payment" and event.action == "create":
@@ -1268,6 +1376,8 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                 result = await _apply_cash_drawer_shift(db, event, payload, user)
             elif event.entity_type == "warranty_claim" and event.action in ("create", "update"):
                 result = await _apply_warranty_claim(db, event, payload, user)
+            elif event.entity_type == "rider" and event.action in ("create", "update"):
+                result = await _apply_rider(db, event, payload, user)
             elif event.entity_type == "product":
                 image_error = _product_image_error(payload)
                 if image_error:
@@ -1469,6 +1579,7 @@ async def sync_pull(
         expenses,
         cash_drawer_shifts,
         warranty_claims,
+        riders,
     ) = await asyncio.gather(
         _fetch("products"),
         _fetch("serialized_units"),
@@ -1488,6 +1599,7 @@ async def sync_pull(
         _fetch("expenses"),
         _fetch("cash_drawer_shifts"),
         _fetch("warranty_claims"),
+        _fetch("riders"),
     )
 
     if user["role"] == "cashier":
@@ -1541,12 +1653,14 @@ async def sync_pull(
         "expenses": expenses,
         "cash_drawer_shifts": cash_drawer_shifts,
         "warranty_claims": warranty_claims,
+        "riders": riders,
     }
 
 
 RECORD_COLLECTIONS: dict[str, str] = {
     "sale": "sales",
     "sale_signature": "sales",
+    "sale_delivery": "sales",
     "serialized_unit": "serialized_units",
     "stock_ledger": "stock_ledger",
     "product": "products",
@@ -1565,6 +1679,7 @@ RECORD_COLLECTIONS: dict[str, str] = {
     "expense": "expenses",
     "cash_drawer_shift": "cash_drawer_shifts",
     "warranty_claim": "warranty_claims",
+    "rider": "riders",
 }
 
 # Recorded conflicts can be older than the snapshot shipping, and a terminal may have

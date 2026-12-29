@@ -5,6 +5,7 @@ import type { SyncEntityType, SyncEvent } from './types';
 export const SYNC_COLLECTIONS: Record<SyncEntityType, string> = {
   sale: 'sales',
   sale_signature: 'sales',
+  sale_delivery: 'sales',
   serialized_unit: 'serialized_units',
   stock_ledger: 'stock_ledger',
   product: 'products',
@@ -23,6 +24,7 @@ export const SYNC_COLLECTIONS: Record<SyncEntityType, string> = {
   expense: 'expenses',
   cash_drawer_shift: 'cash_drawer_shifts',
   warranty_claim: 'warranty_claims',
+  rider: 'riders',
 };
 
 /** Keys the server or the transport stamps on its own — never a real difference between two docs. */
@@ -59,7 +61,7 @@ export function localDocFor(event: SyncEvent): Payload {
     const sale = asPayload(payload.sale);
     if (Object.keys(sale).length > 0) return sale;
   }
-  if (event.entity_type === 'sale_signature') {
+  if (event.entity_type === 'sale_signature' || event.entity_type === 'sale_delivery') {
     // `sale_id` names the record rather than being a field of it, so leaving it in the doc would
     // show a phantom difference in the conflict table.
     const { sale_id: _saleId, ...fields } = payload;
@@ -73,7 +75,7 @@ export function localDocFor(event: SyncEvent): Payload {
  * Comparing one against a full server row would report every untouched column as a difference,
  * so the server copy is narrowed to the fields this event actually speaks for.
  */
-const PARTIAL_RECORD_ENTITIES = new Set<SyncEntityType>(['sale_signature']);
+const PARTIAL_RECORD_ENTITIES = new Set<SyncEntityType>(['sale_signature', 'sale_delivery']);
 
 export function serverDocFor(event: SyncEvent, serverDoc: Payload | null | undefined): Payload | null {
   if (!serverDoc || !PARTIAL_RECORD_ENTITIES.has(event.entity_type)) return serverDoc ?? null;
@@ -251,7 +253,11 @@ export function describeSyncEvent(event: SyncEvent): string {
       return `Cash drawer ${recordIdOf(event)}`;
     case 'sale_signature':
       return `Signature on ${str(payload.receipt_no) || recordIdOf(event)}`;
+    case 'sale_delivery':
+      return `Dispatch on ${str(payload.receipt_no) || recordIdOf(event)} (${str(payload.delivery_status)})`;
     case 'warranty_claim':
       return `Warranty claim ${str(payload.claim_number) || recordIdOf(event)} (${str(payload.imei_or_serial)})`;
+    case 'rider':
+      return `Rider ${str(payload.name) || recordIdOf(event)} (${str(payload.phone)})`;
   }
 }

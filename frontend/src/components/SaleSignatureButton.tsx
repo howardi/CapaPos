@@ -13,15 +13,29 @@ export function isSigned(sale: Sale): boolean {
 
 interface SaleSignatureButtonProps {
   sale: Sale;
-  onSaved: (sale: Sale) => void;
+  onSaved?: (sale: Sale) => void;
   className?: string;
+  /** The same pad serves two jobs — the till calls it a signature, the doorstep a proof of delivery. */
+  idleLabel?: string;
+  signedLabel?: string;
+  title?: string;
+  /** Heading shown on the pad itself, which differs from the button tooltip at the doorstep. */
+  modalTitle?: string;
 }
 
 /**
  * The one button that opens the pad, so the till and the sales history cannot drift apart on what a
  * saved signature means. The sale arrives already written — this only reports the newer copy back.
  */
-export function SaleSignatureButton({ sale, onSaved, className = 'btn-secondary !px-3 !py-1.5 text-xs' }: SaleSignatureButtonProps) {
+export function SaleSignatureButton({
+  sale,
+  onSaved,
+  className = 'btn-secondary !px-3 !py-1.5 text-xs',
+  idleLabel = 'Capture Customer Signature',
+  signedLabel = 'Re-sign',
+  title,
+  modalTitle,
+}: SaleSignatureButtonProps) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -30,7 +44,7 @@ export function SaleSignatureButton({ sale, onSaved, className = 'btn-secondary 
   const save = async (result: SignatureResult) => {
     setBusy(true);
     try {
-      onSaved(await updateSaleSignature(sale.id, result));
+      onSaved?.(await updateSaleSignature(sale.id, result));
       setOpen(false);
       toast('success', signed ? 'Signature replaced' : 'Signature captured');
     } catch (error) {
@@ -46,10 +60,10 @@ export function SaleSignatureButton({ sale, onSaved, className = 'btn-secondary 
         className={`${className}${signed ? ' !text-emerald-300' : ''}`}
         onClick={() => setOpen(true)}
         disabled={busy}
-        title={signed ? 'Replace the customer signature' : 'Ask the customer to sign'}
+        title={title ?? (signed ? 'Replace the customer signature' : 'Ask the customer to sign')}
       >
         <PenLine className="h-3.5 w-3.5" />
-        {signed ? 'Re-sign' : 'Capture Customer Signature'}
+        {signed ? signedLabel : idleLabel}
       </button>
       <SignaturePadModal
         open={open}
@@ -57,6 +71,7 @@ export function SaleSignatureButton({ sale, onSaved, className = 'btn-secondary 
         onSave={save}
         customerName={sale.customer_name}
         receiptNo={sale.receipt_no}
+        title={modalTitle}
       />
     </>
   );

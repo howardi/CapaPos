@@ -174,6 +174,21 @@ export interface Sale {
   customer_tax_reg_no?: string;
   delivery_address?: string;
   dispatch_fee?: number;
+  /**
+   * Dispatch tracking. Every field is optional so a counter sale still checks out in two taps;
+   * the rider name and phone are copied onto the sale rather than joined, so a receipt printed
+   * months later still says who actually carried the box.
+   */
+  rider_id?: string;
+  rider_name?: string;
+  rider_phone?: string;
+  delivery_status?: DeliveryStatus;
+  payment_on_delivery?: boolean;
+  /** Exactly what the rider owes the shop — left undefined until POD is switched on. */
+  pod_amount_due?: number;
+  pod_settled?: boolean;
+  dispatched_at?: string;
+  delivered_at?: string;
   currency_code?: string;
   currency_symbol?: string;
   currency_decimal_places?: number;
@@ -481,6 +496,30 @@ export interface Supplier {
   updated_at: string;
 }
 
+/**
+ * A dispatch rider the store sends parcels with. Deliberately store-wide rather than
+ * branch-scoped: one bike boy carries for every counter, and a rider the shop has never
+ * paid must not be able to reach another store's order list.
+ */
+export interface Rider {
+  id: string;
+  /** Server-derived on every write; a pulled doc carries it, a locally queued one may not. */
+  tenant_id?: string;
+  name: string;
+  phone: string;
+  /** Either the dispatch company ("Gokada", "Fez") or the bike plate ("PHC-412-QA"). */
+  company_or_plate?: string;
+  notes?: string;
+  active: boolean;
+  /** Tombstone: a rider with deliveries on record is deactivated, never erased. */
+  deleted?: boolean;
+  synced_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type DeliveryStatus = 'pending_dispatch' | 'out_for_delivery' | 'delivered' | 'failed';
+
 export type POStatus = 'draft' | 'ordered' | 'partially_received' | 'received' | 'cancelled';
 
 export interface PurchaseOrderItem {
@@ -654,6 +693,7 @@ export interface AuditLogEntry {
 export type SyncEntityType =
   | 'sale'
   | 'sale_signature'
+  | 'sale_delivery'
   | 'serialized_unit'
   | 'stock_ledger'
   | 'product'
@@ -671,7 +711,8 @@ export type SyncEntityType =
   | 'purchase_order'
   | 'expense'
   | 'cash_drawer_shift'
-  | 'warranty_claim';
+  | 'warranty_claim'
+  | 'rider';
 
 export type SyncAction = 'create' | 'update' | 'adjust';
 
@@ -940,6 +981,7 @@ export interface PullPayload {
   expenses: Expense[];
   cash_drawer_shifts: CashDrawerShift[];
   warranty_claims: WarrantyClaim[];
+  riders: Rider[];
 }
 
 export interface PushResultItem {

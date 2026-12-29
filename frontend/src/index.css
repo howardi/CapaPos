@@ -177,6 +177,18 @@ html.dark {
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+  /* Receipt previews scroll both ways on a phone; the default 8px bar eats too much of a
+     58mm sheet's width, so the preview pane gets a hairline one instead. */
+  .thin-scroll {
+    scrollbar-width: thin;
+  }
+  .thin-scroll::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+  .thin-scroll::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-navy-600/70;
+  }
   .animate-sheet-up {
     animation: sheet-up 0.25s ease-out;
   }

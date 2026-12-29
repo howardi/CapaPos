@@ -293,9 +293,9 @@ export function Layout() {
               {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
             </button>
             {location.pathname !== '/' && <BackButton />}
-            <h1 className="truncate text-base font-semibold text-slate-100">{title}</h1>
+            <h1 className="mr-2 min-w-0 flex-1 truncate text-base font-semibold text-slate-100">{title}</h1>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {syncState.lastError && navigator.onLine && (
               <span className="hidden max-w-[240px] truncate text-xs text-amber-400 md:inline">
                 {syncState.lastError}

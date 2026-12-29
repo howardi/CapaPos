@@ -9,6 +9,7 @@ import type {
   CreditorPayment,
   Customer,
   CustomerType,
+  DeliveryStatus,
   Expense,
   ExpensePaymentMethod,
   InstallmentPlan,
@@ -25,6 +26,7 @@ import type {
   RepairStatus,
   RepairTicket,
   ReturnedItem,
+  Rider,
   Sale,
   SaleItem,
   SerializedUnit,
@@ -101,6 +103,21 @@ export interface CheckoutInput {
   dispatchFee?: number;
   customerType?: CustomerType;
   priceTier?: PriceTier;
+  delivery?: CheckoutDeliveryInput;
+}
+
+/**
+ * Everything here is optional: a walk-in sale must still check out in two taps. The rider's
+ * name and phone are copied onto the receipt instead of joined, so a reprint months later
+ * still shows who actually carried the box even after the rider row is deactivated.
+ */
+export interface CheckoutDeliveryInput {
+  riderId?: string;
+  riderName?: string;
+  riderPhone?: string;
+  deliveryAddress?: string;
+  paymentOnDelivery?: boolean;
+  podAmountDue?: number;
 }
 
 export class UchPosError extends Error {}
@@ -131,6 +148,7 @@ export class UchPosDB extends Dexie {
   expenses!: Table<Expense, string>;
   cash_drawer_shifts!: Table<CashDrawerShift, string>;
   warranty_claims!: Table<WarrantyClaim, string>;
+  riders!: Table<Rider, string>;
 
   constructor() {
     // Renaming this database would orphan every device's offline stock, sales and unsynced outbox.
@@ -243,6 +261,12 @@ export class UchPosDB extends Dexie {
     this.version(14).stores({
       warranty_claims:
         'id, claim_number, branch_id, unit_id, imei_or_serial, supplier_id, claim_type, status, date_opened, updated_at',
+    });
+
+    // v15: dispatch riders. Name and phone are indexed because the Deliveries tab filters by rider
+    // and an inactive rider must be findable without scanning every row.
+    this.version(15).stores({
+      riders: 'id, name, phone, active, updated_at',
     });
   }
 }
@@ -817,6 +841,31 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   }));
 
   const creditAccountId = credit ? uuid() : undefined;
+  // A delivery is only stamped when the cashier actually picked a rider or typed an address —
+  // otherwise every counter sale would grow a "pending dispatch" row nobody meant to create.
+  const delivery = input.delivery;
+  const hasDelivery = Boolean(delivery && (delivery.riderId || delivery.riderName || delivery.deliveryAddress));
+  const podOn = Boolean(hasDelivery && delivery?.paymentOnDelivery);
+  const deliveryFields: Partial<Sale> = hasDelivery
+    ? {
+        delivery_status: 'pending_dispatch',
+        ...(delivery!.riderId ? { rider_id: delivery!.riderId } : {}),
+        ...(delivery!.riderName?.trim() ? { rider_name: delivery!.riderName.trim() } : {}),
+        ...(delivery!.riderPhone?.trim() ? { rider_phone: delivery!.riderPhone.trim() } : {}),
+        ...(delivery!.deliveryAddress?.trim()
+          ? { delivery_address: delivery!.deliveryAddress.trim() }
+          : customer?.delivery_address
+            ? { delivery_address: customer.delivery_address }
+            : {}),
+        ...(podOn
+          ? {
+              payment_on_delivery: true,
+              pod_amount_due: round2(delivery!.podAmountDue ?? outstanding),
+              pod_settled: false,
+            }
+          : {}),
+      }
+    : {};
   const sale: Sale = {
     id: uuid(),
     receipt_no: receiptNo(input.branchId),
@@ -842,6 +891,7 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     ...(customer?.tax_reg_no ? { customer_tax_reg_no: customer.tax_reg_no } : {}),
     ...(customer?.delivery_address ? { delivery_address: customer.delivery_address } : {}),
     ...(dispatchFee > 0 ? { dispatch_fee: dispatchFee } : {}),
+    ...deliveryFields,
     sold_by: input.soldBy,
     sold_by_name: input.soldByName,
     branch_id: input.branchId,
@@ -976,6 +1026,59 @@ export async function updateSaleSignature(saleId: string, input: SaleSignatureIn
       customer_signature: updated.customer_signature,
       customer_signed_at: updated.customer_signed_at,
       customer_signed_name: updated.customer_signed_name,
+    });
+  });
+  return updated;
+}
+
+export interface SaleDeliveryPatch {
+  rider_id?: string;
+  rider_name?: string;
+  rider_phone?: string;
+  delivery_status?: DeliveryStatus;
+  delivery_address?: string;
+  payment_on_delivery?: boolean;
+  pod_amount_due?: number;
+  pod_settled?: boolean;
+}
+
+/**
+ * Walks a sale down the dispatch chain. This is its own `sale_delivery` entity rather than
+ * `sale`/`update` because that path is the returns handler — it replaces the whole document, so a
+ * status change pushed from one till would erase a proof-of-delivery signature captured on another.
+ */
+export async function updateSaleDelivery(
+  saleId: string,
+  patch: SaleDeliveryPatch,
+): Promise<Sale> {
+  const sale = await db.sales.get(saleId);
+  if (!sale) throw new UchPosError('Sale not found');
+  const ts = nowIso();
+  const status = patch.delivery_status ?? sale.delivery_status ?? 'pending_dispatch';
+  const updated: Sale = {
+    ...sale,
+    ...patch,
+    delivery_status: status,
+    ...(status === 'pending_dispatch' || sale.dispatched_at ? {} : { dispatched_at: ts }),
+    ...(status === 'delivered' && !sale.delivered_at ? { delivered_at: ts } : {}),
+    updated_at: ts,
+  };
+  await db.transaction('rw', [db.sales, db.sync_queue], async () => {
+    await db.sales.put(updated);
+    await enqueue('sale_delivery', 'update', {
+      sale_id: updated.id,
+      receipt_no: updated.receipt_no,
+      rider_id: updated.rider_id,
+      rider_name: updated.rider_name,
+      rider_phone: updated.rider_phone,
+      delivery_status: updated.delivery_status,
+      delivery_address: updated.delivery_address,
+      payment_on_delivery: updated.payment_on_delivery ?? false,
+      pod_amount_due: updated.pod_amount_due,
+      pod_settled: updated.pod_settled ?? false,
+      dispatched_at: updated.dispatched_at,
+      delivered_at: updated.delivered_at,
+      updated_at: ts,
     });
   });
   return updated;
@@ -2285,6 +2388,83 @@ export async function updateSupplier(
   return supplier;
 }
 
+/* ---------------------------------- dispatch riders ---------------------------------- */
+
+export interface NewRiderInput {
+  name: string;
+  phone: string;
+  company_or_plate?: string;
+  notes?: string;
+  actorId: string;
+  actorName?: string;
+}
+
+export async function createRider(input: NewRiderInput): Promise<Rider> {
+  const name = input.name.trim();
+  const phone = input.phone.trim();
+  if (!name) throw new UchPosError('Rider name is required');
+  if (!phone) throw new UchPosError('Rider phone number is required');
+  const ts = nowIso();
+  const rider: Rider = {
+    id: uuid(),
+    name,
+    phone,
+    ...(input.company_or_plate?.trim() ? { company_or_plate: input.company_or_plate.trim() } : {}),
+    ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+    active: true,
+    created_at: ts,
+    updated_at: ts,
+  };
+  await db.transaction('rw', [db.riders, db.audit_logs, db.sync_queue], async () => {
+    await db.riders.put(rider);
+    await enqueue('rider', 'create', { ...rider });
+    await logAudit({
+      action: 'rider_created',
+      entity_type: 'rider',
+      entity_id: rider.id,
+      after: { name: rider.name, phone: rider.phone },
+      actorId: input.actorId,
+      actorName: input.actorName ?? '',
+    });
+  });
+  return rider;
+}
+
+export type RiderPatch = Partial<Pick<Rider, 'name' | 'phone' | 'company_or_plate' | 'notes' | 'active'>>;
+
+/**
+ * Riders are never deleted, only switched off: a delivery already out with a bike boy is proof
+ * of who was holding the stock, and the Deliveries tab needs to resolve that name after he is
+ * gone from the picker.
+ */
+export async function updateRider(
+  riderId: string,
+  patch: RiderPatch,
+  actorId: string,
+  actorName: string,
+): Promise<Rider> {
+  let rider!: Rider;
+  await db.transaction('rw', [db.riders, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.riders.get(riderId);
+    if (!current) throw new UchPosError('Rider not found');
+    rider = { ...current, ...patch, id: current.id, updated_at: nowIso() };
+    if (!rider.name.trim()) throw new UchPosError('Rider name is required');
+    if (!rider.phone.trim()) throw new UchPosError('Rider phone number is required');
+    await db.riders.put(rider);
+    await enqueue('rider', 'update', { ...rider });
+    await logAudit({
+      action: rider.active === current.active ? 'rider_updated' : rider.active ? 'rider_reactivated' : 'rider_deactivated',
+      entity_type: 'rider',
+      entity_id: riderId,
+      before: { name: current.name, phone: current.phone, active: current.active },
+      after: { name: rider.name, phone: rider.phone, active: rider.active },
+      actorId,
+      actorName,
+    });
+  });
+  return rider;
+}
+
 export function poTotalCost(items: PurchaseOrderItem[], shippingOtherCost: number): number {
   return round2(
     items.reduce((sum, item) => sum + item.unit_cost * item.ordered_qty, 0) +
@@ -3326,6 +3506,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.expenses,
       db.cash_drawer_shifts,
       db.warranty_claims,
+      db.riders,
       db.sync_queue,
       db.meta,
     ],
@@ -3400,6 +3581,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const expense of safe(pull.expenses)) await upsertIfNewer(db.expenses, expense);
       for (const shift of safe(pull.cash_drawer_shifts)) await upsertIfNewer(db.cash_drawer_shifts, shift);
       for (const claim of safe(pull.warranty_claims)) await upsertIfNewer(db.warranty_claims, claim);
+      for (const rider of safe(pull.riders)) await upsertIfNewer(db.riders, rider);
       for (const entry of safe(pull.audit_logs)) {
         if (protectedIds.has(entry.id)) continue;
         const existing = await db.audit_logs.get(entry.id);
@@ -3473,6 +3655,7 @@ export interface BackupFile {
   expenses: Expense[];
   cash_drawer_shifts: CashDrawerShift[];
   warranty_claims: WarrantyClaim[];
+  riders: Rider[];
 }
 
 export async function exportBackup(): Promise<BackupFile> {
@@ -3499,6 +3682,7 @@ export async function exportBackup(): Promise<BackupFile> {
     expenses,
     cash_drawer_shifts,
     warranty_claims,
+    riders,
   ] = await Promise.all([
     db.products.toArray(),
     db.serialized_units.toArray(),
@@ -3522,10 +3706,11 @@ export async function exportBackup(): Promise<BackupFile> {
     db.expenses.toArray(),
     db.cash_drawer_shifts.toArray(),
     db.warranty_claims.toArray(),
+    db.riders.toArray(),
   ]);
   return {
     app: 'UchPOS',
-    format_version: 8,
+    format_version: 9,
     exported_at: new Date().toISOString(),
     products,
     serialized_units,
@@ -3549,6 +3734,7 @@ export async function exportBackup(): Promise<BackupFile> {
     expenses,
     cash_drawer_shifts,
     warranty_claims,
+    riders,
   };
 }
 
@@ -3609,7 +3795,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
   if (!file || (file.app !== 'UchPOS' && file.app !== 'CapaPOS')) {
     throw new UchPosError('Not a UchPOS backup file');
   }
-  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 8) {
+  if (typeof file.format_version !== 'number' || file.format_version < 1 || file.format_version > 9) {
     throw new UchPosError('Unsupported backup format version');
   }
   const tenantId = await deviceTenantId();
@@ -3642,6 +3828,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
       db.expenses,
       db.cash_drawer_shifts,
       db.warranty_claims,
+      db.riders,
     ],
     async () => {
       await Promise.all([
@@ -3667,6 +3854,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.expenses.clear(),
         db.cash_drawer_shifts.clear(),
         db.warranty_claims.clear(),
+        db.riders.clear(),
       ]);
       await Promise.all([
         db.products.bulkAdd(list('products')),
@@ -3691,6 +3879,7 @@ export async function restoreBackup(raw: unknown): Promise<void> {
         db.expenses.bulkAdd(list('expenses')),
         db.cash_drawer_shifts.bulkAdd(list('cash_drawer_shifts')),
         db.warranty_claims.bulkAdd(list('warranty_claims')),
+        db.riders.bulkAdd(list('riders')),
       ]);
       // The restore replaces meta wholesale, so put back the marker the store-switch
       // guard reads — without it the next sign-in would not know what to clear.

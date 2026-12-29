@@ -84,6 +84,10 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("expenses", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("cash_drawer_shifts", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("warranty_claims", [("tenant_id", 1), ("updated_at", 1)], {}),
+    ("riders", [("tenant_id", 1), ("updated_at", 1)], {}),
+    # The POS rider picker only lists active rows, and one store's directory is small —
+    # the index is here so the filter never turns into a collection scan on a busy till.
+    ("riders", [("tenant_id", 1), ("active", 1)], {}),
     ("customers", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("transfers", [("tenant_id", 1), ("updated_at", 1)], {}),
     ("stock_ledger", [("tenant_id", 1), ("updated_at", 1)], {}),
@@ -138,7 +142,7 @@ _INDEXES += [
         "vendor_credits", "vendor_credit_payments", "audit_logs", "repair_tickets",
         "suppliers", "purchase_orders", "expenses", "cash_drawer_shifts", "customers",
         "transfers", "stock_ledger", "settings", "credit_payments", "creditor_payments",
-        "warranty_claims",
+        "warranty_claims", "riders",
     )
 ]
 

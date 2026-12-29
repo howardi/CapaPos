@@ -1492,7 +1492,7 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
+      <div className="animate-sheet-up relative mx-auto flex max-h-[92dvh] w-[95vw] max-w-md flex-col overflow-hidden rounded-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:max-w-2xl sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Test Receipt</h2>
           <div className="flex items-center gap-2">
@@ -1509,7 +1509,7 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
+        <div className="thin-scroll flex-1 overflow-auto bg-navy-800/40 p-5">
           <div id="receipt-print-area" className="mx-auto space-y-4">
             {Array.from({ length: copies }).map((_, index) => (
               <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
@@ -1967,7 +1967,7 @@ function TemplateTestModal({ template, onClose }: { template: ReceiptTemplate; o
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="animate-sheet-up relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:rounded-xl">
+      <div className="animate-sheet-up relative mx-auto flex max-h-[92dvh] w-[95vw] max-w-md flex-col overflow-hidden rounded-2xl border border-navy-600 bg-navy-850 shadow-2xl sm:max-h-[92vh] sm:max-w-2xl sm:rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-100">Test Print — {template.name}</h2>
           <div className="flex items-center gap-2">
@@ -1980,7 +1980,7 @@ function TemplateTestModal({ template, onClose }: { template: ReceiptTemplate; o
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto bg-navy-800/40 p-5">
+        <div className="thin-scroll flex-1 overflow-auto bg-navy-800/40 p-5">
           <div id="receipt-print-area" className="mx-auto space-y-4">
             {Array.from({ length: copies }).map((_, index) => (
               <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>

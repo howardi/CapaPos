@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 EntityType = Literal[
     "sale",
     "sale_signature",
+    "sale_delivery",
     "serialized_unit",
     "stock_ledger",
     "product",
@@ -23,6 +24,7 @@ EntityType = Literal[
     "expense",
     "cash_drawer_shift",
     "warranty_claim",
+    "rider",
 ]
 SyncAction = Literal["create", "update", "adjust"]
 Role = Literal["cashier", "store_manager", "owner_admin"]

@@ -332,3 +332,42 @@ export function buildWarrantyStatusMessage(args: {
   lines.push(`— ${settings.store_name}`);
   return lines.join('\n');
 }
+
+export interface RiderDispatchArgs {
+  settings: Pick<StoreSettings, 'store_name' | 'phone' | 'currency_symbol' | 'currency_decimal_places'>;
+  sale: Sale;
+  /** Resolved from the customer profile — the sale itself only carries the buyer's name. */
+  customerPhone?: string;
+}
+
+/**
+ * This note is read by the rider at the gate, not the customer, so it answers the three things that
+ * decide whether a parcel comes back correct: where to go, who to call, and exactly what cash to return.
+ */
+export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
+  const { settings, sale, customerPhone } = args;
+  const lines: string[] = [];
+  lines.push(`*${settings.store_name} — Dispatch*`);
+  if (sale.rider_name) lines.push(`Rider: ${sale.rider_name}`);
+  lines.push(`Receipt: ${sale.receipt_no}`);
+  lines.push(`Customer: ${sale.customer_name || 'Walk-in'}${customerPhone ? ` — ${customerPhone}` : ''}`);
+  lines.push(`Deliver to: ${sale.delivery_address || 'not recorded — call the store before riding'}`);
+  lines.push('');
+  lines.push('*Items*');
+  for (const item of sale.items) {
+    lines.push(`${item.qty}x ${item.name}${item.type === 'serialized' ? ` | ${item.serial_or_sku}` : ''}`);
+  }
+  lines.push('');
+  if (sale.status === 'returned') {
+    lines.push('This receipt was returned — do not deliver.');
+  } else if (sale.pod_settled) {
+    lines.push('POD money: already settled at the counter — nothing to collect.');
+  } else if (sale.payment_on_delivery && (sale.pod_amount_due ?? 0) > 0) {
+    lines.push(`*Collect on delivery: ${formatCurrency(sale.pod_amount_due ?? 0, settings)}*`);
+    lines.push('Return the cash to the store the same day.');
+  } else {
+    lines.push('Payment: PAID — Do not collect.');
+  }
+  if (settings.phone) lines.push(`Store: ${settings.phone}`);
+  return lines.join('\n');
+}

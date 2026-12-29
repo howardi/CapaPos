@@ -74,7 +74,9 @@ export function SyncBadge() {
       >
         <Icon className={`h-3.5 w-3.5 shrink-0 ${state.phase !== 'idle' ? 'animate-spin' : ''}`} />
         <span className="hidden sm:inline">{label}</span>
-        <span className="sm:hidden">{compact}</span>
+        {/* Below 400px the badge is the icon alone — a 375px till has no room for "Synced" next to
+            the page title, and the colour already says it. */}
+        <span className="hidden min-[400px]:inline sm:hidden">{compact}</span>
       </button>
       <SyncConflictsModal open={reviewing} onClose={() => setReviewing(false)} />
     </>

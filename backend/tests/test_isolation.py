@@ -64,7 +64,7 @@ TENANTED_COLLECTIONS = (
     "settings", "events", "audit_logs", "credit_accounts", "credit_payments",
     "vendor_credits", "vendor_credit_payments", "repair_tickets", "suppliers",
     "purchase_orders", "expenses", "cash_drawer_shifts", "transfers", "subscriptions",
-    "creditor_payments", "warranty_claims", "billing_transactions", "google_token",
+    "creditor_payments", "warranty_claims", "riders", "billing_transactions", "google_token",
 )
 
 
@@ -797,6 +797,241 @@ async def run() -> int:
             "claims never cross tenants on pull",
             all(c["id"] != claim_id for c in claims_b),
             str([c["id"] for c in claims_b]),
+        )
+
+        # ---------- dispatch riders ----------
+        rider_id = uid("rid")
+        rider_payload = {
+            "id": rider_id, "name": "Praise Gokada", "phone": "08031112222",
+            "company_or_plate": "PHC-412-QA", "notes": "Carries two phones at once",
+            "active": True, "created_at": ts(), "updated_at": ts(),
+        }
+        res_rider = await push(client_a, [event("rider", "create", rider_payload)])
+        check(
+            "A can register a rider",
+            list(res_rider.values())[0]["status"] == "applied",
+            str(list(res_rider.values())),
+        )
+        check(
+            "the rider is stamped with the pushing store's tenant, not the payload's",
+            (await db.riders.find_one({"_id": rider_id}))["tenant_id"] == tenant_a,
+        )
+        res_rider_hijack = await push(client_b, [event("rider", "create", {
+            **rider_payload, "name": "Stolen Ride", "tenant_id": tenant_b,
+        })])
+        check(
+            "B cannot take over A's rider id",
+            list(res_rider_hijack.values())[0]["status"] == "conflict",
+            str(list(res_rider_hijack.values())),
+        )
+        check(
+            "the refused takeover left A's rider intact",
+            (await db.riders.find_one({"_id": rider_id}))["name"] == "Praise Gokada",
+        )
+        res_rider_blank = await push(client_a, [event("rider", "create", {
+            "id": uid("rid"), "name": "   ", "phone": "08030001111", "active": True,
+            "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "a rider with no name is refused",
+            list(res_rider_blank.values())[0]["status"] == "conflict",
+            str(list(res_rider_blank.values())),
+        )
+        res_rider_b = await push(client_b, [event("rider", "create", {
+            "id": uid("rid"), "name": "Bravo's own boy", "phone": "08039998888",
+            "active": True, "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "B keeps its own separate rider directory",
+            list(res_rider_b.values())[0]["status"] == "applied",
+            str(list(res_rider_b.values())),
+        )
+        riders_b = (await pull(client_b))["riders"]
+        check(
+            "riders never cross tenants on pull",
+            all(r["id"] != rider_id for r in riders_b),
+            str([r["id"] for r in riders_b]),
+        )
+        riders_a = (await pull(client_a))["riders"]
+        check("A pulls back its own rider", any(r["id"] == rider_id for r in riders_a))
+        res_rider_off = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": False, "updated_at": ts(),
+        })])
+        check(
+            "A can retire its rider",
+            list(res_rider_off.values())[0]["status"] == "applied",
+            str(list(res_rider_off.values())),
+        )
+        check(
+            "the retired rider keeps its history instead of vanishing",
+            (await db.riders.find_one({"_id": rider_id}))["active"] is False,
+        )
+
+        # ---------- cashier dispatch rights ----------
+        cashier_login_till = await client.post(
+            "/api/auth/login", json={"username": cashier["username"], "password": "StaffPass123"}
+        )
+        client_till = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {cashier_login_till.json()['access_token']}"},
+        )
+        res_cashier_rider = await push(client_till, [event("rider", "create", {
+            "id": uid("rid"), "name": "Counter pick", "phone": "08035556666",
+            "active": True, "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "a cashier may register the rider who is waiting at the counter",
+            list(res_cashier_rider.values())[0]["status"] == "applied",
+            str(list(res_cashier_rider.values())),
+        )
+        cashier_riders = (await pull(client_till))["riders"]
+        check(
+            "cashiers are sent the rider directory they need to assign offline",
+            any(r["id"] == rider_id for r in cashier_riders),
+            str([r["id"] for r in cashier_riders]),
+        )
+        res_cashier_dispatch = await push(client_till, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "delivery_status": "out_for_delivery", "updated_at": ts(),
+        })])
+        check(
+            "a cashier may walk a parcel out",
+            list(res_cashier_dispatch.values())[0]["status"] == "applied",
+            str(list(res_cashier_dispatch.values())),
+        )
+        res_cashier_settle = await push(client_till, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "pod_settled": True, "updated_at": ts(),
+        })])
+        check(
+            "a cashier cannot settle the POD money",
+            list(res_cashier_settle.values())[0]["status"] == "conflict",
+            str(list(res_cashier_settle.values())),
+        )
+        unsettled = await db.sales.find_one({"_id": sale_id_a})
+        check(
+            "the refused settle left the cash with the rider",
+            not unsettled.get("pod_settled"),
+            str(unsettled.get("pod_settled")),
+        )
+        await client_till.aclose()
+
+        # ---------- delivery tracking on sales ----------
+        res_dispatch = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "receipt_no": sale_a["sale"]["receipt_no"],
+            "rider_id": rider_id, "rider_name": "Praise Gokada", "rider_phone": "08031112222",
+            "delivery_status": "out_for_delivery", "delivery_address": "12 Aba Road, PH",
+            "payment_on_delivery": True, "pod_amount_due": 15000, "pod_settled": False,
+            "dispatched_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "A can put its sale out for delivery",
+            list(res_dispatch.values())[0]["status"] == "applied",
+            str(list(res_dispatch.values())),
+        )
+        dispatched = await db.sales.find_one({"_id": sale_id_a})
+        check(
+            "the dispatch snapshot lands on the sale",
+            dispatched["delivery_status"] == "out_for_delivery"
+            and dispatched["rider_name"] == "Praise Gokada"
+            and float(dispatched["pod_amount_due"]) == 15000,
+            str({k: dispatched.get(k) for k in ("delivery_status", "rider_name", "pod_amount_due")}),
+        )
+        check(
+            "dispatch leaves the money and the return status alone",
+            float(dispatched["total"]) == 15000 and dispatched.get("status") != "returned",
+            str({k: dispatched.get(k) for k in ("total", "status")}),
+        )
+        check(
+            "a dispatch update does not erase a proof-of-delivery signature",
+            dispatched["customer_signature"] == sig_a,
+        )
+        res_bad_status = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "delivery_status": "teleported", "updated_at": ts(),
+        })])
+        check(
+            "an unknown delivery status is refused",
+            list(res_bad_status.values())[0]["status"] == "conflict",
+            str(list(res_bad_status.values())),
+        )
+        res_bad_pod = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "pod_amount_due": "not-a-number", "updated_at": ts(),
+        })])
+        check(
+            "a non-numeric POD amount is refused",
+            list(res_bad_pod.values())[0]["status"] == "conflict",
+            str(list(res_bad_pod.values())),
+        )
+        res_foreign_dispatch = await push(client_b, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "delivery_status": "delivered", "pod_settled": True,
+            "delivered_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "B cannot deliver or settle A's sale",
+            list(res_foreign_dispatch.values())[0]["status"] == "conflict",
+            str(list(res_foreign_dispatch.values())),
+        )
+        after_ridealong = await db.sales.find_one({"_id": sale_id_a})
+        check(
+            "the rejected dispatch wrote nothing",
+            after_ridealong["delivery_status"] == "out_for_delivery"
+            and after_ridealong.get("pod_settled") is False,
+            str({k: after_ridealong.get(k) for k in ("delivery_status", "pod_settled")}),
+        )
+        res_foreign_sale = await push(client_b, [event("sale_delivery", "update", {
+            "sale_id": uid("sal"), "delivery_status": "delivered", "updated_at": ts(),
+        })])
+        check(
+            "B cannot dispatch a sale that does not exist in its store",
+            list(res_foreign_sale.values())[0]["status"] == "conflict",
+            str(list(res_foreign_sale.values())),
+        )
+        sales_b = (await pull(client_b))["sales"]
+        check(
+            "no sale carrying A's rider ever reaches B's pulls",
+            all(s.get("rider_id") != rider_id for s in sales_b),
+            str([s.get("rider_id") for s in sales_b]),
+        )
+        waybill_id = uid("sal")
+        res_waybill = await push(client_a, [event("sale", "create", {
+            "sale": {
+                "id": waybill_id, "receipt_no": f"ISO-A-{uuid.uuid4().hex[:6].upper()}",
+                "branch_id": "MAIN",
+                "items": [{"type": "accessory", "entity_id": prod_a, "name": "Isolation Test Charger",
+                           "qty": 1, "unit_price": 7500, "line_total": 7500, "cost_price": 4000}],
+                "subtotal": 7500, "discount": 0, "total": 7500,
+                "payments": [{"method": "Cash", "amount": 7500}], "payment_status": "paid",
+                "rider_id": rider_id, "rider_name": "Praise Gokada", "rider_phone": "08031112222",
+                "delivery_status": "pending_dispatch", "delivery_address": "12 Aba Road, PH",
+                "payment_on_delivery": True, "pod_amount_due": 7500, "pod_settled": False,
+                "created_at": ts(-30), "updated_at": ts(),
+            }
+        })])
+        check(
+            "a waybill sale may be checked out already carrying a rider",
+            list(res_waybill.values())[0]["status"] == "applied",
+            str(list(res_waybill.values())),
+        )
+        waybill = await db.sales.find_one({"_id": waybill_id})
+        check(
+            "the delivery fields survive the sync write",
+            waybill["delivery_status"] == "pending_dispatch"
+            and waybill["rider_id"] == rider_id
+            and float(waybill["pod_amount_due"]) == 7500,
+            str({k: waybill.get(k) for k in ("delivery_status", "rider_id", "pod_amount_due")}),
+        )
+        res_owner_settle = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": waybill_id, "pod_settled": True, "updated_at": ts(),
+        })])
+        check(
+            "the owner settles the rider's cash back into the till",
+            list(res_owner_settle.values())[0]["status"] == "applied",
+            str(list(res_owner_settle.values())),
+        )
+        settled = await db.sales.find_one({"_id": waybill_id})
+        check(
+            "settling POD keeps the amount that was owed on record",
+            settled["pod_settled"] is True and float(settled["pod_amount_due"]) == 7500
+            and settled["delivery_status"] == "pending_dispatch",
+            str({k: settled.get(k) for k in ("pod_settled", "pod_amount_due", "delivery_status")}),
         )
 
         # ---------- imported opening balances + the sheet proxy ----------

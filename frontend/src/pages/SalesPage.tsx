@@ -2,17 +2,18 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, ReceiptText, RotateCcw, Search } from 'lucide-react';
-import { db, returnSale, type RestockSpec } from '../db/dexie';
+import { Banknote, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, ReceiptText, RotateCcw, Search, Settings2, Truck, X } from 'lucide-react';
+import { db, returnSale, updateRider, updateSaleDelivery, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
+import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
 import { ItemImage } from '../components/ItemImage';
-import type { CustomerType, Product, ReturnedItem, Sale, SaleItem } from '../lib/types';
+import type { CustomerType, DeliveryStatus, Product, ReturnedItem, Rider, Sale, SaleItem } from '../lib/types';
 import {
   buildItemizedRows,
   filterItemizedRows,
@@ -24,13 +25,20 @@ import { ALL_CUSTOMER_TYPE_VALUES, customerTypeBadge, customerTypeLabel } from '
 import { CustomerTypeChips } from './CustomersPage';
 import { endOfDayIso, formatDateTime, localDateKey, startOfDayIso } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
-import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
+import { buildRiderDispatchMessage, buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 
-type SalesTab = 'receipts' | 'itemized';
+type SalesTab = 'receipts' | 'itemized' | 'deliveries';
+
+const TABS: Array<{ value: SalesTab; label: string; Icon: typeof ReceiptText }> = [
+  { value: 'receipts', label: 'Receipts', Icon: ReceiptText },
+  { value: 'itemized', label: 'Itemized Sales', Icon: ListOrdered },
+  { value: 'deliveries', label: 'Deliveries', Icon: Truck },
+];
 
 export function SalesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab: SalesTab = searchParams.get('tab') === 'itemized' ? 'itemized' : 'receipts';
+  const requested = searchParams.get('tab');
+  const tab: SalesTab = TABS.some((entry) => entry.value === requested) ? (requested as SalesTab) : 'receipts';
 
   function setTab(next: SalesTab) {
     const params = new URLSearchParams(searchParams);
@@ -53,11 +61,10 @@ export function SalesPage() {
 
   return (
     <div className="space-y-4">
-      <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto rounded-lg bg-navy-800 p-1 sm:w-[26rem]">
-        {tabButton('receipts', 'Receipts', ReceiptText)}
-        {tabButton('itemized', 'Itemized Sales', ListOrdered)}
+      <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto rounded-lg bg-navy-800 p-1 sm:w-[34rem]">
+        {TABS.map(({ value, label, Icon }) => tabButton(value, label, Icon))}
       </div>
-      {tab === 'receipts' ? <ReceiptsTab /> : <ItemizedSalesTab />}
+      {tab === 'receipts' ? <ReceiptsTab /> : tab === 'itemized' ? <ItemizedSalesTab /> : <DeliveriesTab />}
     </div>
   );
 }
@@ -287,6 +294,531 @@ function ReceiptsTab() {
         />
       )}
     </div>
+  );
+}
+
+/* ================================ deliveries / dispatch tracking ================================ */
+
+const DELIVERY_STATUS_LABEL: Record<DeliveryStatus, string> = {
+  pending_dispatch: 'Pending Dispatch',
+  out_for_delivery: 'Out for Delivery',
+  delivered: 'Delivered',
+  failed: 'Failed / Returned',
+};
+
+const DELIVERY_STATUS_BADGE: Record<DeliveryStatus, string> = {
+  pending_dispatch: 'bg-amber-500/15 text-amber-300',
+  out_for_delivery: 'bg-sky-500/15 text-sky-300',
+  delivered: 'bg-emerald-500/15 text-emerald-300',
+  failed: 'bg-red-500/15 text-red-300',
+};
+
+const DELIVERY_FILTERS: Array<{ value: 'all' | DeliveryStatus; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'pending_dispatch', label: DELIVERY_STATUS_LABEL.pending_dispatch },
+  { value: 'out_for_delivery', label: DELIVERY_STATUS_LABEL.out_for_delivery },
+  { value: 'delivered', label: DELIVERY_STATUS_LABEL.delivered },
+  { value: 'failed', label: 'Failed / Returned' },
+];
+
+function DeliveriesTab() {
+  const { user, settings } = useAuth();
+  const { toast } = useToast();
+  // A till may chase a parcel and hand the rider his note; only a manager clears the cash he holds.
+  const isManager = user!.role !== 'cashier';
+  const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all');
+  const [riderFilter, setRiderFilter] = useState('all');
+  const [podOnly, setPodOnly] = useState(false);
+  const [search, setSearch] = useState('');
+  const [viewing, setViewing] = useState<Sale | null>(null);
+  const [showRiders, setShowRiders] = useState(false);
+
+  const deliveries = useLiveQuery(
+    async () => (await db.sales.orderBy('created_at').reverse().toArray()).filter((sale) => Boolean(sale.delivery_status)),
+    [],
+    [] as Sale[],
+  );
+  const riders = useLiveQuery(() => db.riders.toArray(), [], [] as Rider[]);
+  const customerPhones = useLiveQuery(
+    async () => {
+      const byId: Record<string, string> = {};
+      for (const customer of await db.customers.toArray()) {
+        if (customer.phone) byId[customer.id] = customer.phone;
+      }
+      return byId;
+    },
+    [],
+    {} as Record<string, string>,
+  );
+
+  // What each bike boy is still carrying back to the till — the number an owner wants before closing.
+  const riderHolds = useMemo(() => {
+    const holds: Record<string, { count: number; amount: number }> = {};
+    for (const sale of deliveries) {
+      if (!sale.rider_id || !sale.payment_on_delivery || sale.pod_settled) continue;
+      const entry = holds[sale.rider_id] ?? { count: 0, amount: 0 };
+      entry.count += 1;
+      entry.amount += sale.pod_amount_due ?? 0;
+      holds[sale.rider_id] = entry;
+    }
+    return holds;
+  }, [deliveries]);
+  const moneyOnTheRoad = Object.values(riderHolds).reduce((sum, hold) => sum + hold.amount, 0);
+  const awaitingDispatch = deliveries.filter((sale) => sale.delivery_status === 'pending_dispatch').length;
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return deliveries.filter((sale) => {
+      if (statusFilter !== 'all' && sale.delivery_status !== statusFilter) return false;
+      if (riderFilter === 'unassigned' && sale.rider_id) return false;
+      if (riderFilter !== 'all' && riderFilter !== 'unassigned' && sale.rider_id !== riderFilter) return false;
+      if (podOnly && !holdsMoney(sale)) return false;
+      if (!q) return true;
+      return `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.rider_name ?? ''} ${sale.delivery_address ?? ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [deliveries, statusFilter, riderFilter, podOnly, search]);
+
+  async function setStatus(sale: Sale, next: DeliveryStatus) {
+    try {
+      await updateSaleDelivery(sale.id, { delivery_status: next });
+      toast('success', `${sale.receipt_no} — ${DELIVERY_STATUS_LABEL[next]}`);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not update that delivery');
+    }
+  }
+
+  async function settlePod(sale: Sale) {
+    try {
+      await updateSaleDelivery(sale.id, { pod_settled: true });
+      toast('success', `${formatCurrency(sale.pod_amount_due ?? 0, settings)} back in the till`);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not settle that POD');
+    }
+  }
+
+  function dispatchHref(sale: Sale): string {
+    const text = buildRiderDispatchMessage({
+      settings,
+      sale,
+      customerPhone: sale.customer_id ? customerPhones[sale.customer_id] : undefined,
+    });
+    return whatsappLink(sale.rider_phone ?? '', text, settings);
+  }
+
+  const actions = (sale: Sale) => {
+    const status = sale.delivery_status ?? 'pending_dispatch';
+    const riderKnown = Boolean(sale.rider_phone);
+    return (
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        {status === 'pending_dispatch' && (
+          <button
+            className="btn-secondary !px-3 !py-1.5 text-xs !text-sky-300"
+            onClick={() => setStatus(sale, 'out_for_delivery')}
+          >
+            <Bike className="h-3.5 w-3.5" /> Mark Out for Delivery
+          </button>
+        )}
+        {status === 'out_for_delivery' && (
+          <>
+            <button
+              className="btn-secondary !px-3 !py-1.5 text-xs !text-emerald-300"
+              onClick={() => setStatus(sale, 'delivered')}
+            >
+              <Check className="h-3.5 w-3.5" /> Mark Delivered
+            </button>
+            <button
+              className="btn-secondary !px-3 !py-1.5 text-xs !text-red-300"
+              onClick={() => setStatus(sale, 'failed')}
+            >
+              <X className="h-3.5 w-3.5" /> Mark Failed
+            </button>
+          </>
+        )}
+        {riderKnown && (
+          <a className="btn-secondary !px-3 !py-1.5 text-xs" href={dispatchHref(sale)} target="_blank" rel="noreferrer">
+            <MessageCircle className="h-3.5 w-3.5" /> WhatsApp Rider
+          </a>
+        )}
+        <SaleSignatureButton
+          sale={sale}
+          idleLabel="Capture Proof of Delivery"
+          signedLabel="POD Captured"
+          title="Ask the receiver to sign for the parcel"
+          modalTitle="Proof of Delivery"
+        />
+        {holdsMoney(sale) &&
+          (isManager ? (
+            <button
+              className="btn-secondary !px-3 !py-1.5 text-xs !text-amber-300"
+              onClick={() => settlePod(sale)}
+              title="The rider has brought this money back"
+            >
+              <Banknote className="h-3.5 w-3.5" /> Mark POD Settled
+            </button>
+          ) : (
+            <span
+              className="badge bg-amber-500/15 text-amber-300"
+              title="Only a manager or owner can confirm the rider returned the cash"
+            >
+              <Banknote className="h-3.5 w-3.5" /> POD with rider
+            </span>
+          ))}
+      </div>
+    );
+  };
+
+  if (deliveries.length === 0) {
+    return (
+      <EmptyState
+        icon={Bike}
+        title="No deliveries tracked yet"
+        description="Turn on Requires Dispatch Rider at the till — or sell to an Online / Waybill Order customer — and the parcel shows up here until it is delivered and the rider's cash is back."
+      />
+    );
+  }
+
+  return (
+    <div className="card">
+      <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {DELIVERY_FILTERS.map((filter) => (
+            <button
+              key={filter.value}
+              onClick={() => setStatusFilter(filter.value)}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                statusFilter === filter.value
+                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                  : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {filter.label}
+            </button>
+          ))}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <select
+            className="input w-full !py-1.5 text-xs sm:w-48"
+            value={riderFilter}
+            onChange={(e) => setRiderFilter(e.target.value)}
+            aria-label="Filter by rider"
+          >
+            <option value="all">All riders</option>
+            <option value="unassigned">Unassigned</option>
+            {riders.map((rider) => (
+              <option key={rider.id} value={rider.id}>
+                {rider.name}
+                {rider.active ? '' : ' (retired)'}
+              </option>
+            ))}
+          </select>
+          <button
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              podOnly
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+            }`}
+            onClick={() => setPodOnly((value) => !value)}
+            title="Parcels whose rider is still holding store cash"
+          >
+            <Banknote className="h-3.5 w-3.5" /> POD Unsettled
+          </button>
+          <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowRiders(true)}>
+            <Settings2 className="h-3.5 w-3.5" /> Manage Riders
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2 border-b border-navy-700 p-3 sm:flex-row sm:items-center">
+        <div className="relative sm:w-72">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+          <input
+            className="input w-full pl-9"
+            placeholder="Receipt, customer, rider or address…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="badge bg-navy-700 text-slate-300">{awaitingDispatch} waiting to go out</span>
+          <span
+            className={`badge ${moneyOnTheRoad > 0 ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'}`}
+          >
+            {formatCurrency(moneyOnTheRoad, settings)} with riders
+          </span>
+        </div>
+        <div className="hidden flex-1 sm:block" />
+        <span className="text-xs text-slate-500">
+          {filtered.length} delivery{filtered.length === 1 ? '' : 's'}
+        </span>
+      </div>
+
+      <ResponsiveTable
+        data={filtered}
+        columns={[
+          {
+            key: 'receipt',
+            header: 'Parcel',
+            render: (sale) => (
+              <div className="min-w-0">
+                <button
+                  className="font-mono text-xs font-semibold text-slate-100 hover:text-emerald-300"
+                  title="View receipt"
+                  onClick={() => setViewing(sale)}
+                >
+                  {sale.receipt_no}
+                </button>
+                <div className="text-[11px] text-slate-500">{formatDateTime(sale.created_at)}</div>
+              </div>
+            ),
+          },
+          {
+            key: 'customer',
+            header: 'Customer',
+            render: (sale) => (
+              <div className="min-w-0">
+                <div className="truncate text-sm text-slate-200">{sale.customer_name || 'Walk-in'}</div>
+                {sale.customer_id && customerPhones[sale.customer_id] && (
+                  <div className="truncate text-[11px] text-slate-500">{customerPhones[sale.customer_id]}</div>
+                )}
+              </div>
+            ),
+          },
+          {
+            key: 'rider',
+            header: 'Rider',
+            render: (sale) => (
+              <div className="min-w-0">
+                {sale.rider_name ? (
+                  <>
+                    <div className="truncate text-sm text-slate-200">{sale.rider_name}</div>
+                    <div className="truncate text-[11px] text-slate-500">{sale.rider_phone || 'no phone on file'}</div>
+                  </>
+                ) : (
+                  <span className="text-xs text-slate-500">Unassigned</span>
+                )}
+              </div>
+            ),
+          },
+          {
+            key: 'address',
+            header: 'Deliver to',
+            render: (sale) => (
+              <span className="line-clamp-2 text-xs text-slate-400" title={sale.delivery_address}>
+                {sale.delivery_address || '—'}
+              </span>
+            ),
+          },
+          {
+            key: 'items',
+            header: 'Items',
+            render: (sale) => (
+              <div className="space-y-0.5">
+                {sale.items.map((item, index) => (
+                  <div key={index} className="truncate text-xs text-slate-400">
+                    {item.qty}× {item.name}
+                  </div>
+                ))}
+              </div>
+            ),
+          },
+          {
+            key: 'pod',
+            header: 'POD',
+            align: 'right',
+            nowrap: true,
+            render: (sale) => {
+              if (!sale.payment_on_delivery) {
+                return <span className="text-xs text-slate-500">Paid at till</span>;
+              }
+              return (
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-amber-300">
+                    {formatCurrency(sale.pod_amount_due ?? 0, settings)}
+                  </div>
+                  <span
+                    className={`badge ${sale.pod_settled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}
+                  >
+                    {sale.pod_settled ? 'Settled' : 'With rider'}
+                  </span>
+                </div>
+              );
+            },
+          },
+          {
+            key: 'status',
+            header: 'Status',
+            nowrap: true,
+            render: (sale) => {
+              const status = sale.delivery_status ?? 'pending_dispatch';
+              return (
+                <div className="space-y-0.5">
+                  <span className={`badge ${DELIVERY_STATUS_BADGE[status]}`}>{DELIVERY_STATUS_LABEL[status]}</span>
+                  {status === 'delivered' && sale.delivered_at && (
+                    <div className="text-[11px] text-slate-500">{formatDateTime(sale.delivered_at)}</div>
+                  )}
+                  {!isSigned(sale) && status === 'delivered' && (
+                    <div className="text-[11px] text-amber-400/80">no signature</div>
+                  )}
+                </div>
+              );
+            },
+          },
+          { key: 'actions', header: '', align: 'right', render: actions },
+        ]}
+        rowKey={(sale) => sale.id}
+        minWidth="1120px"
+        emptyState={
+          <p className="px-3 py-8 text-center text-xs text-slate-500">No deliveries match the current filters.</p>
+        }
+        mobileCard={(sale) => (
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <button
+                  className="font-mono text-sm font-semibold text-slate-100 hover:text-emerald-300"
+                  onClick={() => setViewing(sale)}
+                >
+                  {sale.receipt_no}
+                </button>
+                <div className="mt-0.5 text-[11px] text-slate-500">{formatDateTime(sale.created_at)}</div>
+              </div>
+              <span className={`badge shrink-0 ${DELIVERY_STATUS_BADGE[sale.delivery_status ?? 'pending_dispatch']}`}>
+                {DELIVERY_STATUS_LABEL[sale.delivery_status ?? 'pending_dispatch']}
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+              <span className="text-slate-500">Customer</span>
+              <span className="truncate text-right text-slate-300">{sale.customer_name || 'Walk-in'}</span>
+              <span className="text-slate-500">Rider</span>
+              <span className="truncate text-right text-slate-300">{sale.rider_name || 'Unassigned'}</span>
+              <span className="text-slate-500">Address</span>
+              <span className="text-right text-slate-300">{sale.delivery_address || '—'}</span>
+              <span className="text-slate-500">Items</span>
+              <span className="truncate text-right text-slate-300">
+                {sale.items.map((item) => `${item.qty}× ${item.name}`).join(', ')}
+              </span>
+              <span className="text-slate-500">POD</span>
+              <span className="text-right font-semibold text-amber-300">
+                {sale.payment_on_delivery
+                  ? `${formatCurrency(sale.pod_amount_due ?? 0, settings)}${sale.pod_settled ? ' · settled' : ' · with rider'}`
+                  : 'Paid at till'}
+              </span>
+            </div>
+            <div className="mt-3 border-t border-navy-700 pt-2">{actions(sale)}</div>
+          </div>
+        )}
+      />
+
+      {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
+      <RidersModal open={showRiders} onClose={() => setShowRiders(false)} holds={riderHolds} />
+    </div>
+  );
+}
+
+/** True while the rider still owes the till for this parcel. */
+function holdsMoney(sale: Sale): boolean {
+  return Boolean(sale.payment_on_delivery) && !sale.pod_settled && (sale.pod_amount_due ?? 0) > 0;
+}
+
+function RidersModal({
+  open,
+  onClose,
+  holds,
+}: {
+  open: boolean;
+  onClose: () => void;
+  holds: Record<string, { count: number; amount: number }>;
+}) {
+  const { user, settings } = useAuth();
+  const { toast } = useToast();
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<Rider | null>(null);
+
+  const riders = useLiveQuery(
+    async () => (await db.riders.toArray()).sort((a, b) => a.name.localeCompare(b.name)),
+    [],
+    [] as Rider[],
+  );
+
+  async function toggleActive(rider: Rider) {
+    try {
+      await updateRider(rider.id, { active: !rider.active }, user!.id, user!.display_name);
+      toast('success', rider.active ? `${rider.name} retired from the roster` : `${rider.name} back on the roster`);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not update that rider');
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Dispatch riders"
+      wide
+      footer={
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-slate-500">
+            Retiring a rider keeps every delivery he already carried.
+          </span>
+          <button className="btn-primary" onClick={() => setAdding(true)}>
+            <Plus className="h-4 w-4" /> Add rider
+          </button>
+        </div>
+      }
+    >
+      {riders.length === 0 ? (
+        <p className="py-6 text-center text-sm text-slate-500">
+          No riders yet. Add the bike boys you send parcels out with — the POS picker reads this list offline.
+        </p>
+      ) : (
+        <ul className="space-y-2">
+          {riders.map((rider) => {
+            const hold = holds[rider.id];
+            return (
+              <li
+                key={rider.id}
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-700 bg-navy-800/60 p-2.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-semibold text-slate-100">{rider.name}</span>
+                    <span className={`badge ${rider.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-500/15 text-slate-400'}`}>
+                      {rider.active ? 'Active' : 'Retired'}
+                    </span>
+                    {hold && (
+                      <span className="badge bg-amber-500/15 text-amber-300">
+                        {hold.count} · {formatCurrency(hold.amount, settings)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                    {rider.phone}
+                    {rider.company_or_plate ? ` · ${rider.company_or_plate}` : ''}
+                    {rider.notes ? ` — ${rider.notes}` : ''}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setEditing(rider)}>
+                    Edit
+                  </button>
+                  <button
+                    className={`btn-secondary !px-3 !py-1.5 text-xs ${rider.active ? '!text-red-300' : '!text-emerald-300'}`}
+                    onClick={() => toggleActive(rider)}
+                  >
+                    {rider.active ? 'Retire' : 'Restore'}
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <RiderFormModal open={adding} onClose={() => setAdding(false)} />
+      <RiderFormModal open={editing !== null} rider={editing ?? undefined} onClose={() => setEditing(null)} />
+    </Modal>
   );
 }
 
