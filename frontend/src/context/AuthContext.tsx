@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { AuthCacheEntry, AuthUser, LoginResponse, OfflineUser, RegisterRequest, StoreSettings } from '../lib/types';
 import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier } from '../lib/utils';
 import type { SettingsStatus } from '../lib/onboarding';
@@ -135,6 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const currentUserId = useRef<string | null>(session.user?.id ?? null);
   const refreshInFlight = useRef<Promise<boolean> | null>(null);
   const { toast } = useToast();
+  const navigate = useNavigate();
 
   const persist = useCallback((next: Session) => {
     setSession(next);
@@ -423,6 +425,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * `wipeDevice: false` leaves every offline credential and queued change on this device, so
    * the next shift unlocks with a PIN straight away. `true` hands the terminal back empty.
+   *
+   * Sign-out lands on `/`, which is the public landing page once there is no session. Doing it here
+   * rather than at each button matters because the till sits on `/pos`: left alone, that path has no
+   * public route and the catch-all would throw the operator at the sign-in form instead of the door.
    */
   const signOut = useCallback(
     async ({ wipeDevice = false }: { wipeDevice?: boolean } = {}) => {
@@ -434,8 +440,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       persist({ token: null, user: null, offline: false });
       setSettings(null);
       void refreshSettings();
+      navigate('/', { replace: true });
     },
-    [persist, refreshSettings],
+    [persist, refreshSettings, navigate],
   );
 
   const logout = useCallback(() => {
