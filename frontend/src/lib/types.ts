@@ -509,6 +509,8 @@ export interface Rider {
   phone: string;
   /** Either the dispatch company ("Gokada", "Fez") or the bike plate ("PHC-412-QA"). */
   company_or_plate?: string;
+  /** What this bike boy usually charges, pre-filled at the till. Absent means "ask each time". */
+  default_fee?: number;
   notes?: string;
   active: boolean;
   /** Tombstone: a rider with deliveries on record is deactivated, never erased. */

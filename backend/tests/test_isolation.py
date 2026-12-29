@@ -1010,6 +1010,87 @@ async def run() -> int:
             (await db.riders.find_one({"_id": rider_id}))["active"] is False,
         )
 
+        # ---------- rider default fee + tombstone ----------
+        res_rider_fee = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": True, "default_fee": "1500.456", "updated_at": ts(),
+        })])
+        check(
+            "a rider's default fee is accepted and rounded to kobo",
+            list(res_rider_fee.values())[0]["status"] == "applied",
+            str(list(res_rider_fee.values())),
+        )
+        stored_fee = (await db.riders.find_one({"_id": rider_id})).get("default_fee")
+        check(
+            "the stored fee is a number the till can add up, not the submitted string",
+            isinstance(stored_fee, float) and stored_fee == 1500.46,
+            repr(stored_fee),
+        )
+        res_rider_fee_junk = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": True, "default_fee": "free if you hurry", "updated_at": ts(),
+        })])
+        check(
+            "a non-numeric default fee is refused rather than stored",
+            list(res_rider_fee_junk.values())[0]["status"] == "conflict",
+            str(list(res_rider_fee_junk.values())),
+        )
+        check(
+            "the refused fee left the working figure intact",
+            (await db.riders.find_one({"_id": rider_id}))["default_fee"] == 1500.46,
+        )
+        res_rider_fee_neg = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": True, "default_fee": -500, "updated_at": ts(),
+        })])
+        check(
+            "a rider cannot be paid a negative fee through the sync payload",
+            (await db.riders.find_one({"_id": rider_id}))["default_fee"] == 0.0,
+            str(list(res_rider_fee_neg.values())),
+        )
+        res_rider_fee_blank = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": True, "default_fee": "", "updated_at": ts(),
+        })])
+        check(
+            'a cleared fee means "ask each time", so the key disappears',
+            "default_fee" not in (await db.riders.find_one({"_id": rider_id})),
+            str(list(res_rider_fee_blank.values())),
+        )
+        res_rider_deleted = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": False, "deleted": True, "updated_at": ts(),
+        })])
+        check(
+            "a never-dispatched rider may be tombstoned",
+            list(res_rider_deleted.values())[0]["status"] == "applied",
+            str(list(res_rider_deleted.values())),
+        )
+        deleted_doc = await db.riders.find_one({"_id": rider_id})
+        check(
+            "the tombstone is a real flag and switches the rider off",
+            deleted_doc["deleted"] is True and deleted_doc["active"] is False,
+            repr(deleted_doc.get("deleted")),
+        )
+        res_rider_deleted_junk = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": False, "deleted": "not really", "updated_at": ts(),
+        })])
+        check(
+            "a junk delete flag still resolves to a plain boolean",
+            (await db.riders.find_one({"_id": rider_id}))["deleted"] is True,
+            str(list(res_rider_deleted_junk.values())),
+        )
+        riders_a_deleted = (await pull(client_a))["riders"]
+        check(
+            "A is told its rider was deleted rather than the row going quiet",
+            any(r["id"] == rider_id and r.get("deleted") is True for r in riders_a_deleted),
+            str([r for r in riders_a_deleted if r["id"] == rider_id]),
+        )
+        res_rider_undeleted = await push(client_a, [event("rider", "update", {
+            **rider_payload, "active": True, "deleted": False, "updated_at": ts(),
+        })])
+        check(
+            "a tombstone is reversible, so a mistaken delete is not a lost roster",
+            list(res_rider_undeleted.values())[0]["status"] == "applied"
+            and (await db.riders.find_one({"_id": rider_id}))["deleted"] is False,
+            str(list(res_rider_undeleted.values())),
+        )
+
         # ---------- cashier dispatch rights ----------
         cashier_login_till = await client.post(
             "/api/auth/login", json={"username": cashier["username"], "password": "StaffPass123"}

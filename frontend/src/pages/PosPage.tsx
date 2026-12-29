@@ -9,6 +9,7 @@ import { useToast } from '../context/ToastContext';
 import { checkoutSale, createCustomer, db, logAudit, wholesalePrice } from '../db/dexie';
 import { amountDue, changeDue, computeTotals, round2, sumMoney } from '../lib/money';
 import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
+import { riderDispatchFee } from '../lib/riders';
 import { ItemImage } from '../components/ItemImage';
 import { Modal } from '../components/Modal';
 import { RiderFormModal } from '../components/RiderModal';
@@ -50,6 +51,8 @@ interface PosSnapshot {
   dueDate: string;
   dispatchFee: string;
   riderId: string;
+  oneOffRiderName: string;
+  oneOffRiderPhone: string;
   deliveryAddress: string;
   podOn: boolean;
   podAmount: string;
@@ -109,6 +112,8 @@ export function PosPage() {
   const [inStockOnly, setInStockOnly] = useState(true);
   const [dispatchFee, setDispatchFee] = useState(() => restored?.dispatchFee ?? '');
   const [riderId, setRiderId] = useState(() => restored?.riderId ?? '');
+  const [oneOffRiderName, setOneOffRiderName] = useState(() => restored?.oneOffRiderName ?? '');
+  const [oneOffRiderPhone, setOneOffRiderPhone] = useState(() => restored?.oneOffRiderPhone ?? '');
   const [deliveryAddress, setDeliveryAddress] = useState(() => restored?.deliveryAddress ?? '');
   const [podOn, setPodOn] = useState(() => restored?.podOn ?? false);
   const [podAmount, setPodAmount] = useState(() => restored?.podAmount ?? '');
@@ -127,8 +132,8 @@ export function PosPage() {
   }, []);
 
   // Idle auto-lock: snapshot the cart so nothing is lost, then require a PIN to resume.
-  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, deliveryAddress, podOn, podAmount, dispatchOverride });
-  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, deliveryAddress, podOn, podAmount, dispatchOverride };
+  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride });
+  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride };
 
   useEffect(() => {
     if (!user) return;
@@ -332,6 +337,12 @@ export function PosPage() {
     }
   }, [customerId, posTypeOverride]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A bike boy who always charges the same amount should not have to name it at every counter.
+  useEffect(() => {
+    if (!selectedRider) return;
+    setDispatchFee(String(riderDispatchFee(selectedRider, settings.dispatch_fee_default)));
+  }, [riderId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The buyer's saved address is where the parcel has to land, so carry it in rather than
   // make the cashier retype it in front of a queue.
   useEffect(() => {
@@ -356,7 +367,7 @@ export function PosPage() {
     });
   }, [priceTier, wholesaleMargin]);
 
-  const dispatchFeeValue = customerBehavior.delivery_required ? round2(Number(dispatchFee) || 0) : 0;
+  const dispatchFeeValue = showDispatch ? round2(Number(dispatchFee) || 0) : 0;
   // Same helper checkoutSale runs, so the preview on screen is the figure that gets persisted.
   const totals = useMemo(
     () => computeTotals(cart, discountType, Number(discountValue) || 0, dispatchFeeValue),
@@ -590,8 +601,8 @@ export function PosPage() {
           ? {
               delivery: {
                 riderId: riderId || undefined,
-                riderName: selectedRider?.name,
-                riderPhone: selectedRider?.phone,
+                riderName: selectedRider?.name ?? (oneOffRiderName.trim() || undefined),
+                riderPhone: selectedRider?.phone ?? (oneOffRiderPhone.trim() || undefined),
                 deliveryAddress: deliveryAddress.trim() || undefined,
                 paymentOnDelivery: podOn,
                 ...(podOn && podAmount.trim() !== '' ? { podAmountDue: round2(Number(podAmount) || 0) } : {}),
@@ -683,6 +694,8 @@ export function PosPage() {
       setCreditMode(false);
       setDispatchFee('');
       setRiderId('');
+      setOneOffRiderName('');
+      setOneOffRiderPhone('');
       setDeliveryAddress('');
       setPodOn(false);
       setPodAmount('');
@@ -958,6 +971,7 @@ export function PosPage() {
                   <option key={rider.id} value={rider.id}>
                     {rider.name}
                     {rider.company_or_plate ? ` · ${rider.company_or_plate}` : ''} · {rider.phone}
+                    {rider.default_fee !== undefined ? ` · ${formatCurrency(rider.default_fee, settings)}` : ''}
                   </option>
                 ))}
               </select>
@@ -969,6 +983,41 @@ export function PosPage() {
                 <Plus className="h-3.5 w-3.5" />
               </button>
             </div>
+            {!riderId && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] uppercase tracking-wide text-slate-400">One-off rider</span>
+                <input
+                  className="input min-w-0 flex-1 !py-1.5 text-sm"
+                  value={oneOffRiderName}
+                  onChange={(e) => setOneOffRiderName(e.target.value)}
+                  placeholder="Name"
+                  aria-label="One-off rider name"
+                />
+                <input
+                  className="input !w-40 !py-1.5 text-sm"
+                  value={oneOffRiderPhone}
+                  onChange={(e) => setOneOffRiderPhone(e.target.value)}
+                  placeholder="WhatsApp number"
+                  inputMode="tel"
+                  aria-label="One-off rider phone"
+                />
+              </div>
+            )}
+            {!customerBehavior.delivery_required && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] uppercase tracking-wide text-slate-400">Dispatch fee</span>
+                <input
+                  className="input !w-28 !py-1.5 text-right text-sm"
+                  type="number"
+                  min={0}
+                  step={0.01}
+                  value={dispatchFee}
+                  onChange={(e) => setDispatchFee(e.target.value)}
+                  placeholder="0"
+                  aria-label="Dispatch fee"
+                />
+              </div>
+            )}
             <input
               className="input !py-1.5 text-sm"
               value={deliveryAddress}

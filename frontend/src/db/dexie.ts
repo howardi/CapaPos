@@ -2394,7 +2394,9 @@ export interface NewRiderInput {
   name: string;
   phone: string;
   company_or_plate?: string;
+  default_fee?: number | string;
   notes?: string;
+  active?: boolean;
   actorId: string;
   actorName?: string;
 }
@@ -2410,8 +2412,11 @@ export async function createRider(input: NewRiderInput): Promise<Rider> {
     name,
     phone,
     ...(input.company_or_plate?.trim() ? { company_or_plate: input.company_or_plate.trim() } : {}),
+    ...(input.default_fee === undefined || input.default_fee === ''
+      ? {}
+      : { default_fee: round2(Number(input.default_fee) || 0) }),
     ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
-    active: true,
+    active: input.active ?? true,
     created_at: ts,
     updated_at: ts,
   };
@@ -2430,12 +2435,15 @@ export async function createRider(input: NewRiderInput): Promise<Rider> {
   return rider;
 }
 
-export type RiderPatch = Partial<Pick<Rider, 'name' | 'phone' | 'company_or_plate' | 'notes' | 'active'>>;
+/** `default_fee: ''` is the form's way of saying "ask him each time" — the key goes away entirely. */
+export type RiderPatch = Partial<
+  Pick<Rider, 'name' | 'phone' | 'company_or_plate' | 'notes' | 'active'>
+> & { default_fee?: number | '' };
 
 /**
- * Riders are never deleted, only switched off: a delivery already out with a bike boy is proof
- * of who was holding the stock, and the Deliveries tab needs to resolve that name after he is
- * gone from the picker.
+ * Retiring a rider is the everyday switch: a delivery already out with a bike boy is proof of who
+ * was holding the stock, and the Deliveries tab reads that snapshot off the sale. A rider who has
+ * never carried anything may be removed outright — see `deleteRider`.
  */
 export async function updateRider(
   riderId: string,
@@ -2447,9 +2455,12 @@ export async function updateRider(
   await db.transaction('rw', [db.riders, db.audit_logs, db.sync_queue], async () => {
     const current = await db.riders.get(riderId);
     if (!current) throw new UchPosError('Rider not found');
-    rider = { ...current, ...patch, id: current.id, updated_at: nowIso() };
+    const { default_fee: feePatch, ...fields } = patch;
+    rider = { ...current, ...fields, id: current.id, updated_at: nowIso() };
     if (!rider.name.trim()) throw new UchPosError('Rider name is required');
     if (!rider.phone.trim()) throw new UchPosError('Rider phone number is required');
+    if (feePatch === '') delete rider.default_fee;
+    else if (feePatch !== undefined) rider.default_fee = round2(Number(feePatch) || 0);
     await db.riders.put(rider);
     await enqueue('rider', 'update', { ...rider });
     await logAudit({
@@ -2463,6 +2474,41 @@ export async function updateRider(
     });
   });
   return rider;
+}
+
+/**
+ * Removes a rider who has never carried a parcel. One still holding store cash is refused: the
+ * till has to be able to show who owes what until that money is settled.
+ */
+export async function deleteRider(
+  riderId: string,
+  actorId: string,
+  actorName: string,
+  unsettledHolds = 0,
+): Promise<void> {
+  await db.transaction('rw', [db.riders, db.audit_logs, db.sync_queue], async () => {
+    const current = await db.riders.get(riderId);
+    if (!current) throw new UchPosError('Rider not found');
+    if (unsettledHolds > 0) {
+      throw new UchPosError(
+        `${current.name} is still holding ${unsettledHolds} unsettled delivery payment${
+          unsettledHolds === 1 ? '' : 's'
+        }. Settle it first, or retire him instead.`,
+      );
+    }
+    const tombstone: Rider = { ...current, deleted: true, active: false, updated_at: nowIso() };
+    await db.riders.put(tombstone);
+    await enqueue('rider', 'update', { ...tombstone });
+    await logAudit({
+      action: 'rider_deleted',
+      entity_type: 'rider',
+      entity_id: riderId,
+      before: { name: current.name, phone: current.phone, active: current.active },
+      after: { name: tombstone.name, phone: tombstone.phone, active: false, deleted: true },
+      actorId,
+      actorName,
+    });
+  });
 }
 
 export function poTotalCost(items: PurchaseOrderItem[], shippingOtherCost: number): number {

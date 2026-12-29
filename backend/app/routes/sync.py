@@ -1284,7 +1284,16 @@ async def _apply_rider(
         "company_or_plate": str(payload.get("company_or_plate") or "")[:120],
         "notes": str(payload.get("notes") or "")[:1000],
         "active": bool(payload.get("active", True)),
+        "deleted": bool(payload.get("deleted")),
     }
+    fee = payload.get("default_fee")
+    if fee is None or fee == "":
+        payload.pop("default_fee", None)
+    else:
+        try:
+            payload["default_fee"] = max(0.0, round(float(fee), 2))
+        except (TypeError, ValueError):
+            return _conflict(event.client_event_id, "Rider default fee must be a number")
     result, _ = await _apply_staleness_upsert(
         db, event, payload, await resolve_tenant_id(db, user), "riders"
     )

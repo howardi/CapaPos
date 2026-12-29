@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Banknote, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Truck, X } from 'lucide-react';
-import { db, returnSale, updateRider, updateSaleDelivery, type RestockSpec } from '../db/dexie';
+import { Banknote, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Trash2, Truck, X } from 'lucide-react';
+import { db, deleteRider, returnSale, updateRider, updateSaleDelivery, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
+import { canDeleteRider, sortRiders } from '../lib/riders';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
@@ -334,6 +335,7 @@ function DeliveriesTab() {
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState<Sale | null>(null);
   const [showRiders, setShowRiders] = useState(false);
+  const [addingRider, setAddingRider] = useState(false);
 
   const deliveries = useLiveQuery(
     async () => (await db.sales.orderBy('created_at').reverse().toArray()).filter((sale) => Boolean(sale.delivery_status)),
@@ -341,6 +343,8 @@ function DeliveriesTab() {
     [] as Sale[],
   );
   const riders = useLiveQuery(() => db.riders.toArray(), [], [] as Rider[]);
+  const directory = useMemo(() => sortRiders(riders.filter((rider) => !rider.deleted)), [riders]);
+  const activeCount = useMemo(() => directory.filter((rider) => rider.active).length, [directory]);
   const customerPhones = useLiveQuery(
     async () => {
       const byId: Record<string, string> = {};
@@ -367,6 +371,17 @@ function DeliveriesTab() {
   }, [deliveries]);
   const moneyOnTheRoad = Object.values(riderHolds).reduce((sum, hold) => sum + hold.amount, 0);
   const awaitingDispatch = deliveries.filter((sale) => sale.delivery_status === 'pending_dispatch').length;
+
+  // Parcels a bike boy has already carried. One with history is retired rather than deleted — the
+  // deliveries list is the store's proof of who took what, and the rider's name has to survive it.
+  const riderHistory = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const sale of deliveries) {
+      if (!sale.rider_id) continue;
+      counts[sale.rider_id] = (counts[sale.rider_id] ?? 0) + 1;
+    }
+    return counts;
+  }, [deliveries]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -471,18 +486,62 @@ function DeliveriesTab() {
     );
   };
 
-  if (deliveries.length === 0) {
-    return (
-      <EmptyState
-        icon={Bike}
-        title="No deliveries tracked yet"
-        description="Turn on Requires Dispatch Rider at the till — or sell to an Online / Waybill Order customer — and the parcel shows up here until it is delivered and the rider's cash is back."
-      />
-    );
+  function openDirectory(withForm: boolean) {
+    setAddingRider(withForm);
+    setShowRiders(true);
+  }
+
+  function closeDirectory() {
+    setAddingRider(false);
+    setShowRiders(false);
   }
 
   return (
     <div className="card">
+      <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+            directory.length ? 'bg-emerald-500/15 text-emerald-300' : 'bg-navy-800 text-slate-400'
+          }`}
+          title="Riders saved on this device, offline"
+        >
+          <Bike className="h-3.5 w-3.5" />
+          {directory.length} Rider{directory.length === 1 ? '' : 's'}
+        </span>
+        {directory.length > 0 && (
+          <span className="text-[11px] text-slate-500">
+            {activeCount} active{activeCount < directory.length ? ` · ${directory.length - activeCount} retired` : ''}
+          </span>
+        )}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {isManager && (
+            <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => openDirectory(true)}>
+              <Plus className="h-3.5 w-3.5" /> Add Rider
+            </button>
+          )}
+          <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => openDirectory(false)}>
+            <Settings2 className="h-3.5 w-3.5" /> Manage Riders
+          </button>
+        </div>
+      </div>
+
+      {deliveries.length === 0 ? (
+        <div className="p-3">
+          <EmptyState
+            icon={Bike}
+            title="No deliveries tracked yet"
+            description="Turn on Requires Dispatch Rider at the till — or sell to an Online / Waybill Order customer — and the parcel shows up here until it is delivered and the rider's cash is back."
+            action={
+              isManager ? (
+                <button className="btn-primary" onClick={() => openDirectory(true)}>
+                  <Plus className="h-4 w-4" /> Add your first rider
+                </button>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : (
+        <>
       <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 p-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {DELIVERY_FILTERS.map((filter) => (
@@ -508,7 +567,7 @@ function DeliveriesTab() {
           >
             <option value="all">All riders</option>
             <option value="unassigned">Unassigned</option>
-            {riders.map((rider) => (
+            {directory.map((rider) => (
               <option key={rider.id} value={rider.id}>
                 {rider.name}
                 {rider.active ? '' : ' (retired)'}
@@ -525,9 +584,6 @@ function DeliveriesTab() {
             title="Parcels whose rider is still holding store cash"
           >
             <Banknote className="h-3.5 w-3.5" /> POD Unsettled
-          </button>
-          <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setShowRiders(true)}>
-            <Settings2 className="h-3.5 w-3.5" /> Manage Riders
           </button>
         </div>
       </div>
@@ -712,9 +768,19 @@ function DeliveriesTab() {
           </div>
         )}
       />
+        </>
+      )}
 
       {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
-      <RidersModal open={showRiders} onClose={() => setShowRiders(false)} holds={riderHolds} />
+      <RidersModal
+        open={showRiders}
+        onClose={closeDirectory}
+        holds={riderHolds}
+        history={riderHistory}
+        adding={addingRider}
+        setAdding={setAddingRider}
+        canWrite={isManager}
+      />
     </div>
   );
 }
@@ -728,18 +794,26 @@ function RidersModal({
   open,
   onClose,
   holds,
+  history,
+  adding,
+  setAdding,
+  canWrite,
 }: {
   open: boolean;
   onClose: () => void;
   holds: Record<string, { count: number; amount: number }>;
+  history: Record<string, number>;
+  adding: boolean;
+  setAdding: (value: boolean) => void;
+  canWrite: boolean;
 }) {
   const { user, settings } = useAuth();
   const { toast } = useToast();
-  const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Rider | null>(null);
+  const [confirming, setConfirming] = useState<Rider | null>(null);
 
   const riders = useLiveQuery(
-    async () => (await db.riders.toArray()).sort((a, b) => a.name.localeCompare(b.name)),
+    async () => sortRiders((await db.riders.toArray()).filter((rider) => !rider.deleted)),
     [],
     [] as Rider[],
   );
@@ -753,20 +827,34 @@ function RidersModal({
     }
   }
 
+  async function remove(rider: Rider) {
+    try {
+      await deleteRider(rider.id, user!.id, user!.display_name, holds[rider.id]?.count ?? 0);
+      setConfirming(null);
+      toast('success', `${rider.name} removed from the roster`);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not delete that rider');
+    }
+  }
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="Dispatch riders"
+      title={`Dispatch riders (${riders.length})`}
       wide
       footer={
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-slate-500">
-            Retiring a rider keeps every delivery he already carried.
+            {canWrite
+              ? 'Retiring a rider keeps every delivery he already carried. Deleting is only for one who never went out.'
+              : 'The roster is read-only here — an owner or manager keeps it.'}
           </span>
-          <button className="btn-primary" onClick={() => setAdding(true)}>
-            <Plus className="h-4 w-4" /> Add rider
-          </button>
+          {canWrite && (
+            <button className="btn-primary" onClick={() => setAdding(true)}>
+              <Plus className="h-4 w-4" /> Add rider
+            </button>
+          )}
         </div>
       }
     >
@@ -778,17 +866,23 @@ function RidersModal({
         <ul className="space-y-2">
           {riders.map((rider) => {
             const hold = holds[rider.id];
+            const deletable = canWrite && canDeleteRider(history[rider.id] ?? 0);
             return (
               <li
                 key={rider.id}
                 className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-700 bg-navy-800/60 p-2.5"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-semibold text-slate-100">{rider.name}</span>
                     <span className={`badge ${rider.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-500/15 text-slate-400'}`}>
                       {rider.active ? 'Active' : 'Retired'}
                     </span>
+                    {rider.default_fee !== undefined && (
+                      <span className="badge bg-navy-700 text-slate-300">
+                        Fee {formatCurrency(rider.default_fee, settings)}
+                      </span>
+                    )}
                     {hold && (
                       <span className="badge bg-amber-500/15 text-amber-300">
                         {hold.count} · {formatCurrency(hold.amount, settings)}
@@ -801,17 +895,45 @@ function RidersModal({
                     {rider.notes ? ` — ${rider.notes}` : ''}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setEditing(rider)}>
-                    Edit
-                  </button>
-                  <button
-                    className={`btn-secondary !px-3 !py-1.5 text-xs ${rider.active ? '!text-red-300' : '!text-emerald-300'}`}
-                    onClick={() => toggleActive(rider)}
-                  >
-                    {rider.active ? 'Retire' : 'Restore'}
-                  </button>
-                </div>
+                {canWrite && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setEditing(rider)}>
+                      Edit
+                    </button>
+                    <button
+                      className={`btn-secondary !px-3 !py-1.5 text-xs ${rider.active ? '!text-red-300' : '!text-emerald-300'}`}
+                      onClick={() => toggleActive(rider)}
+                    >
+                      {rider.active ? 'Retire' : 'Restore'}
+                    </button>
+                    {deletable &&
+                      (confirming?.id === rider.id ? (
+                        <>
+                          <span className="text-[11px] text-slate-400">Delete him?</span>
+                          <button
+                            className="btn-secondary !px-3 !py-1.5 text-xs !text-red-300"
+                            onClick={() => remove(rider)}
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            className="btn-secondary !px-3 !py-1.5 text-xs"
+                            onClick={() => setConfirming(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          className="btn-secondary !px-3 !py-1.5 text-xs !text-red-300"
+                          onClick={() => setConfirming(rider)}
+                          title="Never carried a parcel, so nothing is lost by removing him"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </button>
+                      ))}
+                  </div>
+                )}
               </li>
             );
           })}

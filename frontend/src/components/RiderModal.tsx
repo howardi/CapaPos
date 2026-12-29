@@ -22,7 +22,9 @@ export function RiderFormModal({ open, onClose, rider, onSaved }: RiderFormModal
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [companyOrPlate, setCompanyOrPlate] = useState('');
+  const [defaultFee, setDefaultFee] = useState('');
   const [notes, setNotes] = useState('');
+  const [active, setActive] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,7 +33,9 @@ export function RiderFormModal({ open, onClose, rider, onSaved }: RiderFormModal
     setName(rider?.name ?? '');
     setPhone(rider?.phone ?? '');
     setCompanyOrPlate(rider?.company_or_plate ?? '');
+    setDefaultFee(rider?.default_fee === undefined ? '' : String(rider.default_fee));
     setNotes(rider?.notes ?? '');
+    setActive(rider?.active ?? true);
     setError(null);
     setBusy(false);
   }, [open, rider]);
@@ -40,17 +44,24 @@ export function RiderFormModal({ open, onClose, rider, onSaved }: RiderFormModal
     if (!user) return;
     setBusy(true);
     setError(null);
+    const fee = defaultFee.trim() === '' ? undefined : Number(defaultFee);
+    if (fee !== undefined && !Number.isFinite(fee)) {
+      setError('Default fee has to be a number, or leave it blank to ask each time');
+      setBusy(false);
+      return;
+    }
+    const fields = {
+      name,
+      phone,
+      company_or_plate: companyOrPlate,
+      default_fee: fee ?? ('' as const),
+      notes,
+      active,
+    };
     try {
       const saved = rider
-        ? await updateRider(rider.id, { name, phone, company_or_plate: companyOrPlate, notes }, user.id, user.display_name)
-        : await createRider({
-            name,
-            phone,
-            company_or_plate: companyOrPlate,
-            notes,
-            actorId: user.id,
-            actorName: user.display_name,
-          });
+        ? await updateRider(rider.id, fields, user.id, user.display_name)
+        : await createRider({ ...fields, actorId: user.id, actorName: user.display_name });
       onSaved?.(saved);
       onClose();
     } catch (err) {
@@ -121,6 +132,22 @@ export function RiderFormModal({ open, onClose, rider, onSaved }: RiderFormModal
           />
         </div>
         <div>
+          <label className="label" htmlFor="rider-fee">
+            Default dispatch fee
+          </label>
+          <input
+            id="rider-fee"
+            className="input"
+            value={defaultFee}
+            onChange={(e) => setDefaultFee(e.target.value)}
+            placeholder="Leave blank to ask each time"
+            inputMode="decimal"
+          />
+          <p className="mt-1 text-[11px] text-slate-500">
+            What this bike boy usually charges. The POS till pre-fills it the moment you pick him.
+          </p>
+        </div>
+        <div>
           <label className="label" htmlFor="rider-notes">
             Notes
           </label>
@@ -132,6 +159,21 @@ export function RiderFormModal({ open, onClose, rider, onSaved }: RiderFormModal
             placeholder="Only available mornings, drops at the junction…"
           />
         </div>
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-navy-700 bg-navy-800/60 p-2.5">
+          <span className="min-w-0">
+            <span className="block text-xs font-medium text-slate-200">Active</span>
+            <span className="block text-[11px] text-slate-500">
+              Off keeps him off the POS picker but on every parcel he already carried.
+            </span>
+          </span>
+          <input
+            id="rider-active"
+            type="checkbox"
+            className="h-4 w-4 shrink-0 accent-emerald-500"
+            checked={active}
+            onChange={(e) => setActive(e.target.checked)}
+          />
+        </label>
         {error && <p className="text-xs text-red-300">{error}</p>}
       </div>
     </Modal>
