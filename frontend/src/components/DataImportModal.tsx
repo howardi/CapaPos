@@ -539,7 +539,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                 className={`badge ${sourceTab === 'link' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-navy-700 text-slate-400'}`}
                 onClick={() => setSourceTab('link')}
               >
-                <Link2 className="mr-1 inline h-3 w-3" /> Google Sheet link
+                <Link2 className="mr-1 inline h-3 w-3" /> Google Sheet URL
               </button>
               <button
                 className={`badge ${sourceTab === 'paste' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-navy-700 text-slate-400'}`}
@@ -594,10 +594,13 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                   placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=0"
                   value={sheetUrl}
                   onChange={(e) => setSheetUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !busy && !offline && sheetUrl.trim() !== '') void onUrl();
+                  }}
                 />
                 <p className="text-xs text-slate-500">
-                  Share links and published CSV URLs both work — the tab picker handles multi-tab sheets.
-                  The sheet must be shared as “Anyone with the link → Viewer”.
+                  Set sharing to “Anyone with the link can view”. Every tab of the sheet is read in one go,
+                  so the tab picker and Import All Sheets work exactly as they do for an uploaded file.
                 </p>
                 <button
                   className="btn-primary"
@@ -605,7 +608,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                   onClick={() => void onUrl()}
                 >
                   {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-                  Fetch sheet
+                  {busy ? 'Loading sheet…' : 'Load Sheet'}
                 </button>
                 {offline && (
                   <p className="text-xs text-amber-300">

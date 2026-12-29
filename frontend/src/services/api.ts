@@ -1,4 +1,3 @@
-import type { ParsedTab } from '../lib/dataImport';
 import type {
   AuthUser,
   BillingTransaction,
@@ -69,7 +68,13 @@ export function setRefreshHandler(handler: (() => Promise<boolean>) | null): voi
   authStore.refreshSession = handler;
 }
 
-async function sendRequest<T>(path: string, options: RequestInit, timeoutMs: number, canRefresh: boolean): Promise<T> {
+async function sendRequest<T>(
+  path: string,
+  options: RequestInit,
+  timeoutMs: number,
+  canRefresh: boolean,
+  binary = false,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -84,7 +89,7 @@ async function sendRequest<T>(path: string, options: RequestInit, timeoutMs: num
     });
     if (response.status === 401) {
       if (canRefresh && authStore.refreshSession && (await authStore.refreshSession())) {
-        return sendRequest<T>(path, options, timeoutMs, false);
+        return sendRequest<T>(path, options, timeoutMs, false, binary);
       }
       authStore.onUnauthorized();
       throw new ApiError(401, 'Session expired. Please log in again.');
@@ -100,7 +105,7 @@ async function sendRequest<T>(path: string, options: RequestInit, timeoutMs: num
       }
       throw new ApiError(response.status, detail);
     }
-    return (await response.json()) as T;
+    return (binary ? await response.arrayBuffer() : await response.json()) as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -112,8 +117,8 @@ async function sendRequest<T>(path: string, options: RequestInit, timeoutMs: num
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 15000): Promise<T> {
-  return sendRequest<T>(path, options, timeoutMs, true);
+async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 15000, binary = false): Promise<T> {
+  return sendRequest<T>(path, options, timeoutMs, true, binary);
 }
 
 /** The auth endpoints themselves: a 401 there is the answer, not a token worth renewing. */
@@ -255,15 +260,17 @@ export const api = {
   },
 
   /**
-   * Reads a shared sheet through the server, which Google's CSV endpoints cannot answer to a
-   * browser directly because they send no CORS headers.
+   * Reads a shared spreadsheet through the server and hands back the .xlsx bytes. Google's export
+   * endpoints send no CORS headers, so a browser cannot read a sheet itself, and a whole workbook
+   * is what lets the import wizard offer every tab of it in one pass.
    */
-  googleSheetsFetch(url: string): Promise<ParsedTab[]> {
-    return request<{ tabs: ParsedTab[] }>(
+  googleSheetsFetch(url: string): Promise<ArrayBuffer> {
+    return request<ArrayBuffer>(
       '/api/integrations/sheets/fetch',
       { method: 'POST', body: JSON.stringify({ url }) },
-      30000,
-    ).then((result) => result.tabs);
+      20000,
+      true,
+    );
   },
 
   billingPlans(): Promise<SubscriptionSnapshot> {

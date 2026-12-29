@@ -1,5 +1,3 @@
-import csv
-import io
 import json
 import logging
 import re
@@ -7,11 +5,11 @@ import time
 import uuid
 from html import escape
 from typing import Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 
 from ..config import get_settings
@@ -25,9 +23,25 @@ router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
-# The share-link proxy only ever talks to Google. Without this allow-list a caller
-# could point the endpoint at an internal address and use the server as a proxy.
-SHEET_FETCH_HOSTS = {"docs.google.com", "sheets.google.com", "content.google.com"}
+# The share-link proxy only ever dials docs.google.com, and a caller supplies nothing but
+# the document id extracted below. Without that the endpoint is an internal-network proxy.
+SHEET_FETCH_HOST = "docs.google.com"
+
+# Google's export endpoint answers some requests with a redirect onto its own download
+# hosts, so the guard on the *final* URL is a domain suffix instead of one hostname.
+GOOGLE_DOWNLOAD_SUFFIXES = (".google.com", ".googleusercontent.com")
+
+SHEET_FETCH_TIMEOUT = 15.0
+SHEET_FETCH_MAX_BYTES = 10 * 1024 * 1024
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+TOO_LARGE_DETAIL = (
+    "That workbook is over 10 MB, which is all this endpoint fetches. Download the file from "
+    "Google and upload it instead."
+)
+
+# Sheet ids are 44 characters. The floor is what turns `spreadsheets/d/x` from a wasted
+# round trip into an immediate 400. `u/<n>` is the multi-account Google puts in its links.
+SHEET_PATH_RE = re.compile(r"^/spreadsheets/(?:u/\d+/)?d/([A-Za-z0-9_-]{20,})(?:/.*)?$")
 
 # OAuth state registry: only used to validate the redirect round-trip. The OAuth
 # token itself is stored in a private server-side collection (db.google_token)
@@ -135,52 +149,34 @@ async def _linked_sheet_id(db, tenant_id: str, requested: str | None) -> str:
     return sheet_id
 
 
-def _google_csv_url(raw_url: str) -> str | None:
+def _google_sheet_id(raw_url: str) -> str | None:
     """
-    Turn any Google Sheets address (share/edit/direct link) into a CSV export URL on an
-    allowed host, or None when it is not a sheet link. Returning None is what keeps the
-    proxy from ever being asked for a host outside SHEET_FETCH_HOSTS.
+    The document id inside a Google Sheets address, or None for anything else. Share links,
+    /edit and /export addresses and published links all carry the id in the same place, and
+    every request this module later makes is rebuilt from that id alone — never from the
+    string the caller sent. That is what keeps a host, a port, credentials or a path out of
+    the outbound request.
     """
-    value = raw_url.strip()
+    value = (raw_url or "").strip()
     if not value:
         return None
-    parsed = urlparse(value if re.match(r"^https?://", value, re.I) else f"https://{value}")
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in SHEET_FETCH_HOSTS:
+    try:
+        parsed = urlparse(value)
+    except ValueError:
         return None
-    match = re.search(r"spreadsheets/d/([a-zA-Z0-9_-]+)", parsed.path)
-    if not match:
-        # Already a CSV export endpoint on an allowed host — pass it through untouched.
-        return value if re.search(r"format=csv|out:csv|output=csv", parsed.query + parsed.path, re.I) else None
-    gid = re.search(r"(?:^|[&#?])gid=([0-9]+)", f"{parsed.fragment}&{parsed.query}")
-    query = {"format": "csv", "gid": gid.group(1) if gid else "0"}
-    return f"https://docs.google.com/spreadsheets/d/{match.group(1)}/export?{urlencode(query)}"
+    if parsed.scheme != "https" or parsed.netloc != SHEET_FETCH_HOST:
+        return None
+    match = SHEET_PATH_RE.match(parsed.path)
+    return match.group(1) if match else None
 
 
-def _csv_tabs(text: str, name: str) -> list[dict[str, Any]]:
-    """Parse one CSV body into the {name, headers, rows} shape the import wizard expects."""
-    records = [row for row in csv.reader(io.StringIO(text, newline="")) if any(str(c).strip() for c in row)]
-    if len(records) < 2:
-        return []
-    headers = [str(h).strip().lower() for h in records[0]]
-    rows: list[list[str]] = []
-    for raw in records[1:]:
-        row = [""] * len(headers)
-        for i, value in enumerate(raw[: len(headers)]):
-            row[i] = "" if value is None else str(value).strip()
-        if any(row):
-            rows.append(row)
-    if not rows:
-        return []
-    return [{"name": name, "headers": headers, "rows": rows}]
-
-
-def _sheet_name_from(body: httpx.Response, fallback: str) -> str:
-    disposition = body.headers.get("content-disposition", "")
-    match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', disposition, re.I)
-    if not match:
-        return fallback
-    name = match.group(1).strip().rsplit(".", 1)[0]
-    return name[:60] or fallback
+def _is_google_host(hostname: str | None) -> bool:
+    """
+    Label-aware suffix test for the URL a redirect landed on: `content-sheets.google.com`
+    passes, `docs.google.com.evil.com` does not.
+    """
+    host = (hostname or "").lower().rstrip(".")
+    return any(host == suffix[1:] or host.endswith(suffix) for suffix in GOOGLE_DOWNLOAD_SUFFIXES)
 
 
 async def _build_export_tabs(db, user: dict[str, Any], tenant_id: str) -> list[tuple[str, list[list[Any]]]]:
@@ -494,60 +490,75 @@ async def google_sheets_import(
 async def sheets_fetch(
     body: SheetFetchRequest,
     user: dict[str, Any] = Depends(require_roles("store_manager", "owner_admin")),
-) -> dict:
+) -> Response:
     """
-    Server-side read of a link-shared sheet. Google's CSV endpoints send no CORS
-    headers, so a browser cannot fetch them directly and the PWA has to come here.
+    Server-side read of a link-shared spreadsheet, answered with the .xlsx bytes. Google's
+    export endpoints send no CORS headers, so a browser cannot fetch one itself and the PWA
+    has to come here. A workbook rather than one tab of text is the point: the client hands
+    these bytes to the same parser an uploaded file takes, so a multi-tab sheet arrives with
+    every tab and needs no extra round trip per sheet.
     """
-    target = _google_csv_url(body.url)
-    if not target:
+    sheet_id = _google_sheet_id(body.url)
+    if not sheet_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="That is not a Google Sheets link. Copy the address from the browser bar of the sheet.",
+            detail="That is not a Google Sheets link. Copy the address from the browser bar of "
+            "the sheet — it looks like https://docs.google.com/spreadsheets/d/…",
         )
+    not_shared = (
+        "Google would not open that sheet. Make sure the Google Sheet is set to "
+        "'Anyone with the link can view', then try again."
+    )
     try:
         # trust_env=False: a malformed NO_PROXY/HTTP_PROXY on the host would otherwise turn
-        # this into a 500, and a proxy has no business sitting between us and Google's CSV.
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True, trust_env=False) as client:
-            response = await client.get(target)
+        # this into a 500, and a proxy has no business sitting between us and Google.
+        async with httpx.AsyncClient(
+            timeout=SHEET_FETCH_TIMEOUT, follow_redirects=True, trust_env=False
+        ) as client:
+            async with client.stream(
+                "GET", f"https://{SHEET_FETCH_HOST}/spreadsheets/d/{sheet_id}/export?format=xlsx"
+            ) as response:
+                # A redirect that leaves Google would turn this endpoint into an open proxy.
+                if not _is_google_host(urlparse(str(response.url)).hostname):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="That link leaves Google, so it cannot be read here.",
+                    )
+                if response.status_code in (401, 403):
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=not_shared)
+                if response.status_code == 404:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="There is no sheet at that address. Check the link points at a spreadsheet.",
+                    )
+                if response.status_code >= 300:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=f"Google answered {response.status_code} for that sheet.",
+                    )
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > SHEET_FETCH_MAX_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=TOO_LARGE_DETAIL
+                    )
+                chunks: list[bytes] = []
+                received = 0
+                async for chunk in response.aiter_bytes():
+                    received += len(chunk)
+                    if received > SHEET_FETCH_MAX_BYTES:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=TOO_LARGE_DETAIL
+                        )
+                    chunks.append(chunk)
     except httpx.HTTPError as exc:
         logger.warning("Google sheet fetch failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not reach Google right now. Check your connection and try again.",
         )
-    # A redirect that leaves the allow-list would turn this endpoint into an open proxy.
-    if urlparse(str(response.url)).hostname not in SHEET_FETCH_HOSTS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="That link leaves Google, so it cannot be read here.",
-        )
-    if response.status_code == 401:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Google refused the request. On the sheet click Share → Anyone with the link → Viewer, then try again.",
-        )
-    if response.status_code == 404:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No sheet at that address. Check the link — it must point at one tab of one spreadsheet.",
-        )
-    if response.status_code >= 300:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Google answered {response.status_code} for that sheet.",
-        )
-    text = response.text
-    if text.lstrip()[:1] == "<":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Google returned a sign-in page instead of data. On the sheet click "
-            "Share → Anyone with the link → Viewer, then try again.",
-        )
-    tabs = _csv_tabs(text, _sheet_name_from(response, "Sheet 1"))
-    if not tabs:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="That sheet has no rows under the header. Share a link to one tab of the sheet.",
-        )
-    return {"tabs": tabs}
+    workbook = b"".join(chunks)
+    # A sheet Google will not hand over comes back as HTML, and an .xlsx is a zip: PK is the
+    # only honest way to tell the two apart before the client tries to parse it.
+    if not workbook.startswith(b"PK"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=not_shared)
+    return Response(content=workbook, media_type=XLSX_MEDIA_TYPE, headers={"cache-control": "no-store"})

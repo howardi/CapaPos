@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as XLSX from 'xlsx';
 import {
   ACCESSORY_COLUMNS,
   DEVICE_COLUMNS,
@@ -15,6 +16,8 @@ import {
   buildRows,
   detectHeaderRow,
   detectKind,
+  fetchGoogleSheetTabs,
+  googleSheetId,
   planSheets,
   readFileTabs,
   readPastedTabs,
@@ -580,6 +583,114 @@ describe('paste from Google Sheets or Excel', () => {
     expect(readPastedTabs('   \n\n  ')).toEqual([]);
   });
 });
+
+/* ------------------------------- google sheet links ------------------------------- */
+
+const SHEET_ID = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+
+describe('google sheet link validation', () => {
+  it('reads the document id out of every address shape Google hands out', () => {
+    const forms = [
+      `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit?usp=sharing`,
+      `https://docs.google.com/spreadsheets/d/${SHEET_ID}`,
+      `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit#gid=1234567890`,
+      `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=csv`,
+      `https://docs.google.com/spreadsheets/d/${SHEET_ID}/htmlview`,
+      `https://docs.google.com/spreadsheets/u/1/d/${SHEET_ID}/edit?usp=drivesdk`,
+      '  https://docs.google.com/spreadsheets/d/' + SHEET_ID + '/edit?usp=drivesdk\n',
+    ];
+    for (const form of forms) expect(googleSheetId(form)).toBe(SHEET_ID);
+  });
+
+  it('refuses every address that is not a Google spreadsheet', () => {
+    const refused = [
+      'http://169.254.169.254/latest/meta-data',
+      `http://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`,
+      `https://docs.google.com.evil.com/spreadsheets/d/${SHEET_ID}/edit`,
+      `https://notdocs.google.com/spreadsheets/d/${SHEET_ID}/edit`,
+      `https://evil.com/spreadsheets/d/${SHEET_ID}/edit`,
+      'https://127.0.0.1:8000/spreadsheets/d/' + SHEET_ID,
+      `https://[::1]/spreadsheets/d/${SHEET_ID}`,
+      `https://docs.google.com/document/d/${SHEET_ID}/edit`,
+      `https://docs.google.com/spreadsheets/u/1/view/${SHEET_ID}`,
+      'https://docs.google.com/spreadsheets/d/shortid/edit',
+      `https://docs.google.com/spreadsheets/d/${SHEET_ID}../../etc/passwd`,
+      'not a link at all',
+      '',
+      '   ',
+    ];
+    for (const address of refused) expect(googleSheetId(address), address).toBeNull();
+  });
+
+  it('never sends a refused address to the network', async () => {
+    const proxy = vi.fn(async () => workbookBuffer());
+    await expect(fetchGoogleSheetTabs('http://169.254.169.254/latest/meta-data', proxy)).rejects.toThrow(
+      /not a Google Sheets link/i,
+    );
+    expect(proxy).not.toHaveBeenCalled();
+  });
+
+  it('arrives as the whole workbook, so every tab is importable in one run', async () => {
+    const proxy = vi.fn(async (url: string) => {
+      expect(url).toBe(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`);
+      return workbookBuffer();
+    });
+    const tabs = await fetchGoogleSheetTabs(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`, proxy);
+    expect(tabs.map((t) => t.name)).toEqual(['Phones', 'Accessories']);
+    const plans = planSheets(tabs, emptyCorpus);
+    expect(plans.map((p) => [p.kind, p.tab.rows.length])).toEqual([
+      ['inventory', 1],
+      ['accessory', 1],
+    ]);
+    expect(plans[0].rows[0].rowType).toBe('device');
+    expect(plans[0].rows[0].sheet).toBe('Phones');
+    expect(plans[1].rows[0].sheet).toBe('Accessories');
+  });
+
+  it('passes the server reason for a private sheet straight through', async () => {
+    const proxy = vi.fn(async () => {
+      throw new Error("Google would not open that sheet. Make sure the Google Sheet is set to 'Anyone with the link can view', then try again.");
+    });
+    await expect(fetchGoogleSheetTabs(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`, proxy)).rejects.toThrow(
+      /Anyone with the link can view/,
+    );
+  });
+
+  it('says so when the workbook has no rows under the headers', async () => {
+    const empty = XLSX.write(
+      (() => {
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Item name', 'Buy price']]), 'Blank');
+        return wb;
+      })(),
+      { type: 'array', bookType: 'xlsx' },
+    ) as ArrayBuffer;
+    await expect(fetchGoogleSheetTabs(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`, async () => empty)).rejects.toThrow(
+      /no rows under the header/i,
+    );
+  });
+});
+
+function workbookBuffer(): ArrayBuffer {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([
+      ['Item name', 'IMEI 1', 'Buy price', 'Sell price'],
+      ['iPhone 15', '356789012345678', 450000, 520000],
+    ]),
+    'Phones',
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([
+      ['Item name', 'SKU', 'Buy price', 'Quantity'],
+      ['USB-C cable', 'ACC-0002', 800, 120],
+    ]),
+    'Accessories',
+  );
+  return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+}
 
 /* -------------------------------- import all sheets -------------------------------- */
 

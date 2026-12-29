@@ -47,6 +47,12 @@ import httpx  # noqa: E402
 
 from app.db import connect, disconnect, ensure_indexes, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.routes.integrations import (  # noqa: E402
+    SHEET_FETCH_MAX_BYTES,
+    SHEET_FETCH_TIMEOUT,
+    _google_sheet_id,
+    _is_google_host,
+)
 from app.seed import seed_admin  # noqa: E402
 from app.security import LOGIN_MAX_ATTEMPTS, hash_password, verify_password  # noqa: E402
 
@@ -56,6 +62,9 @@ FAIL = 0
 SHARED_SKU = "ISO-CHG-01"
 SHARED_BARCODE = "8801234500012"
 SHARED_IMEI = "999999999999901"
+# A well-formed sheet id (Google's are 44 characters), used only to prove what the proxy
+# accepts and what it refuses — no request for it ever leaves the test process.
+SHEET_ID = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
 # A real 1×1 WebP, which is what the client actually sends after squeezing a photo to 160px.
 TINY_WEBP = "data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAQAcJaQAA3AA/v89AAAA"
 
@@ -1231,12 +1240,78 @@ async def run() -> int:
             all(a["id"] != open_a for a in (await pull(client_b))["credit_accounts"]),
         )
 
+        # The proxy builds its one outbound URL from the id it extracts, never from the string it
+        # was sent, so these assert the guard itself rather than only the endpoint's answer.
+        refused_links = [
+            "http://169.254.169.254/latest/meta-data",
+            f"http://docs.google.com/spreadsheets/d/{SHEET_ID}/edit",
+            f"https://docs.google.com.evil.com/spreadsheets/d/{SHEET_ID}/edit",
+            f"https://notdocs.google.com/spreadsheets/d/{SHEET_ID}/edit",
+            f"https://evil.com/spreadsheets/d/{SHEET_ID}/edit",
+            f"https://127.0.0.1:8000/spreadsheets/d/{SHEET_ID}",
+            f"https://[::1]/spreadsheets/d/{SHEET_ID}",
+            f"https://user:pw@docs.google.com/spreadsheets/d/{SHEET_ID}/edit",
+            f"https://docs.google.com:8443/spreadsheets/d/{SHEET_ID}/edit",
+            f"https://docs.google.com/document/d/{SHEET_ID}/edit",
+            f"https://docs.google.com/spreadsheets/u/1/view/{SHEET_ID}",
+            "https://docs.google.com/spreadsheets/d/shortid/edit",
+            f"https://docs.google.com/spreadsheets/d/{SHEET_ID}../../etc/passwd",
+            "not a link at all",
+            "",
+        ]
+        check(
+            "no address that is not a spreadsheet hands back an id",
+            all(_google_sheet_id(link) is None for link in refused_links),
+            str([link for link in refused_links if _google_sheet_id(link)]),
+        )
+        accepted_links = [
+            f"https://docs.google.com/spreadsheets/d/{SHEET_ID}",
+            f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/edit?usp=sharing",
+            f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/edit#gid=1234567890",
+            f"https://docs.google.com/spreadsheets/u/1/d/{SHEET_ID}/edit?usp=drivesdk",
+            f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/export?format=xlsx",
+            f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/pub?output=csv",
+        ]
+        check(
+            "every shape of a real sheet link yields just the id",
+            all(_google_sheet_id(link) == SHEET_ID for link in accepted_links),
+            str([link for link in accepted_links if _google_sheet_id(link) != SHEET_ID]),
+        )
+        check(
+            "a hostile query or fragment cannot redirect the outbound request",
+            _google_sheet_id(f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/edit?host=169.254.169.254")
+            == SHEET_ID,
+        )
+        check(
+            "Google's own download hosts pass the redirect guard, lookalikes do not",
+            _is_google_host("content-sheets.google.com")
+            and _is_google_host("doc-10-9g-sheets.googleusercontent.com")
+            and not _is_google_host("docs.google.com.evil.com")
+            and not _is_google_host("google.com.attacker.net")
+            and not _is_google_host(None)
+            and not _is_google_host(""),
+        )
+        check(
+            "the proxy stays inside 15 seconds and 10 MB",
+            SHEET_FETCH_TIMEOUT == 15.0 and SHEET_FETCH_MAX_BYTES == 10 * 1024 * 1024,
+            f"{SHEET_FETCH_TIMEOUT}s / {SHEET_FETCH_MAX_BYTES}B",
+        )
+
         non_google = await client_a.post("/api/integrations/sheets/fetch", json={"url": "http://169.254.169.254/latest/meta-data"})
         check("the sheet proxy refuses non-Google hosts", non_google.status_code == 400, str(non_google.status_code))
         lookalike = await client_a.post("/api/integrations/sheets/fetch", json={"url": "https://docs.google.com.evil.com/spreadsheets/d/x/edit"})
         check("a lookalike host is refused too", lookalike.status_code == 400, str(lookalike.status_code))
         not_sheet = await client_a.post("/api/integrations/sheets/fetch", json={"url": "https://docs.google.com/document/d/x/edit"})
         check("a non-sheet Google link is refused", not_sheet.status_code == 400, str(not_sheet.status_code))
+        metadata = await client_a.post(
+            "/api/integrations/sheets/fetch",
+            json={"url": f"https://evil.com/spreadsheets/d/{SHEET_ID}/edit"},
+        )
+        check(
+            "a genuine id on a foreign host is still refused",
+            metadata.status_code == 400,
+            str(metadata.status_code),
+        )
         anon_sheet = await client.post("/api/integrations/sheets/fetch", json={"url": "https://docs.google.com/spreadsheets/d/x/edit"})
         check("the sheet proxy needs a token", anon_sheet.status_code in (401, 403), str(anon_sheet.status_code))
 

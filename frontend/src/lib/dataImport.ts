@@ -1067,7 +1067,7 @@ export async function readFileTabs(file: File): Promise<ParsedTab[]> {
   return tabsFromWorkbook(XLSX.read(buffer, { type: 'array' }));
 }
 
-function readCsvTabs(text: string, sheetName = 'Google Sheet'): ParsedTab[] {
+function readCsvTabs(text: string, sheetName: string): ParsedTab[] {
   return tabsFromWorkbook(XLSX.read(text, { type: 'string' })).map((tab) => ({ ...tab, name: sheetName }));
 }
 
@@ -1133,68 +1133,43 @@ export function planSheets(
 /* ------------------------------- google sheet links ------------------------------- */
 
 /**
- * A share link becomes the CSV endpoints Google serves for sheets the owner has shared.
- * Both are tried: /export answers a restricted sheet with a sign-in page, /gviz differs.
+ * The document id inside a Google Sheets address, or null when it is not one. Share, /edit,
+ * /export and published links all carry the id in the same place, so one pattern covers them;
+ * anything else — a bare IP, a metadata address, `docs.google.com.evil.com`, a truncated id —
+ * is refused here rather than sent anywhere. The proxy applies the identical rule, and checking
+ * first saves the operator a round trip to discover their paste was not a sheet.
  */
-function googleCsvUrls(rawUrl: string): string[] | null {
-  const value = rawUrl.trim();
-  if (!/^https?:\/\//i.test(value)) return null;
-  if (/output=csv|format=csv|tqx=out:csv/i.test(value)) return [value];
+export function googleSheetId(rawUrl: string): string | null {
+  const value = (rawUrl ?? '').trim();
+  if (!value) return null;
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
   } catch {
     return null;
   }
-  const id = /spreadsheets\/d\/([a-zA-Z0-9-_]+)/.exec(url.pathname)?.[1];
-  if (!id) return null;
-  const gid = url.searchParams.get('gid') ?? /[#&?]gid=([0-9]+)/.exec(`${url.hash}${url.search}`)?.[1] ?? '0';
-  return [
-    `https://docs.google.com/spreadsheets/d/${id}/export?format=csv&gid=${gid}`,
-    `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&gid=${gid}`,
-  ];
+  if (url.protocol !== 'https:' || url.host !== 'docs.google.com') return null;
+  return /^\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{20,})(?:\/.*)?$/.exec(url.pathname)?.[1] ?? null;
 }
 
 /**
- * Browser fetch first, then the server proxy: Google does not send CORS headers on
- * /export, so from a PWA the direct read usually fails and only the proxy can finish.
+ * The address goes to the server, which answers with the whole .xlsx workbook; those bytes then
+ * take the same route a file upload does, so every tab arrives in one request and the tab picker
+ * and Import All Sheets work with nothing added. The browser cannot read the sheet itself because
+ * Google sends no CORS headers on its export endpoints.
  */
 export async function fetchGoogleSheetTabs(
   rawUrl: string,
-  proxy: (url: string) => Promise<ParsedTab[]>,
+  proxy: (url: string) => Promise<ArrayBuffer>,
 ): Promise<ParsedTab[]> {
-  const candidates = googleCsvUrls(rawUrl);
-  if (!candidates) {
-    throw new Error('That is not a Google Sheets link. Copy the address from the browser bar of the sheet.');
+  if (!googleSheetId(rawUrl)) {
+    throw new Error(
+      'That is not a Google Sheets link. Copy the address from the browser bar of the sheet — it looks like https://docs.google.com/spreadsheets/d/…',
+    );
   }
-  const signInMessage =
-    'Google returned a sign-in page instead of data. On the sheet click Share → Anyone with the link → Viewer, then try again.';
-  let lastError = '';
-  for (const candidate of candidates) {
-    try {
-      const response = await fetch(candidate, { redirect: 'follow' });
-      if (!response.ok) {
-        lastError = `Google answered ${response.status}`;
-        continue;
-      }
-      const text = await response.text();
-      if (/^\s*<(!doctype|html)/i.test(text)) throw new Error(signInMessage);
-      const tabs = usableTabs(readCsvTabs(text));
-      if (tabs.length === 0) throw new Error('That sheet has no rows under the header.');
-      return tabs;
-    } catch (error) {
-      if (error instanceof Error && error.message === signInMessage) throw error;
-      lastError = error instanceof Error ? error.message : 'Could not read the sheet';
-    }
-  }
-  try {
-    const tabs = usableTabs(await proxy(candidates[0]));
-    if (tabs.length === 0) throw new Error('That sheet has no rows under the header.');
-    return tabs;
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : '';
-    throw new Error(detail || `Could not fetch that sheet (${lastError || 'no rows returned'}).`);
-  }
+  const tabs = usableTabs(tabsFromWorkbook(XLSX.read(await proxy(rawUrl.trim()), { type: 'array' })));
+  if (tabs.length === 0) throw new Error('That sheet has no rows under the header.');
+  return tabs;
 }
 
 /* ---------------------------------- templates ---------------------------------- */
