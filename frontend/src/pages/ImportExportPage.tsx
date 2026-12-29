@@ -18,6 +18,14 @@ import { api, ApiError } from '../services/api';
 import { DataImportModal } from '../components/DataImportModal';
 import { EmptyState } from '../components/EmptyState';
 import { IMPORT_KINDS, downloadTemplate, type ImportKind, type ParsedTab } from '../lib/dataImport';
+import {
+  catalogBrandOptions,
+  catalogCategoryOptions,
+  catalogCounts,
+  exportCatalog,
+  type CatalogFormat,
+  type CatalogScope,
+} from '../lib/dataExport';
 import type { Product, Sale, SerializedUnit } from '../lib/types';
 
 /* ------------------------------ xlsx export ------------------------------ */
@@ -102,6 +110,10 @@ export function ImportExportPage() {
   const [gsStatus, setGsStatus] = useState<GoogleSheetsStatus | null>(null);
   const [gsBusy, setGsBusy] = useState<'status' | 'connect' | 'export' | 'import' | null>(null);
   const [gsError, setGsError] = useState('');
+  const [scope, setScope] = useState<CatalogScope>('all');
+  const [category, setCategory] = useState('');
+  const [brand, setBrand] = useState('');
+  const [catalogFormat, setCatalogFormat] = useState<CatalogFormat>('xlsx');
 
   const products = useLiveQuery(() => db.products.toArray(), []);
   const units = useLiveQuery(() => db.serialized_units.toArray(), []);
@@ -201,6 +213,34 @@ export function ImportExportPage() {
 
   const offline = typeof navigator !== 'undefined' && !navigator.onLine;
 
+  const catalogSource = {
+    products: products ?? [],
+    units: units ?? [],
+    storeName: settings?.store_name ?? '',
+    branchName: settings?.branch_name ?? '',
+    includeCosts: canViewCosts,
+  };
+  const catalogFilters = {
+    scope,
+    category: scope === 'devices' ? '' : category,
+    brand: scope === 'accessories' ? '' : brand,
+  };
+  const catalog = catalogCounts(catalogSource, catalogFilters);
+
+  const runCatalogExport = () => {
+    try {
+      const written = exportCatalog(catalogSource, catalogFilters, catalogFormat);
+      toast(
+        'success',
+        `Exported ${written.devices} device${written.devices === 1 ? '' : 's'} and ${written.accessories} item${
+          written.accessories === 1 ? '' : 's'
+        } as .${catalogFormat}`,
+      );
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Export failed');
+    }
+  };
+
   if (user!.role === 'cashier') {
     return (
       <EmptyState
@@ -259,23 +299,112 @@ export function ImportExportPage() {
 
       {/* ---------- Excel export & templates ---------- */}
       <div className="card space-y-4 p-4">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400">Excel export & templates</h3>
-        <button
-          className="btn-primary"
-          disabled={!products || !units || !sales}
-          onClick={() =>
-            exportWorkbook(
-              units ?? [],
-              products ?? [],
-              sales ?? [],
-              customers?.length ?? 0,
-              { store_name: settings!.store_name, branch_name: settings!.branch_name, branch_id: settings!.branch_id },
-              canViewCosts,
-            )
-          }
-        >
-          <FileDown className="h-4 w-4" /> Export workbook (.xlsx)
-        </button>
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400">Export stock by category</h3>
+        <p className="text-xs text-slate-400">
+          Take the whole catalog or one slice of it. The column names match the import templates, so the file reads
+          straight back in.
+        </p>
+
+        <div className="grid gap-3 lg:grid-cols-3">
+          <div>
+            <label className="label">What to export</label>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { value: 'all', label: 'All items' },
+                  { value: 'devices', label: 'Devices' },
+                  { value: 'accessories', label: 'Accessories' },
+                ] as { value: CatalogScope; label: string }[]
+              ).map((option) => (
+                <button
+                  key={option.value}
+                  className={`badge cursor-pointer ${
+                    scope === option.value ? 'bg-emerald-500/20 text-emerald-300' : 'bg-navy-700 text-slate-300 hover:bg-navy-600'
+                  }`}
+                  onClick={() => setScope(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="label">{scope === 'devices' ? 'Brand' : 'Category'}</label>
+            <select
+              className="input"
+              value={scope === 'devices' ? brand : category}
+              onChange={(e) => (scope === 'devices' ? setBrand(e.target.value) : setCategory(e.target.value))}
+            >
+              <option value="">{scope === 'devices' ? 'All brands' : 'All categories'}</option>
+              {(scope === 'devices' ? catalogBrandOptions(units ?? []) : catalogCategoryOptions(products ?? [])).map(
+                (option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ),
+              )}
+            </select>
+            {scope === 'all' && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                The category filter narrows the accessories sheet; devices export in full.
+              </p>
+            )}
+          </div>
+          <div>
+            <label className="label">Format</label>
+            <div className="flex items-center gap-2">
+              {(['xlsx', 'csv'] as CatalogFormat[]).map((option) => (
+                <button
+                  key={option}
+                  className={`badge cursor-pointer ${
+                    catalogFormat === option ? 'bg-emerald-500/20 text-emerald-300' : 'bg-navy-700 text-slate-300 hover:bg-navy-600'
+                  }`}
+                  onClick={() => setCatalogFormat(option)}
+                >
+                  .{option}
+                </button>
+              ))}
+            </div>
+            {catalogFormat === 'csv' && scope === 'all' && (
+              <p className="mt-1 text-[11px] text-amber-300">
+                A CSV holds one table — pick Devices or Accessories, or the accessories sheet is written.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            className="btn-primary"
+            onClick={runCatalogExport}
+            disabled={catalog.devices + catalog.accessories === 0}
+          >
+            <FileDown className="h-4 w-4" /> Export {catalog.devices + catalog.accessories} row
+            {catalog.devices + catalog.accessories === 1 ? '' : 's'} (.
+            {catalogFormat})
+          </button>
+          <span className="text-xs text-slate-400">
+            {catalog.devices} device{catalog.devices === 1 ? '' : 's'} · {catalog.accessories} accessor
+            {catalog.accessories === 1 ? 'y' : 'ies'}
+          </span>
+          <button
+            className="btn-ghost !py-1.5 text-xs"
+            disabled={!products || !units || !sales}
+            onClick={() =>
+              exportWorkbook(
+                units ?? [],
+                products ?? [],
+                sales ?? [],
+                customers?.length ?? 0,
+                { store_name: settings!.store_name, branch_name: settings!.branch_name, branch_id: settings!.branch_id },
+                canViewCosts,
+              )
+            }
+          >
+            <Download className="h-3.5 w-3.5" /> Whole-workbook backup (adds Summary &amp; Payments)
+          </button>
+        </div>
+
         <div className="space-y-2">
           <label className="label">Blank import templates</label>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -295,8 +424,8 @@ export function ImportExportPage() {
           </div>
         </div>
         <p className="text-xs text-slate-400">
-          The exported workbook has Summary, Serialized Units, Accessories and Payments sheets — the middle two import
-          straight back in.
+          Headers are the machine field keys (imei_1, cost_price, quantity_on_hand) so an export or template needs no
+          re-mapping — though the importer now recognises a dealer's own wording too.
           {!canViewCosts && ' Cost columns are stripped for your role.'}
         </p>
       </div>

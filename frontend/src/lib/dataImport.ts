@@ -17,6 +17,10 @@ export interface ParsedTab {
   name: string;
   headers: string[];
   rows: string[][];
+  /** Zero-based row the headers were read from, once banner rows are skipped. */
+  headerRow?: number;
+  /** Everything above and including the header row, kept so the operator can point at another one. */
+  banner?: string[][];
 }
 
 export interface FieldDef {
@@ -24,6 +28,8 @@ export interface FieldDef {
   label: string;
   required?: boolean;
   aliases: string[];
+  /** Words that hint at this field but lose to a real alias when both are present. */
+  weak?: string[];
 }
 
 export type ImportKind = 'serialized' | 'accessory' | 'customer' | 'supplier';
@@ -64,59 +70,127 @@ export const IMPORT_KINDS: ImportKindMeta[] = [
 
 const CONDITIONS: UnitCondition[] = ['Brand New', 'Open Box', 'Used', 'Refurbished', 'Damaged'];
 
+/**
+ * `aliases` are the words a dealer's sheet really uses for this field; `weak` words only claim a
+ * column when nothing better showed up, which is how a bare "Serial" becomes IMEI 1 while
+ * "Serial No" stays the serial number.
+ */
 export const FIELDS: Record<ImportKind, FieldDef[]> = {
   serialized: [
-    { key: 'brand', label: 'Brand', required: true, aliases: ['brand', 'make'] },
-    { key: 'model', label: 'Model', required: true, aliases: ['model', 'device', 'item'] },
-    { key: 'storage', label: 'Storage', aliases: ['storage', 'memory', 'capacity'] },
-    { key: 'ram', label: 'RAM', aliases: ['ram'] },
-    { key: 'color', label: 'Color', aliases: ['color', 'colour'] },
-    { key: 'imei_1', label: 'IMEI 1', required: true, aliases: ['imei1', 'imei', 'imei_1'] },
-    { key: 'imei_2', label: 'IMEI 2', aliases: ['imei2', 'imei_2'] },
-    { key: 'serial_number', label: 'Serial number', aliases: ['serialnumber', 'serialno', 'serial', 'sn'] },
-    { key: 'condition', label: 'Condition', aliases: ['condition', 'state'] },
-    { key: 'battery_health_pct', label: 'Battery health %', aliases: ['batteryhealthpct', 'batteryhealth', 'battery'] },
-    { key: 'carrier_lock_status', label: 'Carrier lock', aliases: ['carrierlockstatus', 'carrierlock', 'carrier'] },
-    { key: 'cost_price', label: 'Cost price', aliases: ['costprice', 'cost', 'buyingprice', 'purchaseprice'] },
-    { key: 'selling_price', label: 'Retail price', aliases: ['sellingprice', 'retailprice', 'saleprice', 'price'] },
-    { key: 'warranty_months', label: 'Warranty months', aliases: ['warrantymonths', 'warranty'] },
-    { key: 'branch_name', label: 'Branch name', aliases: ['branchname', 'branch'] },
+    { key: 'brand', label: 'Brand', required: true, aliases: ['brand', 'make', 'manufacturer'] },
+    {
+      key: 'model',
+      label: 'Model',
+      required: true,
+      aliases: ['model', 'device', 'device name', 'model name', 'item', 'item name', 'product', 'product name'],
+      weak: ['name', 'description'],
+    },
+    { key: 'storage', label: 'Storage', aliases: ['storage', 'memory', 'capacity', 'rom'], weak: ['internal'] },
+    { key: 'ram', label: 'RAM', aliases: ['ram', 'memory ram'] },
+    { key: 'color', label: 'Color', aliases: ['color', 'colour', 'finish'] },
+    {
+      key: 'imei_1',
+      label: 'IMEI 1',
+      required: true,
+      aliases: ['imei1', 'imei', 'imei_1', 'imei no', 'first imei'],
+      weak: ['serial', 'sn', 'serial number', 'device id'],
+    },
+    { key: 'imei_2', label: 'IMEI 2', aliases: ['imei2', 'imei_2', 'second imei'] },
+    {
+      key: 'serial_number',
+      label: 'Serial number',
+      aliases: ['serialnumber', 'serialno', 'serial no', 'serial #', 'chassis'],
+      weak: ['s/n'],
+    },
+    { key: 'condition', label: 'Condition', aliases: ['condition', 'state', 'grade'] },
+    { key: 'battery_health_pct', label: 'Battery health %', aliases: ['batteryhealthpct', 'batteryhealth', 'battery', 'battery %'] },
+    { key: 'carrier_lock_status', label: 'Carrier lock', aliases: ['carrierlockstatus', 'carrierlock', 'carrier', 'network lock'] },
+    {
+      key: 'cost_price',
+      label: 'Cost price',
+      aliases: ['costprice', 'cost', 'costing price', 'buyprice', 'buying price', 'purchaseprice', 'purchase', 'landed cost'],
+      weak: ['price'],
+    },
+    {
+      key: 'selling_price',
+      label: 'Retail price',
+      aliases: ['sellingprice', 'retailprice', 'saleprice', 'price', 'sell', 'sell price', 'retail', 'amount', 'mrp'],
+    },
+    { key: 'warranty_months', label: 'Warranty months', aliases: ['warrantymonths', 'warranty', 'months warranty', 'warranty period'] },
+    { key: 'branch_name', label: 'Branch name', aliases: ['branchname', 'branch', 'location', 'shop'] },
   ],
   accessory: [
-    { key: 'sku', label: 'SKU', required: true, aliases: ['sku', 'code', 'itemcode', 'productcode'] },
-    { key: 'barcode', label: 'Barcode', aliases: ['barcode', 'ean', 'upc'] },
-    { key: 'name', label: 'Name', required: true, aliases: ['name', 'productname', 'product', 'item', 'description'] },
-    { key: 'category', label: 'Category', aliases: ['category', 'type'] },
-    { key: 'compatible_models', label: 'Compatible models', aliases: ['compatiblemodels', 'compatibility', 'fits'] },
-    { key: 'cost_price', label: 'Cost price', aliases: ['costprice', 'cost', 'buyingprice'] },
-    { key: 'selling_price', label: 'Retail price', aliases: ['sellingprice', 'retailprice', 'price', 'selling', 'saleprice'] },
-    { key: 'wholesale_price', label: 'Wholesale price', aliases: ['wholesaleprice', 'wholesale', 'tradeprice', 'dealerprice', 'bulkprice'] },
-    { key: 'quantity_on_hand', label: 'Quantity', aliases: ['quantityonhand', 'quantity', 'qty', 'stock', 'onhand', 'openingstock'] },
-    { key: 'reorder_level', label: 'Reorder level', aliases: ['reorderlevel', 'reorder', 'minstock'] },
-    { key: 'branch_name', label: 'Branch name', aliases: ['branchname', 'branch'] },
+    {
+      key: 'sku',
+      label: 'SKU',
+      required: true,
+      aliases: ['sku', 'code', 'itemcode', 'productcode', 'product code', 'item code', 'part number'],
+      weak: ['id', 'sn', 'serial', 'ref'],
+    },
+    { key: 'barcode', label: 'Barcode', aliases: ['barcode', 'ean', 'upc', 'ean13', 'gtin'] },
+    {
+      key: 'name',
+      label: 'Name',
+      required: true,
+      aliases: ['name', 'productname', 'product', 'item', 'description', 'item name', 'title'],
+      weak: ['model'],
+    },
+    { key: 'category', label: 'Category', aliases: ['category', 'type', 'group', 'line'] },
+    { key: 'compatible_models', label: 'Compatible models', aliases: ['compatiblemodels', 'compatibility', 'fits', 'fits models'] },
+    {
+      key: 'cost_price',
+      label: 'Cost price',
+      aliases: ['costprice', 'cost', 'buyprice', 'buying price', 'purchaseprice', 'purchase', 'landed cost', 'cogs'],
+      weak: ['price'],
+    },
+    {
+      key: 'selling_price',
+      label: 'Retail price',
+      aliases: ['sellingprice', 'retailprice', 'price', 'selling', 'retail', 'sell', 'saleprice', 'amount', 'mrp', 'shelf price'],
+    },
+    { key: 'wholesale_price', label: 'Wholesale price', aliases: ['wholesaleprice', 'wholesale', 'tradeprice', 'dealerprice', 'bulkprice', 'trade'] },
+    {
+      key: 'quantity_on_hand',
+      label: 'Quantity',
+      aliases: ['quantityonhand', 'quantity', 'qty', 'stock', 'onhand', 'openingstock', 'count', 'units', 'pieces'],
+      weak: ['balance'],
+    },
+    { key: 'reorder_level', label: 'Reorder level', aliases: ['reorderlevel', 'reorder', 'minstock', 'minimum stock', 'alert level'] },
+    { key: 'branch_name', label: 'Branch name', aliases: ['branchname', 'branch', 'location', 'shop'] },
   ],
   customer: [
-    { key: 'name', label: 'Name', required: true, aliases: ['name', 'customername', 'customer', 'fullname', 'contact'] },
-    { key: 'phone', label: 'Phone', aliases: ['phone', 'mobile', 'telephone', 'phonenumber', 'msisdn', 'whatsapp'] },
-    { key: 'email', label: 'Email', aliases: ['email', 'emailaddress', 'mail'] },
-    { key: 'company_name', label: 'Company', aliases: ['companyname', 'company', 'business', 'firm'] },
-    { key: 'customer_type', label: 'Customer type', aliases: ['customertype', 'type', 'tier', 'category'] },
-    { key: 'default_price_tier', label: 'Price tier', aliases: ['defaultpricetier', 'pricetier', 'pricing'] },
-    { key: 'credit_limit', label: 'Credit limit', aliases: ['creditlimit', 'limit', 'maxcredit'] },
-    { key: 'opening_balance', label: 'Opening debt', aliases: ['openingbalance', 'balance', 'owing', 'debt', 'outstanding', 'openingdebt'] },
-    { key: 'due_date', label: 'Balance due date', aliases: ['duedate', 'dues', 'nextdue'] },
-    { key: 'address', label: 'Address', aliases: ['address', 'deliveryaddress', 'location'] },
-    { key: 'notes', label: 'Notes', aliases: ['notes', 'note', 'remark', 'remarks'] },
+    {
+      key: 'name',
+      label: 'Name',
+      required: true,
+      aliases: ['name', 'customername', 'customer', 'fullname', 'full name', 'contact', 'client'],
+      weak: ['company', 'companyname'],
+    },
+    { key: 'phone', label: 'Phone', aliases: ['phone', 'mobile', 'telephone', 'phonenumber', 'msisdn', 'whatsapp', 'tel', 'phone number'] },
+    { key: 'email', label: 'Email', aliases: ['email', 'emailaddress', 'mail', 'e-mail'] },
+    { key: 'company_name', label: 'Company', aliases: ['companyname', 'company', 'business', 'firm', 'organisation', 'organization'] },
+    { key: 'customer_type', label: 'Customer type', aliases: ['customertype', 'type', 'tier', 'category', 'segment'] },
+    { key: 'default_price_tier', label: 'Price tier', aliases: ['defaultpricetier', 'pricetier', 'pricing', 'price list'] },
+    { key: 'credit_limit', label: 'Credit limit', aliases: ['creditlimit', 'limit', 'maxcredit', 'credit line'] },
+    { key: 'opening_balance', label: 'Opening debt', aliases: ['openingbalance', 'balance', 'owing', 'debt', 'outstanding', 'openingdebt', 'balance due', 'due'] },
+    { key: 'due_date', label: 'Balance due date', aliases: ['duedate', 'dues', 'nextdue', 'due on'] },
+    { key: 'address', label: 'Address', aliases: ['address', 'deliveryaddress', 'location', 'home address'] },
+    { key: 'notes', label: 'Notes', aliases: ['notes', 'note', 'remark', 'remarks', 'comment'] },
   ],
   supplier: [
-    { key: 'name', label: 'Supplier name', required: true, aliases: ['name', 'suppliername', 'supplier', 'vendorname', 'vendor', 'dealer', 'company'] },
-    { key: 'phone', label: 'Phone', required: true, aliases: ['phone', 'mobile', 'telephone', 'phonenumber', 'msisdn', 'contactnumber'] },
-    { key: 'email', label: 'Email', aliases: ['email', 'emailaddress', 'mail'] },
-    { key: 'contact_person', label: 'Contact person', aliases: ['contactperson', 'att'] },
-    { key: 'address', label: 'Address', aliases: ['address', 'location', 'workshop'] },
-    { key: 'specialty', label: 'Specialty', aliases: ['specialty', 'speciality', 'dealsin', 'category', 'line'] },
-    { key: 'opening_payable', label: 'Opening payable', aliases: ['openingpayable', 'weowe', 'owe', 'payable', 'openingbalance', 'balance'] },
-    { key: 'notes', label: 'Notes', aliases: ['notes', 'note', 'remark', 'remarks'] },
+    {
+      key: 'name',
+      label: 'Supplier name',
+      required: true,
+      aliases: ['name', 'suppliername', 'supplier', 'vendorname', 'vendor', 'dealer', 'company', 'business name'],
+    },
+    { key: 'phone', label: 'Phone', required: true, aliases: ['phone', 'mobile', 'telephone', 'phonenumber', 'msisdn', 'contactnumber', 'whatsapp', 'tel'] },
+    { key: 'email', label: 'Email', aliases: ['email', 'emailaddress', 'mail', 'e-mail'] },
+    { key: 'contact_person', label: 'Contact person', aliases: ['contactperson', 'att', 'contact', 'name of contact'] },
+    { key: 'address', label: 'Address', aliases: ['address', 'location', 'workshop', 'office'] },
+    { key: 'specialty', label: 'Specialty', aliases: ['specialty', 'speciality', 'dealsin', 'category', 'line', 'products'] },
+    { key: 'opening_payable', label: 'Opening payable', aliases: ['openingpayable', 'weowe', 'owe', 'payable', 'openingbalance', 'balance', 'outstanding'] },
+    { key: 'notes', label: 'Notes', aliases: ['notes', 'note', 'remark', 'remarks', 'comment'] },
   ],
 };
 
@@ -214,33 +288,118 @@ function normalizeHeader(value: string): string {
   return (value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+function headerTokens(value: string): string[] {
+  return (value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+}
+
+/** Below this a header is too distant to be worth pre-selecting, so the field stays unmapped. */
+const MAP_THRESHOLD = 45;
+
+/**
+ * How much a column heading sounds like one field. The label beats a listed alias, which beats a
+ * weak hint, so "Cost Price" claims cost_price even though "Price" alone is retail.
+ */
+function scoreHeader(header: string, field: FieldDef): number {
+  const h = normalizeHeader(header);
+  if (!h) return 0;
+  const hTokens = headerTokens(header);
+  let best = 0;
+
+  const weigh = (needle: string, exact: number, inside: number, reverse: number) => {
+    const a = normalizeHeader(needle);
+    if (!a) return;
+    if (h === a) best = Math.max(best, exact);
+    else if (h.includes(a)) best = Math.max(best, inside);
+    else if (a.includes(h) && h.length >= 4) best = Math.max(best, reverse);
+  };
+
+  weigh(field.label, 120, 70, 62);
+  for (const alias of field.aliases) weigh(alias, 100, 66, 58);
+  for (const weak of field.weak ?? []) weigh(weak, 76, 50, 46);
+
+  if (best < MAP_THRESHOLD && hTokens.length && field.aliases.length) {
+    const vocabulary = new Set(
+      [...field.aliases, field.label].flatMap((phrase) => headerTokens(phrase)).filter((t) => t.length > 2),
+    );
+    const shared = hTokens.filter((t) => vocabulary.has(t)).length;
+    if (shared) best = Math.max(best, 52);
+  }
+  return best;
+}
+
+/**
+ * Fuzzy column mapping: score every field against every header, then hand each column to whoever
+ * wants it most. Two fields can never fight over one column, which is what kept "Price" from being
+ * mapped as both cost and retail.
+ */
 export function autoMap(headers: string[], fields: FieldDef[]): Record<string, number> {
-  const norm = headers.map(normalizeHeader);
+  const pairs: { score: number; field: string; column: number }[] = [];
+  fields.forEach((field) => {
+    headers.forEach((header, column) => {
+      const score = scoreHeader(header, field);
+      if (score >= MAP_THRESHOLD) pairs.push({ score, field: field.key, column });
+    });
+  });
+  pairs.sort((a, b) => b.score - a.score || a.column - b.column);
+
   const mapping: Record<string, number> = {};
-  for (const field of fields) {
-    let found = -1;
-    for (const alias of field.aliases) {
-      const target = normalizeHeader(alias);
-      const exact = norm.findIndex((h) => h === target);
-      if (exact >= 0) {
-        found = exact;
-        break;
-      }
-    }
-    if (found < 0) {
-      for (const alias of field.aliases) {
-        const target = normalizeHeader(alias);
-        if (target.length < 4) continue;
-        const partial = norm.findIndex((h) => h.includes(target));
-        if (partial >= 0) {
-          found = partial;
-          break;
-        }
-      }
-    }
-    mapping[field.key] = found;
+  for (const field of fields) mapping[field.key] = -1;
+  const taken = new Set<number>();
+  for (const pair of pairs) {
+    if (mapping[pair.field] >= 0 || taken.has(pair.column)) continue;
+    mapping[pair.field] = pair.column;
+    taken.add(pair.column);
   }
   return mapping;
+}
+
+/** Field keys, labels and aliases — the words a real header row is made of. */
+const HEADER_VOCAB = new Set(
+  Object.values(FIELDS)
+    .flat()
+    .flatMap((field) => [field.key, field.label, ...field.aliases, ...(field.weak ?? [])])
+    .map(normalizeHeader)
+    .filter(Boolean),
+);
+
+const NUMBERISH = /^-?[\d.,]+\s*%?$/;
+
+/**
+ * Dealer sheets open with a title, a logo row and a couple of blanks before the actual header.
+ * Scanning finds the first row whose cells name our fields, so nobody has to trim the file first.
+ */
+export function detectHeaderRow(matrix: unknown[][]): number {
+  let fallback = -1;
+  const limit = Math.min(matrix.length, 30);
+  for (let i = 0; i < limit; i += 1) {
+    const cells = (matrix[i] ?? []).map((value) => (value === null || value === undefined ? '' : String(value).trim()));
+    const filled = cells.filter(Boolean);
+    if (filled.length < 2) continue;
+    if (fallback < 0) fallback = i;
+    const texty = filled.filter((value) => !NUMBERISH.test(value));
+    if (texty.length < Math.ceil(filled.length * 0.6)) continue;
+    const hits = texty.filter((value) => HEADER_VOCAB.has(normalizeHeader(value))).length;
+    if (hits >= 1 && (hits >= 2 || filled.length <= 3)) return i;
+  }
+  return Math.max(fallback, 0);
+}
+
+/**
+ * Re-read a tab as if a different row held the headers. The skipped rows are kept on the tab for
+ * exactly this correction, so a wrong guess never means re-uploading the file.
+ */
+export function retab(tab: ParsedTab, headerIndex: number): ParsedTab {
+  const banner = tab.banner ?? [];
+  const chosen = banner[headerIndex];
+  if (!chosen) return tab;
+  const width = Math.max(chosen.length, ...tab.rows.map((r) => r.length), 1);
+  const pad = (row: string[]) => Array.from({ length: width }, (_, i) => (row[i] ?? '').trim());
+  return {
+    ...tab,
+    headers: pad(chosen),
+    rows: [...banner.slice(headerIndex + 1).map(pad), ...tab.rows].filter((row) => row.some((c) => c !== '')),
+    headerRow: headerIndex,
+  };
 }
 
 /**
@@ -335,11 +494,20 @@ function listFrom(raw: string): string[] {
 
 /* --------------------------------- row building --------------------------------- */
 
+export interface ImportOptions {
+  /**
+   * Category for rows the sheet does not classify itself. A row that carries its own category keeps
+   * it: the operator's target is a fallback, never an override of what the file actually says.
+   */
+  category?: string;
+}
+
 export function buildRows(
   kind: ImportKind,
   tab: ParsedTab,
   mapping: Record<string, number>,
   corpus: ImportCorpus,
+  options: ImportOptions = {},
 ): ImportRow[] {
   const inFile = new Set<string>();
   const branchName = corpus.branchName ?? '';
@@ -394,11 +562,12 @@ export function buildRows(
     inFile.add(skuKey);
     if (barcodeKey) inFile.add(barcodeKey);
 
+    const rowCategory = cell(row, mapping, 'category');
     const record: ImportedProduct = {
       sku,
       ...(barcode ? { barcode } : {}),
       name,
-      category: cell(row, mapping, 'category') || 'Accessories',
+      category: rowCategory || options.category || 'Accessories',
       compatible_models: listFrom(cell(row, mapping, 'compatible_models')),
       cost_price: cost.value,
       selling_price: retail.value,
@@ -418,6 +587,8 @@ export function buildRows(
     } else if (existing) {
       warning = `Already stocked as ${existing.sku} — ${qty.value - existing.quantity_on_hand >= 0 ? '+' : ''}${qty.value - existing.quantity_on_hand} units in update mode`;
     }
+    // A missing price is not invented: it lands as 0, and the operator is told before the commit.
+    if (retail.value <= 0) warning = [warning, 'No retail price in the sheet — it saves at 0'].filter(Boolean).join(' · ');
     return {
       ok: true,
       kind,
@@ -481,6 +652,10 @@ export function buildRows(
         u.imei_1.toLowerCase() === imei.toLowerCase() ||
         (!!serial && (u.serial_number ?? '').toLowerCase() === serial.toLowerCase()),
     );
+    const unpriced = retail.value <= 0 ? 'No retail price in the sheet — it saves at 0' : '';
+    const unitWarning = [existing ? 'IMEI already on the system — reprices it in update mode' : '', unpriced]
+      .filter(Boolean)
+      .join(' · ');
     return {
       ok: true,
       kind,
@@ -488,7 +663,8 @@ export function buildRows(
       identifier: imei,
       cells,
       record,
-      ...(existing ? { existingId: existing.id, warning: 'IMEI already on the system — reprices it in update mode' } : {}),
+      ...(existing ? { existingId: existing.id } : {}),
+      ...(unitWarning ? { warning: unitWarning } : {}),
     };
   }
 
@@ -611,13 +787,19 @@ export function buildRows(
 
 function sheetToTab(name: string, ws: XLSX.WorkSheet): ParsedTab {
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: false, defval: '' });
-  if (matrix.length === 0) return { name, headers: [], rows: [] };
-  const headers = matrix[0].map((h) => (h === null || h === undefined ? '' : String(h).trim()));
+  if (matrix.length === 0) return { name, headers: [], rows: [], headerRow: 0, banner: [] };
+  const asText = (row: unknown[]) => row.map((c) => (c === null || c === undefined ? '' : String(c).trim()));
+  const headerIndex = detectHeaderRow(matrix);
+  const headers = asText(matrix[headerIndex] ?? []);
+  const width = headers.reduce((widest, h, i) => (h !== '' ? i + 1 : widest), 0) || headers.length;
+  const shape = (row: string[]) => Array.from({ length: width }, (_, i) => row[i] ?? '');
   const rows = matrix
-    .slice(1)
-    .map((r) => headers.map((_, i) => (r[i] === null || r[i] === undefined ? '' : String(r[i]).trim())))
+    .slice(headerIndex + 1)
+    .map((r) => shape(asText(r)))
     .filter((r) => r.some((c) => c !== ''));
-  return { name, headers, rows };
+  // Rows above the header are kept only so the operator can point at a different one later.
+  const banner = matrix.slice(0, headerIndex + 1).map((r) => shape(asText(r)));
+  return { name, headers: shape(headers), rows, headerRow: headerIndex, banner };
 }
 
 function tabsFromWorkbook(wb: XLSX.WorkBook): ParsedTab[] {

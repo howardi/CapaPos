@@ -28,12 +28,14 @@ import {
   fetchGoogleSheetTabs,
   parseNum,
   readFileTabs,
+  retab,
   usableTabs,
   type ImportCorpus,
   type ImportKind,
   type ImportRow,
   type ParsedTab,
 } from '../lib/dataImport';
+import { PRODUCT_CATEGORY_SUGGESTIONS } from '../lib/categories';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../services/api';
@@ -72,6 +74,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
   const [tabName, setTabName] = useState('');
   const [sourceLabel, setSourceLabel] = useState('');
   const [mapping, setMapping] = useState<Record<string, number>>({});
+  const [targetCategory, setTargetCategory] = useState('');
   const [mode, setMode] = useState<ImportMode>('skip');
   const [sheetUrl, setSheetUrl] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -96,8 +99,8 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
 
   const activeTab = tabs.find((t) => t.name === tabName) ?? tabs[0];
   const rows = useMemo<ImportRow[]>(
-    () => (activeTab && corpus ? buildRows(kind, activeTab, mapping, corpus) : []),
-    [activeTab, corpus, kind, mapping],
+    () => (activeTab && corpus ? buildRows(kind, activeTab, mapping, corpus, { category: targetCategory }) : []),
+    [activeTab, corpus, kind, mapping, targetCategory],
   );
   const validRows = useMemo(() => rows.filter((r) => r.ok), [rows]);
   const matched = validRows.filter((r) => r.existingId).length;
@@ -105,10 +108,16 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
   const invalid = rows.length - validRows.length;
   const warned = validRows.filter((r) => r.warning).length;
   const offline = typeof navigator !== 'undefined' && !navigator.onLine;
-
   const fields = FIELDS[kind];
   const previewKeys = PREVIEW_FIELDS[kind];
   const fieldLabel = (key: string) => fields.find((f) => f.key === key)?.label ?? key;
+  /** A required column the sheet never named: rows cannot import until it is pointed at one. */
+  const missingRequired = fields.filter((f) => f.required && (mapping[f.key] ?? -1) < 0);
+  const categoryOptions = useMemo(() => {
+    const seen = new Set((corpus?.products ?? []).map((p) => p.category).filter(Boolean) as string[]);
+    return [...seen, ...PRODUCT_CATEGORY_SUGGESTIONS.filter((c) => !seen.has(c))];
+  }, [corpus]);
+  const bannerRows = activeTab?.banner ?? [];
 
   const reset = () => {
     setStep('source');
@@ -116,6 +125,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
     setTabName('');
     setSourceLabel('');
     setMapping({});
+    setTargetCategory('');
     setResult(null);
     setError('');
     setSheetUrl('');
@@ -135,12 +145,22 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
     setError('');
   };
 
+  /** When the detected header row is wrong, re-slice the same tab instead of re-uploading the file. */
+  const chooseHeaderRow = (index: number) => {
+    if (!activeTab) return;
+    const next = retab(activeTab, index);
+    setTabs((prev) => prev.map((t) => (t.name === activeTab.name ? next : t)));
+    const detected = detectKind(next.headers, next.name) ?? kind;
+    setKind(detected);
+    setMapping(autoMap(next.headers, FIELDS[detected]));
+  };
+
   const acceptTabs = useCallback(
     (raw: ParsedTab[], label: string) => {
       const needle = IMPORT_KINDS.find((k) => k.value === kind);
       const clean = usableTabs(raw);
       if (clean.length === 0) {
-        setError('No readable rows found. The first line must be the column headers.');
+        setError('No readable rows found. There needs to be a header line with column names, then data under it.');
         return;
       }
       setTabs(clean);
@@ -504,6 +524,27 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
               </div>
             )}
 
+            {bannerRows.length > 1 && (
+              <div>
+                <label className="label">Header row</label>
+                <select
+                  className="input max-w-md"
+                  value={activeTab.headerRow ?? bannerRows.length - 1}
+                  onChange={(e) => chooseHeaderRow(Number(e.target.value))}
+                >
+                  {bannerRows.map((row, i) => (
+                    <option key={i} value={i}>
+                      Row {i + 1} — {row.filter(Boolean).slice(0, 6).join(' | ') || 'blank row'}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Skipped {activeTab.headerRow ?? 0} title or blank row{activeTab.headerRow === 1 ? '' : 's'} above the
+                  column names. Pick another row if that guess is wrong.
+                </p>
+              </div>
+            )}
+
             <div>
               <label className="label">Importing as</label>
               <select
@@ -523,6 +564,27 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
               </select>
             </div>
 
+            {kind === 'accessory' && (
+              <div>
+                <label className="label">Target category</label>
+                <select
+                  className="input max-w-xs"
+                  value={targetCategory}
+                  onChange={(e) => setTargetCategory(e.target.value)}
+                >
+                  <option value="">Use whatever the sheet says</option>
+                  {categoryOptions.map((category) => (
+                    <option key={category} value={category}>
+                      {category}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  A row that names its own category keeps it; this fills the category in for the rows that do not.
+                </p>
+              </div>
+            )}
+
             <div>
               <div className="mb-2 flex items-center justify-between gap-2">
                 <label className="label mb-0">Map columns</label>
@@ -533,6 +595,12 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
                   Re-guess mapping
                 </button>
               </div>
+              {missingRequired.length > 0 && (
+                <p className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">
+                  Not found in this sheet: {missingRequired.map((f) => f.label).join(', ')}. Point those at a column or
+                  the rows will be rejected — nothing gets invented for them.
+                </p>
+              )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {fields.map((field) => (
                   <div key={field.key}>
