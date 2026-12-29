@@ -32,7 +32,16 @@ export interface FieldDef {
   weak?: string[];
 }
 
-export type ImportKind = 'serialized' | 'accessory' | 'customer' | 'supplier';
+export type ImportKind = 'inventory' | 'serialized' | 'accessory' | 'customer' | 'supplier';
+
+/** How the operator wants each row of an inventory sheet typed, whatever the cells say. */
+export type RowMode = 'auto' | 'serialized' | 'accessory';
+
+export const ROW_MODES: { value: RowMode; label: string; blurb: string }[] = [
+  { value: 'auto', label: 'Auto-detect per row', blurb: 'An IMEI or serial makes the row a device; the rest become bulk stock.' },
+  { value: 'serialized', label: 'Force Serialized', blurb: 'Every row becomes one device, keyed by its IMEI or serial.' },
+  { value: 'accessory', label: 'Force Bulk / Accessory', blurb: 'Every row becomes a quantity item; identifiers are ignored.' },
+];
 
 export interface ImportKindMeta {
   value: ImportKind;
@@ -42,6 +51,12 @@ export interface ImportKindMeta {
 }
 
 export const IMPORT_KINDS: ImportKindMeta[] = [
+  {
+    value: 'inventory',
+    label: 'Inventory (devices + accessories)',
+    sheetName: 'Universal Inventory',
+    blurb: 'One sheet for everything — rows with an IMEI or serial become devices, the rest are bulk stock.',
+  },
   {
     value: 'serialized',
     label: 'Devices',
@@ -76,6 +91,95 @@ const CONDITIONS: UnitCondition[] = ['Brand New', 'Open Box', 'Used', 'Refurbish
  * "Serial No" stays the serial number.
  */
 export const FIELDS: Record<ImportKind, FieldDef[]> = {
+  /**
+   * The universal sheet: every device and bulk column in one table, so a dealer can hand over a
+   * single workbook and the row itself decides which record it becomes. Nothing is marked required
+   * here — a phone row has no SKU and a cable row has no IMEI, and both must survive the import.
+   */
+  inventory: [
+    {
+      key: 'name',
+      label: 'Name',
+      aliases: [
+        'name', 'item', 'itemname', 'item name', 'product', 'productname', 'product name', 'device', 'device name',
+        'devicename', 'description', 'title', 'particulars', 'goods',
+      ],
+      weak: ['model'],
+    },
+    { key: 'category', label: 'Category', aliases: ['category', 'cat', 'type', 'group', 'department', 'segment', 'line'] },
+    {
+      key: 'sku',
+      label: 'SKU',
+      aliases: ['sku', 'code', 'itemcode', 'productcode', 'product code', 'item code', 'part number', 'stock code'],
+      weak: ['id', 'ref', 'stock code'],
+    },
+    { key: 'barcode', label: 'Barcode', aliases: ['barcode', 'ean', 'upc', 'ean13', 'gtin'] },
+    { key: 'brand', label: 'Brand', aliases: ['brand', 'make', 'manufacturer', 'marque'] },
+    {
+      key: 'model',
+      label: 'Model',
+      aliases: ['model', 'modelname', 'model name', 'device model'],
+      weak: ['item', 'product', 'device'],
+    },
+    {
+      key: 'cost_price',
+      label: 'Cost price',
+      aliases: [
+        'cost', 'costprice', 'cost price', 'buy', 'buyprice', 'buy price', 'buying price', 'buyingprice', 'purchase',
+        'purchaseprice', 'purchase price', 'unitcost', 'unit cost', 'costing price', 'landed cost', 'cogs',
+      ],
+      weak: ['price'],
+    },
+    {
+      key: 'selling_price',
+      label: 'Retail price',
+      aliases: [
+        'sell', 'sellingprice', 'selling price', 'price', 'retail', 'retailprice', 'retail price', 'saleprice',
+        'sale price', 'amount', 'sp', 'mrp', 'selling',
+      ],
+    },
+    {
+      key: 'wholesale_price',
+      label: 'Wholesale price',
+      aliases: ['wholesale', 'wholesaleprice', 'wholesale price', 'dealerprice', 'dealer price', 'bulkprice', 'bulk price', 'ws', 'tradeprice', 'trade'],
+    },
+    { key: 'branch_name', label: 'Branch name', aliases: ['branchname', 'branch', 'location', 'shop', 'outlet'] },
+    { key: 'notes', label: 'Notes', aliases: ['notes', 'note', 'remark', 'remarks', 'comment', 'supplier note', 'additional info'] },
+    {
+      key: 'imei_1',
+      label: 'IMEI 1',
+      aliases: ['imei', 'imei1', 'imei_1', 'imei 1', 'imei no', 'primaryimei', 'primary imei', 'first imei', 'imei1 no'],
+    },
+    {
+      key: 'imei_2',
+      label: 'IMEI 2',
+      aliases: ['imei2', 'imei_2', 'imei 2', 'secondaryimei', 'secondary imei', 'dualimei', 'dual imei', 'second imei'],
+    },
+    {
+      key: 'serial_number',
+      label: 'Serial number',
+      aliases: ['serial', 'serialno', 'serial number', 'serial_number', 'serialnumber', 'sn', 's/n', 'servicetag', 'service tag', 'chassis'],
+    },
+    { key: 'storage', label: 'Storage', aliases: ['storage', 'memory', 'capacity', 'rom', 'ssd', 'hdd'] },
+    { key: 'ram', label: 'RAM', aliases: ['ram', 'memory ram', 'ramsize'] },
+    { key: 'color', label: 'Color', aliases: ['color', 'colour', 'finish'] },
+    {
+      key: 'condition',
+      label: 'Condition',
+      aliases: ['condition', 'cond', 'grade', 'state', 'unit condition'],
+      weak: ['status'],
+    },
+    { key: 'battery_health_pct', label: 'Battery health', aliases: ['batteryhealth', 'battery_health', 'batteryhealthpct', 'battery', 'battery %', 'battery health'] },
+    { key: 'warranty_months', label: 'Warranty months', aliases: ['warranty_months', 'warrantymonths', 'warranty', 'months warranty', 'warranty period', 'warranty months'] },
+    {
+      key: 'quantity_on_hand',
+      label: 'Quantity',
+      aliases: ['qty', 'quantity', 'stock', 'count', 'onhand', 'on hand', 'qtyonhand', 'qty on hand', 'quantityonhand', 'units', 'pieces', 'openingstock', 'balance'],
+    },
+    { key: 'reorder_level', label: 'Reorder level', aliases: ['reorderlevel', 'reorder', 'reorder_level', 'minstock', 'minimum stock', 'alert level'] },
+    { key: 'compatible_models', label: 'Compatible models', aliases: ['compatiblemodels', 'compatible_models', 'compatibility', 'fits', 'fits models', 'model support'] },
+    { key: 'carrier_lock_status', label: 'Carrier lock', aliases: ['carrierlockstatus', 'carrierlock', 'carrier', 'network lock', 'lock status'] },
+  ],
   serialized: [
     { key: 'brand', label: 'Brand', required: true, aliases: ['brand', 'make', 'manufacturer'] },
     {
@@ -92,31 +196,35 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
       key: 'imei_1',
       label: 'IMEI 1',
       required: true,
-      aliases: ['imei1', 'imei', 'imei_1', 'imei no', 'first imei'],
+      aliases: ['imei1', 'imei', 'imei_1', 'imei 1', 'imei no', 'first imei', 'primary imei', 'primaryimei'],
       weak: ['serial', 'sn', 'serial number', 'device id'],
     },
-    { key: 'imei_2', label: 'IMEI 2', aliases: ['imei2', 'imei_2', 'second imei'] },
+    {
+      key: 'imei_2',
+      label: 'IMEI 2',
+      aliases: ['imei2', 'imei_2', 'imei 2', 'second imei', 'secondary imei', 'secondaryimei', 'dual imei', 'dualimei'],
+    },
     {
       key: 'serial_number',
       label: 'Serial number',
-      aliases: ['serialnumber', 'serialno', 'serial no', 'serial #', 'chassis'],
+      aliases: ['serialnumber', 'serialno', 'serial no', 'serial #', 'service tag', 'servicetag', 'chassis'],
       weak: ['s/n'],
     },
-    { key: 'condition', label: 'Condition', aliases: ['condition', 'state', 'grade'] },
-    { key: 'battery_health_pct', label: 'Battery health %', aliases: ['batteryhealthpct', 'batteryhealth', 'battery', 'battery %'] },
+    { key: 'condition', label: 'Condition', aliases: ['condition', 'state', 'grade', 'cond', 'unit condition'] },
+    { key: 'battery_health_pct', label: 'Battery health %', aliases: ['batteryhealthpct', 'batteryhealth', 'battery_health', 'battery', 'battery %', 'battery health'] },
     { key: 'carrier_lock_status', label: 'Carrier lock', aliases: ['carrierlockstatus', 'carrierlock', 'carrier', 'network lock'] },
     {
       key: 'cost_price',
       label: 'Cost price',
-      aliases: ['costprice', 'cost', 'costing price', 'buyprice', 'buying price', 'purchaseprice', 'purchase', 'landed cost'],
+      aliases: ['costprice', 'cost', 'costing price', 'buyprice', 'buy', 'buy price', 'buying price', 'purchaseprice', 'purchase', 'purchase price', 'unit cost', 'unitcost', 'landed cost'],
       weak: ['price'],
     },
     {
       key: 'selling_price',
       label: 'Retail price',
-      aliases: ['sellingprice', 'retailprice', 'saleprice', 'price', 'sell', 'sell price', 'retail', 'amount', 'mrp'],
+      aliases: ['sellingprice', 'retailprice', 'saleprice', 'price', 'sell', 'sell price', 'retail', 'retail price', 'sale price', 'amount', 'mrp', 'sp'],
     },
-    { key: 'warranty_months', label: 'Warranty months', aliases: ['warrantymonths', 'warranty', 'months warranty', 'warranty period'] },
+    { key: 'warranty_months', label: 'Warranty months', aliases: ['warrantymonths', 'warranty', 'months warranty', 'warranty period', 'warranty months'] },
     { key: 'branch_name', label: 'Branch name', aliases: ['branchname', 'branch', 'location', 'shop'] },
   ],
   accessory: [
@@ -124,7 +232,7 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
       key: 'sku',
       label: 'SKU',
       required: true,
-      aliases: ['sku', 'code', 'itemcode', 'productcode', 'product code', 'item code', 'part number'],
+      aliases: ['sku', 'code', 'itemcode', 'productcode', 'product code', 'item code', 'part number', 'stock code'],
       weak: ['id', 'sn', 'serial', 'ref'],
     },
     { key: 'barcode', label: 'Barcode', aliases: ['barcode', 'ean', 'upc', 'ean13', 'gtin'] },
@@ -132,30 +240,30 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
       key: 'name',
       label: 'Name',
       required: true,
-      aliases: ['name', 'productname', 'product', 'item', 'description', 'item name', 'title'],
+      aliases: ['name', 'productname', 'product', 'item', 'itemname', 'description', 'item name', 'title', 'product name'],
       weak: ['model'],
     },
-    { key: 'category', label: 'Category', aliases: ['category', 'type', 'group', 'line'] },
-    { key: 'compatible_models', label: 'Compatible models', aliases: ['compatiblemodels', 'compatibility', 'fits', 'fits models'] },
+    { key: 'category', label: 'Category', aliases: ['category', 'cat', 'type', 'group', 'line', 'department', 'segment'] },
+    { key: 'compatible_models', label: 'Compatible models', aliases: ['compatiblemodels', 'compatible_models', 'compatibility', 'fits', 'fits models', 'model support'] },
     {
       key: 'cost_price',
       label: 'Cost price',
-      aliases: ['costprice', 'cost', 'buyprice', 'buying price', 'purchaseprice', 'purchase', 'landed cost', 'cogs'],
+      aliases: ['costprice', 'cost', 'buyprice', 'buy', 'buy price', 'buying price', 'purchaseprice', 'purchase', 'purchase price', 'unit cost', 'unitcost', 'landed cost', 'cogs'],
       weak: ['price'],
     },
     {
       key: 'selling_price',
       label: 'Retail price',
-      aliases: ['sellingprice', 'retailprice', 'price', 'selling', 'retail', 'sell', 'saleprice', 'amount', 'mrp', 'shelf price'],
+      aliases: ['sellingprice', 'retailprice', 'price', 'selling', 'retail', 'sell', 'saleprice', 'amount', 'mrp', 'retail price', 'sale price', 'sp'],
     },
-    { key: 'wholesale_price', label: 'Wholesale price', aliases: ['wholesaleprice', 'wholesale', 'tradeprice', 'dealerprice', 'bulkprice', 'trade'] },
+    { key: 'wholesale_price', label: 'Wholesale price', aliases: ['wholesaleprice', 'wholesale', 'wholesale price', 'tradeprice', 'dealerprice', 'dealer price', 'bulkprice', 'bulk price', 'ws', 'trade'] },
     {
       key: 'quantity_on_hand',
       label: 'Quantity',
-      aliases: ['quantityonhand', 'quantity', 'qty', 'stock', 'onhand', 'openingstock', 'count', 'units', 'pieces'],
+      aliases: ['quantityonhand', 'quantity', 'qty', 'stock', 'onhand', 'on hand', 'qty on hand', 'openingstock', 'count', 'units', 'pieces'],
       weak: ['balance'],
     },
-    { key: 'reorder_level', label: 'Reorder level', aliases: ['reorderlevel', 'reorder', 'minstock', 'minimum stock', 'alert level'] },
+    { key: 'reorder_level', label: 'Reorder level', aliases: ['reorderlevel', 'reorder_level', 'reorder', 'reorder level', 'minstock', 'minimum stock', 'alert level'] },
     { key: 'branch_name', label: 'Branch name', aliases: ['branchname', 'branch', 'location', 'shop'] },
   ],
   customer: [
@@ -224,6 +332,8 @@ export interface ImportedUnit {
   cost_price: number;
   selling_price: number;
   warranty_months: number;
+  /** Sheet notes land on the device's inspection notes, the one free-text field a unit carries. */
+  notes?: string;
 }
 
 export interface ImportedCustomer {
@@ -260,6 +370,11 @@ export interface ImportRow {
   kind: ImportKind;
   label: string;
   identifier: string;
+  /** What an inventory row was typed as, once the identifiers were read. */
+  rowType?: 'device' | 'bulk';
+  /** A blank or totals row: not an error, and nothing is written for it. */
+  ignored?: boolean;
+  ignoreReason?: string;
   /** Display values for PREVIEW_FIELDS, in that order. */
   cells: string[];
   /** Absent on a rejected row: there is nothing to write. */
@@ -268,6 +383,7 @@ export interface ImportRow {
 
 /** Columns the preview table shows per kind — the ones an operator actually checks. */
 export const PREVIEW_FIELDS: Record<ImportKind, string[]> = {
+  inventory: ['name', 'imei_1', 'serial_number', 'quantity_on_hand', 'cost_price', 'selling_price'],
   serialized: ['brand', 'model', 'imei_1', 'cost_price', 'selling_price'],
   accessory: ['sku', 'name', 'quantity_on_hand', 'selling_price', 'wholesale_price'],
   customer: ['name', 'phone', 'customer_type', 'credit_limit', 'opening_balance'],
@@ -353,6 +469,12 @@ export function autoMap(headers: string[], fields: FieldDef[]): Record<string, n
   return mapping;
 }
 
+/** Columns the mapping leaves unused, so the preview can say "ignored" instead of failing. */
+export function unmappedColumns(headers: string[], mapping: Record<string, number>): string[] {
+  const used = new Set(Object.values(mapping).filter((i) => i >= 0));
+  return headers.filter((header, i) => header.trim() !== '' && !used.has(i));
+}
+
 /** Field keys, labels and aliases — the words a real header row is made of. */
 const HEADER_VOCAB = new Set(
   Object.values(FIELDS)
@@ -413,6 +535,12 @@ export function detectKind(headers: string[], sheetName = ''): ImportKind | null
   const sheet = normalizeHeader(sheetName);
   const has = (...needles: string[]) => needles.some((n) => tokens.has(n));
   const mentions = (...needles: string[]) => needles.some((n) => joined.includes(n) || sheet.includes(n));
+
+  const deviceCols = mentions('imei', 'serial', 'sn') || has('brand', 'model');
+  const bulkCols = has('sku', 'barcode', 'ean', 'upc') || mentions('qty', 'quantity', 'reorder');
+  // A sheet that carries both halves is the universal one: half the rows are devices, half are not,
+  // and forcing either single kind would reject the other half.
+  if (deviceCols && bulkCols) return 'inventory';
 
   if ((mentions('imei') || (has('serialnumber') && has('brand'))) && has('brand') && has('model')) return 'serialized';
   if (mentions('supplier', 'vendor', 'dealer', 'openingpayable', 'weowe')) return 'supplier';
@@ -500,6 +628,52 @@ export interface ImportOptions {
    * it: the operator's target is a fallback, never an override of what the file actually says.
    */
   category?: string;
+  /** Inventory sheets only: type every row from its identifiers, or force one side. */
+  rowMode?: RowMode;
+}
+
+/** Totals and footers a dealer leaves at the bottom of a sheet — never stock. */
+const SUMMARY_ROW = /^(grand\s*total|sub\s*total|total|sum|carry\s*forward|balance\s*c\/?d|net\s*stock)\b/i;
+
+function ignoreReasonFor(row: string[]): string | null {
+  const filled = row.map((value) => (value ?? '').trim()).filter(Boolean);
+  if (filled.length === 0) return 'Blank row';
+  if (filled.length <= 3 && SUMMARY_ROW.test(filled[0])) return `Totals row ("${filled[0]}")`;
+  return null;
+}
+
+const STOCK_STATUS = new Set(['instock', 'sold', 'reserved', 'pending', 'available', 'active', 'inactive', 'outofstock']);
+
+/**
+ * Dealer condition wording is messier than the five stored values, and "UK Used" arriving as
+ * Brand New is worse than a flagged guess, so the words are matched before falling back.
+ */
+function normaliseCondition(raw: string): { value: UnitCondition; warning?: string } {
+  if (!raw) return { value: 'Brand New' };
+  const exact = CONDITIONS.find((c) => c.toLowerCase() === raw.toLowerCase());
+  if (exact) return { value: exact };
+  const h = normalizeHeader(raw);
+  if (STOCK_STATUS.has(h)) return { value: 'Brand New' };
+  if (h.includes('refurb') || h.includes('recond')) return { value: 'Refurbished' };
+  if (h.includes('damage') || h.includes('faulty') || h.includes('crack')) return { value: 'Damaged' };
+  if (h.includes('openbox') || h.includes('box')) return { value: 'Open Box' };
+  if (h.includes('used') || h === 'uk' || h.includes('fair') || h.startsWith('grade')) return { value: 'Used' };
+  if (h.includes('new')) return { value: 'Brand New' };
+  return { value: 'Brand New', warning: `Unknown condition "${raw}" — saved as Brand New` };
+}
+
+/** A sheet without SKUs still needs the code the app keys products on. */
+function nextSku(base: string, taken: Set<string>): string {
+  const slug =
+    (base || 'item').toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18) || 'ITEM';
+  let candidate = `ACC-${slug}`;
+  let n = 2;
+  while (taken.has(candidate.toLowerCase())) {
+    candidate = `ACC-${slug}-${n}`;
+    n += 1;
+  }
+  taken.add(candidate.toLowerCase());
+  return candidate;
 }
 
 export function buildRows(
@@ -512,6 +686,8 @@ export function buildRows(
   const inFile = new Set<string>();
   const branchName = corpus.branchName ?? '';
   const branchOk = (name: string) => !name || !branchName || name.toLowerCase() === branchName.toLowerCase();
+  const universal = kind === 'inventory';
+  const takenSkus = new Set(corpus.products.map((p) => p.sku.toLowerCase()));
 
   const blank = (error: string, label: string, identifier: string, cells: string[]): ImportRow => ({
     ok: false,
@@ -522,28 +698,72 @@ export function buildRows(
     cells,
   });
 
-  const cellsFor = (row: string[]): string[] =>
-    PREVIEW_FIELDS[kind].map((key) => cell(row, mapping, key));
+  const cellsFor = (row: string[]): string[] => {
+    if (!universal) return PREVIEW_FIELDS[kind].map((key) => cell(row, mapping, key));
+    // A device sheet often names the item in Brand+Model rather than a name column.
+    const named = cell(row, mapping, 'name') || [cell(row, mapping, 'brand'), cell(row, mapping, 'model')].filter(Boolean).join(' ');
+    return [
+      named,
+      cell(row, mapping, 'imei_1') || cell(row, mapping, 'imei_2'),
+      cell(row, mapping, 'serial_number'),
+      cell(row, mapping, 'quantity_on_hand'),
+      cell(row, mapping, 'cost_price'),
+      cell(row, mapping, 'selling_price'),
+    ];
+  };
 
   const builders: Record<ImportKind, (row: string[]) => ImportRow> = {
+    inventory: buildInventory,
     serialized: buildUnit,
     accessory: buildProduct,
     customer: buildCustomer,
     supplier: buildSupplier,
   };
 
-  return tab.rows.map((row) => builders[kind](row));
+  return tab.rows.map((row) => {
+    const ignored = ignoreReasonFor(row);
+    if (ignored) {
+      return {
+        ok: false,
+        ignored: true,
+        ignoreReason: ignored,
+        kind,
+        label: row.find((value) => (value ?? '').trim())?.trim() ?? '—',
+        identifier: '',
+        cells: cellsFor(row),
+      };
+    }
+    return builders[kind](row);
+  });
+
+  /**
+   * The row decides its own table: an IMEI or serial on the line means a single device, everything
+   * else is counted stock. Forced modes skip the read entirely.
+   */
+  function buildInventory(row: string[]): ImportRow {
+    const identified = Boolean(
+      cell(row, mapping, 'imei_1') || cell(row, mapping, 'imei_2') || cell(row, mapping, 'serial_number'),
+    );
+    const device = options.rowMode === 'serialized' ? true : options.rowMode === 'accessory' ? false : identified;
+    const built = device ? buildUnit(row) : buildProduct(row);
+    return { ...built, rowType: device ? 'device' : 'bulk' };
+  }
 
   function buildProduct(row: string[]): ImportRow {
-    const sku = cell(row, mapping, 'sku');
+    const sheetSku = cell(row, mapping, 'sku');
     const barcode = cell(row, mapping, 'barcode');
-    const name = cell(row, mapping, 'name');
+    const name = cell(row, mapping, 'name') || cell(row, mapping, 'model');
     const cells = cellsFor(row);
-    if (!sku && !name) return blank('Row is empty', '—', '', cells);
-    if (!sku) return blank('SKU is required to import a product', name, '', cells);
-    if (!name) return blank('Product name is required', sku, sku, cells);
+    if (!sheetSku && !name) return blank('Row is empty', '—', '', cells);
+    if (!name) return blank('Product name is required', sheetSku, sheetSku, cells);
+    let sku = sheetSku;
+    if (!sku) {
+      if (!universal) return blank('SKU is required to import a product', name, '', cells);
+      sku = nextSku(barcode || name, takenSkus);
+    }
 
-    const qty = readNumber(cell(row, mapping, 'quantity_on_hand'), 'Quantity');
+    const qtyRaw = cell(row, mapping, 'quantity_on_hand');
+    const qty = readNumber(qtyRaw, 'Quantity');
     const cost = readNumber(cell(row, mapping, 'cost_price'), 'Cost price');
     const retail = readNumber(cell(row, mapping, 'selling_price'), 'Retail price');
     const wholesale = readNumber(cell(row, mapping, 'wholesale_price'), 'Wholesale price');
@@ -581,35 +801,45 @@ export function buildRows(
         ? corpus.products.find((p) => (p.barcode ?? '').trim().toLowerCase() === barcode.toLowerCase())
         : undefined);
 
-    let warning: string | undefined;
+    const notes: string[] = [];
     if (wholesale.value > 0 && retail.value > 0 && wholesale.value > retail.value) {
-      warning = 'Wholesale price is above retail';
+      notes.push('Wholesale price is above retail');
     } else if (existing) {
-      warning = `Already stocked as ${existing.sku} — ${qty.value - existing.quantity_on_hand >= 0 ? '+' : ''}${qty.value - existing.quantity_on_hand} units in update mode`;
+      notes.push(`Already stocked as ${existing.sku} — ${qty.value - existing.quantity_on_hand >= 0 ? '+' : ''}${qty.value - existing.quantity_on_hand} units in update mode`);
     }
     // A missing price is not invented: it lands as 0, and the operator is told before the commit.
-    if (retail.value <= 0) warning = [warning, 'No retail price in the sheet — it saves at 0'].filter(Boolean).join(' · ');
+    if (retail.value <= 0) notes.push('No retail price in the sheet — it saves at 0');
+    if (!sheetSku) notes.push(`No SKU in the sheet — auto-assigned ${sku}`);
+    if (universal && !qtyRaw) notes.push('No quantity in the sheet — opening stock 0');
     return {
       ok: true,
-      kind,
+      kind: 'accessory',
       label: name,
       identifier: sku,
       cells,
       record,
       ...(existing ? { existingId: existing.id } : {}),
-      ...(warning ? { warning } : {}),
+      ...(notes.length ? { warning: notes.join(' · ') } : {}),
     };
   }
 
   function buildUnit(row: string[]): ImportRow {
     const brand = cell(row, mapping, 'brand');
-    const model = cell(row, mapping, 'model');
-    const imei = cell(row, mapping, 'imei_1');
+    const model = cell(row, mapping, 'model') || (universal ? cell(row, mapping, 'name') : '');
+    const imei1 = cell(row, mapping, 'imei_1');
+    const imei2 = cell(row, mapping, 'imei_2');
     const serial = cell(row, mapping, 'serial_number');
     const cells = cellsFor(row);
+    const imei = imei1 || imei2 || (universal ? serial : '');
     const label = [brand, model].filter(Boolean).join(' ') || imei;
-    if (!brand || !model) return blank('Missing brand or model', label, imei, cells);
-    if (!imei) return blank('IMEI 1 required', label, '', cells);
+    if (universal) {
+      if (!model && !imei) return blank('Row has neither a name nor an identifier', label, imei, cells);
+      if (!imei) return blank('Device row needs an IMEI or serial number', label, '', cells);
+      if (!model) return blank('Device row needs a brand or model name', label, imei, cells);
+    } else {
+      if (!brand || !model) return blank('Missing brand or model', label, imei, cells);
+      if (!imei) return blank('IMEI 1 required', label, '', cells);
+    }
     if (!branchOk(cell(row, mapping, 'branch_name'))) {
       return blank(`Branch mismatch: ${cell(row, mapping, 'branch_name')}`, label, imei, cells);
     }
@@ -622,13 +852,17 @@ export function buildRows(
     if (numericError) return blank(numericError, label, imei, cells);
 
     const imeiKey = `imei:${imei.toLowerCase()}`;
+    const imei2Key = imei2 ? `imei:${imei2.toLowerCase()}` : '';
     const serialKey = serial ? `serial:${serial.toLowerCase()}` : '';
     if (inFile.has(imeiKey)) return blank(`Duplicate IMEI in file: ${imei}`, label, imei, cells);
+    if (imei2Key && inFile.has(imei2Key)) return blank(`Duplicate IMEI in file: ${imei2}`, label, imei, cells);
     if (serialKey && inFile.has(serialKey)) return blank(`Duplicate serial in file: ${serial}`, label, imei, cells);
     inFile.add(imeiKey);
+    if (imei2Key) inFile.add(imei2Key);
     if (serialKey) inFile.add(serialKey);
 
-    const conditionText = cell(row, mapping, 'condition');
+    const condition = normaliseCondition(cell(row, mapping, 'condition'));
+    const notes = cell(row, mapping, 'notes');
     const record: ImportedUnit = {
       brand,
       model,
@@ -636,9 +870,9 @@ export function buildRows(
       ...(cell(row, mapping, 'ram') ? { ram: cell(row, mapping, 'ram') } : {}),
       ...(cell(row, mapping, 'color') ? { color: cell(row, mapping, 'color') } : {}),
       imei_1: imei,
-      ...(cell(row, mapping, 'imei_2') ? { imei_2: cell(row, mapping, 'imei_2') } : {}),
+      ...(imei2 && imei2 !== imei ? { imei_2: imei2 } : {}),
       ...(serial ? { serial_number: serial } : {}),
-      condition: (CONDITIONS.find((c) => c.toLowerCase() === conditionText.toLowerCase()) ?? 'Brand New') as UnitCondition,
+      condition: condition.value,
       battery_health_pct: cell(row, mapping, 'battery_health_pct') ? battery.value : null,
       carrier_lock_status: (cell(row, mapping, 'carrier_lock_status').toLowerCase().includes('lock')
         ? 'Locked'
@@ -646,25 +880,29 @@ export function buildRows(
       cost_price: cost.value,
       selling_price: retail.value,
       warranty_months: warranty.value,
+      ...(notes ? { notes } : {}),
     };
     const existing = corpus.units.find(
       (u) =>
         u.imei_1.toLowerCase() === imei.toLowerCase() ||
-        (!!serial && (u.serial_number ?? '').toLowerCase() === serial.toLowerCase()),
+        (!!imei2 && (u.imei_2 ?? '').toLowerCase() === imei2.toLowerCase()) ||
+        (!!serial && ((u.serial_number ?? '').toLowerCase() === serial.toLowerCase() || u.imei_1.toLowerCase() === serial.toLowerCase())),
     );
-    const unpriced = retail.value <= 0 ? 'No retail price in the sheet — it saves at 0' : '';
-    const unitWarning = [existing ? 'IMEI already on the system — reprices it in update mode' : '', unpriced]
-      .filter(Boolean)
-      .join(' · ');
+    const unitNotes: string[] = [];
+    if (existing) unitNotes.push('Identifier already on the system — reprices it in update mode');
+    if (retail.value <= 0) unitNotes.push('No retail price in the sheet — it saves at 0');
+    if (!brand) unitNotes.push('No brand in the sheet — the device saves with a blank brand');
+    if (!imei1 && serial) unitNotes.push('No IMEI in the sheet — the serial is used as the device code');
+    if (condition.warning) unitNotes.push(condition.warning);
     return {
       ok: true,
-      kind,
+      kind: 'serialized',
       label,
       identifier: imei,
       cells,
       record,
       ...(existing ? { existingId: existing.id } : {}),
-      ...(unitWarning ? { warning: unitWarning } : {}),
+      ...(unitNotes.length ? { warning: unitNotes.join(' · ') } : {}),
     };
   }
 
@@ -898,7 +1136,13 @@ export async function fetchGoogleSheetTabs(
 
 /* ---------------------------------- templates ---------------------------------- */
 
-const TEMPLATE_ROWS: Record<ImportKind, (string | number)[][]> = {
+export const TEMPLATE_ROWS: Record<ImportKind, (string | number)[][]> = {
+  inventory: [
+    ['Apple iPhone 15 128GB', 'Phones', '', '', 'Apple', 'iPhone 15', 450000, 520000, '', 'Main Branch', 'Full box, UK spec', '356789012345678', '356789012345679', 'F2LK9EXAMPLE', '128GB', 'Black', 'Brand New', 100, 12, '', '', ''],
+    ['HP EliteBook 840 G6', 'Laptops', '', '', 'HP', 'EliteBook 840 G6', 285000, 350000, '', 'Main Branch', '', '', '', '5CD9123456', '512GB SSD', 'Silver', 'UK Used', 88, 6, '', '', ''],
+    ['Anker PowerCore 20000mAh', 'Power Banks', 'ACC-0001', '6291041500213', 'Anker', 'PowerCore 20000', 15000, 22000, 19000, 'Main Branch', '', '', '', '', '', '', '', '', '', 50, 10, 'Universal'],
+    ['USB-C Cable 1m', 'Cables & Adapters', 'ACC-0002', '', '', '', 800, 1800, 1400, 'Main Branch', '', '', '', '', '', '', '', '', '', 120, 25, 'iPhone 15, Samsung S24, Xiaomi 14'],
+  ],
   serialized: [
     ['Apple', 'iPhone 15', '128GB', '6GB', 'Black', '356789012345678', '', 'F2LK9EXAMPLE', 'Brand New', 100, 'Unlocked', 450000, 520000, 12, 'Main Branch'],
     ['Samsung', 'Galaxy A55', '256GB', '8GB', 'Blue', '356789012345679', '', 'G7XY2EXAMPLE', 'Brand New', 100, 'Unlocked', 380000, 445000, 12, 'Main Branch'],
@@ -917,7 +1161,19 @@ const TEMPLATE_ROWS: Record<ImportKind, (string | number)[][]> = {
   ],
 };
 
+/**
+ * The universal sheet, in the order a shop owner reads it: what it is, what it costs, then the
+ * device identifiers, then the counted-stock columns. Leaving a group blank is what tells the
+ * importer which kind of row the line is.
+ */
+export const UNIVERSAL_COLUMNS = [
+  'name', 'category', 'sku', 'barcode', 'brand', 'model', 'cost_price', 'selling_price', 'wholesale_price',
+  'branch_name', 'notes', 'imei_1', 'imei_2', 'serial_number', 'storage', 'color', 'condition', 'battery_health',
+  'warranty_months', 'quantity_on_hand', 'reorder_level', 'compatible_models',
+];
+
 const TEMPLATE_FILENAMES: Record<ImportKind, string> = {
+  inventory: 'uchpos-universal-inventory-template',
   serialized: 'uchpos-devices-import-template',
   accessory: 'uchpos-products-import-template',
   customer: 'uchpos-customers-import-template',
@@ -927,7 +1183,8 @@ const TEMPLATE_FILENAMES: Record<ImportKind, string> = {
 /** Header row is the machine-readable field key, so a template never needs re-mapping. */
 export function downloadTemplate(kind: ImportKind, format: 'xlsx' | 'csv' = 'xlsx'): void {
   const meta = IMPORT_KINDS.find((k) => k.value === kind)!;
-  const aoa: (string | number)[][] = [FIELDS[kind].map((field) => field.key), ...TEMPLATE_ROWS[kind]];
+  const headers = kind === 'inventory' ? UNIVERSAL_COLUMNS : FIELDS[kind].map((field) => field.key);
+  const aoa: (string | number)[][] = [headers, ...TEMPLATE_ROWS[kind]];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), meta.sheetName.slice(0, 31));
   XLSX.writeFile(wb, `${TEMPLATE_FILENAMES[kind]}.${format}`, {

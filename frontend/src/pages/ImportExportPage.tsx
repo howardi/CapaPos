@@ -270,9 +270,10 @@ export function ImportExportPage() {
         <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400">Import data</h3>
         <p className="text-xs text-slate-400">
           Drop a spreadsheet or paste a shared Google Sheet link, map the columns, then choose whether repeat rows
-          are skipped or updated. Rows save on this device straight away and queue for the cloud.
+          are skipped or updated. Column names, order and the row the headers sit on are all read from the file —
+          a dealer sheet goes in as it is. Rows save on this device straight away and queue for the cloud.
         </p>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {IMPORT_KINDS.map((kind) => (
             <button
               key={kind.value}
@@ -287,7 +288,7 @@ export function ImportExportPage() {
         </div>
         <div
           className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-navy-600 p-6 text-center transition-colors hover:border-navy-500"
-          onClick={() => openImport('accessory')}
+          onClick={() => openImport('inventory')}
         >
           <Upload className="h-6 w-6 text-slate-400" />
           <p className="text-sm font-medium">Open the import wizard</p>
@@ -407,7 +408,7 @@ export function ImportExportPage() {
 
         <div className="space-y-2">
           <label className="label">Blank import templates</label>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {IMPORT_KINDS.map((kind) => (
               <div key={kind.value} className="rounded-lg border border-navy-700 bg-navy-800/60 p-3">
                 <div className="text-xs font-medium text-slate-200">{kind.label}</div>
@@ -424,8 +425,10 @@ export function ImportExportPage() {
           </div>
         </div>
         <p className="text-xs text-slate-400">
-          Headers are the machine field keys (imei_1, cost_price, quantity_on_hand) so an export or template needs no
-          re-mapping — though the importer now recognises a dealer's own wording too.
+          The Universal Inventory template carries four sample rows — two devices keyed by IMEI and serial, two
+          counted accessories — and one sheet of that shape imports into both tables at once. Headers are the machine
+          field keys (imei_1, cost_price, quantity_on_hand) so a template needs no re-mapping, and a dealer's own
+          wording is matched by synonym anyway; columns the app has no field for are ignored, not an error.
           {!canViewCosts && ' Cost columns are stripped for your role.'}
         </p>
       </div>

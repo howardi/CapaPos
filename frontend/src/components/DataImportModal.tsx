@@ -10,6 +10,8 @@ import {
   FileUp,
   Link2,
   Loader2,
+  Package,
+  Smartphone,
   Table2,
   Upload,
   XCircle,
@@ -21,6 +23,7 @@ import {
   FIELDS,
   IMPORT_KINDS,
   PREVIEW_FIELDS,
+  ROW_MODES,
   autoMap,
   buildRows,
   detectKind,
@@ -29,11 +32,13 @@ import {
   parseNum,
   readFileTabs,
   retab,
+  unmappedColumns,
   usableTabs,
   type ImportCorpus,
   type ImportKind,
   type ImportRow,
   type ParsedTab,
+  type RowMode,
 } from '../lib/dataImport';
 import { PRODUCT_CATEGORY_SUGGESTIONS } from '../lib/categories';
 import { useAuth } from '../context/AuthContext';
@@ -62,7 +67,7 @@ interface DataImportModalProps {
   seed?: { tabs: ParsedTab[]; label: string } | null;
 }
 
-export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed }: DataImportModalProps) {
+export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed }: DataImportModalProps) {
   const { user, settings } = useAuth();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -75,6 +80,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
   const [sourceLabel, setSourceLabel] = useState('');
   const [mapping, setMapping] = useState<Record<string, number>>({});
   const [targetCategory, setTargetCategory] = useState('');
+  const [rowMode, setRowMode] = useState<RowMode>('auto');
   const [mode, setMode] = useState<ImportMode>('skip');
   const [sheetUrl, setSheetUrl] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -99,20 +105,27 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
 
   const activeTab = tabs.find((t) => t.name === tabName) ?? tabs[0];
   const rows = useMemo<ImportRow[]>(
-    () => (activeTab && corpus ? buildRows(kind, activeTab, mapping, corpus, { category: targetCategory }) : []),
-    [activeTab, corpus, kind, mapping, targetCategory],
+    () =>
+      activeTab && corpus
+        ? buildRows(kind, activeTab, mapping, corpus, { category: targetCategory, rowMode })
+        : [],
+    [activeTab, corpus, kind, mapping, targetCategory, rowMode],
   );
   const validRows = useMemo(() => rows.filter((r) => r.ok), [rows]);
   const matched = validRows.filter((r) => r.existingId).length;
   const fresh = validRows.length - matched;
-  const invalid = rows.length - validRows.length;
+  const ignored = rows.filter((r) => r.ignored).length;
+  const invalid = rows.length - validRows.length - ignored;
   const warned = validRows.filter((r) => r.warning).length;
+  const deviceRows = validRows.filter((r) => r.rowType === 'device').length;
+  const bulkRows = validRows.filter((r) => r.rowType === 'bulk').length;
   const offline = typeof navigator !== 'undefined' && !navigator.onLine;
   const fields = FIELDS[kind];
   const previewKeys = PREVIEW_FIELDS[kind];
   const fieldLabel = (key: string) => fields.find((f) => f.key === key)?.label ?? key;
   /** A required column the sheet never named: rows cannot import until it is pointed at one. */
   const missingRequired = fields.filter((f) => f.required && (mapping[f.key] ?? -1) < 0);
+  const droppedColumns = activeTab ? unmappedColumns(activeTab.headers, mapping).slice(0, 6) : [];
   const categoryOptions = useMemo(() => {
     const seen = new Set((corpus?.products ?? []).map((p) => p.category).filter(Boolean) as string[]);
     return [...seen, ...PRODUCT_CATEGORY_SUGGESTIONS.filter((c) => !seen.has(c))];
@@ -126,6 +139,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
     setSourceLabel('');
     setMapping({});
     setTargetCategory('');
+    setRowMode('auto');
     setResult(null);
     setError('');
     setSheetUrl('');
@@ -238,6 +252,27 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
 
   const previewColumns: Column<{ row: ImportRow; index: number }>[] = [
     { key: 'idx', header: '#', nowrap: true, render: (v) => <span className="text-slate-500">{v.index + 1}</span> },
+    ...(kind === 'inventory'
+      ? [
+          {
+            key: 'rowType',
+            header: 'Type',
+            nowrap: true,
+            render: (v: { row: ImportRow; index: number }) =>
+              v.row.rowType === 'device' ? (
+                <span className="badge bg-sky-500/15 text-sky-300">
+                  <Smartphone className="mr-1 inline h-3 w-3" /> Device
+                </span>
+              ) : v.row.rowType === 'bulk' ? (
+                <span className="badge bg-emerald-500/15 text-emerald-300">
+                  <Package className="mr-1 inline h-3 w-3" /> Accessory
+                </span>
+              ) : (
+                <span className="text-slate-600">—</span>
+              ),
+          },
+        ]
+      : []),
     ...previewKeys.map((key, i) => ({
       key,
       header: fieldLabel(key),
@@ -255,7 +290,9 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
       header: 'Status',
       nowrap: true,
       render: (v) =>
-        v.row.ok ? (
+        v.row.ignored ? (
+          <span className="badge bg-navy-700 text-slate-400">{v.row.ignoreReason} — skipped</span>
+        ) : v.row.ok ? (
           v.row.warning ? (
             <span className="badge bg-amber-500/15 text-amber-300">
               <AlertTriangle className="mr-1 inline h-3 w-3" /> {v.row.warning}
@@ -279,7 +316,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
 
   const previewData = validRows
     .concat(rows.filter((r) => !r.ok))
-    .slice(0, 5)
+    .slice(0, 10)
     .map((row, index) => ({ row, index }));
 
   const footer = (
@@ -299,7 +336,15 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
             <ArrowLeft className="h-4 w-4" /> Back
           </button>
           <span className="text-xs text-slate-500">
-            {validRows.length} ready{invalid > 0 && <span className="text-red-300"> · {invalid} invalid</span>}
+            {validRows.length} ready
+            {kind === 'inventory' && validRows.length > 0 && (
+              <span className="text-slate-400">
+                {' '}
+                · {deviceRows} device{deviceRows === 1 ? '' : 's'} · {bulkRows} bulk
+              </span>
+            )}
+            {invalid > 0 && <span className="text-red-300"> · {invalid} invalid</span>}
+            {ignored > 0 && <span className="text-slate-400"> · {ignored} skipped</span>}
           </span>
           <div className="flex-1" />
           <button
@@ -392,7 +437,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
           <div className="space-y-4">
             <div>
               <label className="label">What are you importing?</label>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {IMPORT_KINDS.map((k) => (
                   <button
                     key={k.value}
@@ -564,7 +609,27 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
               </select>
             </div>
 
-            {kind === 'accessory' && (
+            {kind === 'inventory' && (
+              <div>
+                <label className="label">Row type</label>
+                <select
+                  className="input max-w-xs"
+                  value={rowMode}
+                  onChange={(e) => setRowMode(e.target.value as RowMode)}
+                >
+                  {ROW_MODES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {ROW_MODES.find((m) => m.value === rowMode)?.blurb}
+                </p>
+              </div>
+            )}
+
+            {(kind === 'accessory' || kind === 'inventory') && (
               <div>
                 <label className="label">Target category</label>
                 <select
@@ -623,6 +688,13 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
                   </div>
                 ))}
               </div>
+              {droppedColumns.length > 0 && (
+                <p className="mt-2 text-[11px] text-slate-500">
+                  Left alone and never an error: {droppedColumns.join(', ')}
+                  {droppedColumns.length < unmappedColumns(activeTab.headers, mapping).length ? ', …' : ''}. Point one
+                  at “{fieldLabel('notes')}” if you want it kept.
+                </p>
+              )}
             </div>
 
             <div className="rounded-lg border border-navy-700">
@@ -638,16 +710,29 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
                       <div className="min-w-0 text-sm font-medium text-slate-200">
                         #{v.index + 1} {v.row.label}
                       </div>
-                      {v.row.ok ? (
-                        v.row.warning ? (
-                          <span className="badge shrink-0 bg-amber-500/15 text-amber-300">
-                            <AlertTriangle className="mr-1 inline h-3 w-3" /> Check
-                          </span>
-                        ) : (
-                          <span className="badge shrink-0 bg-emerald-500/15 text-emerald-300">
-                            <CheckCircle2 className="mr-1 inline h-3 w-3" /> {v.row.existingId ? 'Update' : 'New'}
-                          </span>
-                        )
+                      {v.row.ignored ? (
+                        <span className="badge shrink-0 bg-navy-700 text-slate-400">Skipped</span>
+                      ) : v.row.ok ? (
+                        <span className="flex shrink-0 flex-col items-end gap-1">
+                          {kind === 'inventory' && (
+                            <span
+                              className={`badge ${
+                                v.row.rowType === 'device' ? 'bg-sky-500/15 text-sky-300' : 'bg-emerald-500/15 text-emerald-300'
+                              }`}
+                            >
+                              {v.row.rowType === 'device' ? 'Device' : 'Accessory'}
+                            </span>
+                          )}
+                          {v.row.warning ? (
+                            <span className="badge bg-amber-500/15 text-amber-300">
+                              <AlertTriangle className="mr-1 inline h-3 w-3" /> Check
+                            </span>
+                          ) : (
+                            <span className="badge bg-emerald-500/15 text-emerald-300">
+                              <CheckCircle2 className="mr-1 inline h-3 w-3" /> {v.row.existingId ? 'Update' : 'New'}
+                            </span>
+                          )}
+                        </span>
                       ) : (
                         <span className="badge shrink-0 bg-red-500/15 text-red-300">{v.row.error}</span>
                       )}
@@ -672,9 +757,10 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
                   </div>
                 )}
               />
-              {rows.length > 5 && (
+              {rows.length > previewData.length && (
                 <p className="border-t border-navy-700 p-2 text-center text-[11px] text-slate-500">
-                  Showing 5 of {rows.length} rows — {validRows.length} will import
+                  Showing {previewData.length} of {rows.length} rows — {validRows.length} will import
+                  {ignored > 0 ? `, ${ignored} blank or totals row${ignored === 1 ? '' : 's'} ignored` : ''}
                 </p>
               )}
             </div>
@@ -731,6 +817,20 @@ export function DataImportModal({ open, onClose, defaultKind = 'accessory', seed
                 <div className="text-[11px] text-slate-400">Rejected rows</div>
               </div>
             </div>
+
+            {kind === 'inventory' && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-700 bg-navy-800/60 p-3 text-xs">
+                <span className="text-slate-400">Written as</span>
+                <span className="badge bg-sky-500/15 text-sky-300">
+                  <Smartphone className="mr-1 inline h-3 w-3" /> {deviceRows} serialized device
+                  {deviceRows === 1 ? '' : 's'}
+                </span>
+                <span className="badge bg-emerald-500/15 text-emerald-300">
+                  <Package className="mr-1 inline h-3 w-3" /> {bulkRows} bulk item{bulkRows === 1 ? '' : 's'}
+                </span>
+                {ignored > 0 && <span className="text-slate-500">· {ignored} totals/blank row{ignored === 1 ? '' : 's'} ignored</span>}
+              </div>
+            )}
 
             {warned > 0 && (
               <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">

@@ -37,7 +37,7 @@ export interface CatalogSheet {
  */
 export const DEVICE_COLUMNS = [
   'brand', 'model', 'storage', 'ram', 'color', 'imei_1', 'imei_2', 'serial_number', 'condition',
-  'battery_health_pct', 'carrier_lock_status', 'cost_price', 'selling_price', 'warranty_months', 'status',
+  'battery_health_pct', 'carrier_lock_status', 'cost_price', 'selling_price', 'warranty_months', 'status', 'notes',
 ];
 
 export const ACCESSORY_COLUMNS = [
@@ -90,7 +90,9 @@ export function catalogSheets(source: CatalogSource, filters: CatalogFilters): C
   const accessoryColumns = source.includeCosts ? ACCESSORY_COLUMNS : ACCESSORY_COLUMNS.filter((c) => c !== 'cost_price');
 
   const sheets: CatalogSheet[] = [];
-  if (filters.scope !== 'accessories') sheets.push(sheetFor('Serialized Units', deviceColumns, devices));
+  // inspection_notes is exported under the import's own key so a device sheet round-trips.
+  const deviceRows = devices.map((u) => ({ ...u, notes: u.inspection_notes ?? '' }));
+  if (filters.scope !== 'accessories') sheets.push(sheetFor('Serialized Units', deviceColumns, deviceRows));
   if (filters.scope !== 'devices') sheets.push(sheetFor('Accessories', accessoryColumns, accessories));
   return sheets;
 }

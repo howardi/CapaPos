@@ -3797,12 +3797,13 @@ async function importUnitRows(
   const created: SerializedUnit[] = [];
   await db.transaction('rw', [db.serialized_units, db.sync_queue], async () => {
     for (const row of rows) {
-      const record = row.record as ImportedUnit;
+      const { notes, ...fields } = row.record as ImportedUnit;
       const existing = row.existingId ? await db.serialized_units.get(row.existingId) : undefined;
       const ts = nowIso();
       if (!existing) {
         created.push({
-          ...record,
+          ...fields,
+          ...(notes ? { inspection_notes: notes } : {}),
           id: uuid(),
           status: 'in_stock',
           branch_id: branchId,
@@ -3820,19 +3821,15 @@ async function importUnitRows(
       // condition notes are corrected by the sheet.
       const updated: SerializedUnit = {
         ...existing,
-        brand: record.brand,
-        model: record.model,
-        storage: record.storage,
-        ram: record.ram,
-        color: record.color,
-        imei_2: record.imei_2,
-        serial_number: record.serial_number,
-        condition: record.condition,
-        battery_health_pct: record.battery_health_pct,
-        carrier_lock_status: record.carrier_lock_status,
-        cost_price: record.cost_price,
-        selling_price: record.selling_price,
-        warranty_months: record.warranty_months,
+        ...fields,
+        // IMEI 1 is the device's identity and may have been matched from a serial column;
+        // the sheet corrects everything around it, never the key itself.
+        imei_1: existing.imei_1,
+        ...(notes ? { inspection_notes: notes } : {}),
+        id: existing.id,
+        status: existing.status,
+        branch_id: existing.branch_id,
+        created_at: existing.created_at,
         updated_at: ts,
       };
       await db.serialized_units.put(updated);
@@ -4088,15 +4085,13 @@ export async function runDataImport(opts: {
 }): Promise<ImportOutcome> {
   const rows = opts.rows.filter((row) => row.ok);
   const out = emptyOutcome();
-  if (opts.kind === 'accessory') {
-    await importProductRows(rows, opts.mode, opts.branchId, out);
-  } else if (opts.kind === 'serialized') {
-    await importUnitRows(rows, opts.mode, opts.branchId, out);
-  } else if (opts.kind === 'customer') {
-    await importCustomerRows(rows, opts.mode, opts.branchId, opts.actorId, opts.actorName, out);
-  } else {
-    await importSupplierRows(rows, opts.mode, opts.branchId, opts.actorId, opts.actorName, out);
-  }
+  // Every row carries the table it was typed into, so one mixed inventory sheet writes
+  // devices and counted stock in the same run.
+  const byKind = (kind: ImportKind) => rows.filter((row) => row.kind === kind);
+  await importProductRows(byKind('accessory'), opts.mode, opts.branchId, out);
+  await importUnitRows(byKind('serialized'), opts.mode, opts.branchId, out);
+  await importCustomerRows(byKind('customer'), opts.mode, opts.branchId, opts.actorId, opts.actorName, out);
+  await importSupplierRows(byKind('supplier'), opts.mode, opts.branchId, opts.actorId, opts.actorName, out);
   if (out.added + out.updated + out.receivables + out.payables > 0) {
     await logAudit({
       action: 'data_imported',

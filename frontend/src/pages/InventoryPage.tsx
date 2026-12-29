@@ -1600,7 +1600,7 @@ function AccessoriesTab() {
       />
 
       <AddAccessoryModal open={showAdd} onClose={() => setShowAdd(false)} />
-      {showImport && <DataImportModal open onClose={() => setShowImport(false)} defaultKind="accessory" />}
+      {showImport && <DataImportModal open onClose={() => setShowImport(false)} defaultKind="inventory" />}
       {editing && (
         <EditAccessoryModal
           product={editing}
