@@ -1,9 +1,9 @@
 /**
- * The two decisions the sign-out dialog makes before it erases a device.
+ * Who may erase a device, and what they are told first.
  *
- * A wipe cannot be undone on the till and silently destroys whatever it had not managed to upload,
- * so the control is deliberately harder to reach than a plain sign-out — and staff who sell from a
- * counter but do not own the store are kept off it entirely.
+ * A wipe cannot be undone on the till and silently destroys whatever it had not managed to upload, so it lives
+ * in Settings behind a confirmation rather than in the sign-out dialog a cashier taps ten times a day — and
+ * staff who sell from a counter but do not own the store never see it at all.
  */
 import type { Role } from './types';
 

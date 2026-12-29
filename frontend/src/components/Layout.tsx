@@ -1,14 +1,13 @@
 import { Fragment, useMemo, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, Outlet, useLocation } from 'react-router-dom';
 import {
-  AlertTriangle,
-  Boxes,
   Banknote,
+  Bike,
+  Boxes,
   Calculator,
   CalendarClock,
   CreditCard,
   Crown,
-  Eraser,
   FileBarChart2,
   FileSpreadsheet,
   History,
@@ -38,7 +37,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { useLowStockAlerts } from '../lib/lowStock';
-import { mayWipeDeviceCache, wipeLossWarning } from '../lib/signOutGuard';
+import { isNavLinkActive } from '../lib/navActive';
 import { BrandLogo } from './BrandLogo';
 import { SyncBadge } from './SyncBadge';
 import { NotificationBell } from './NotificationBell';
@@ -68,6 +67,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/customers', label: 'Customers', icon: Users },
   { to: '/transfers', label: 'Stock Transfers', icon: Truck, roles: ['owner_admin', 'store_manager'] },
   { to: '/sales', label: 'Sales & Returns', icon: History },
+  { to: '/sales?tab=deliveries', label: 'Deliveries', icon: Bike },
   { to: '/repairs', label: 'Repairs', icon: Wrench },
   { to: '/suppliers', label: 'Suppliers & POs', icon: Package, roles: ['owner_admin', 'store_manager'] },
   { to: '/credit', label: 'Credit & Installments', icon: CreditCard, section: FINANCE_SECTION },
@@ -119,9 +119,6 @@ export function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [signOutOpen, setSignOutOpen] = useState(false);
-  const [wipeConfirmOpen, setWipeConfirmOpen] = useState(false);
-  const canWipe = mayWipeDeviceCache(user?.role);
-  const lossWarning = wipeLossWarning(counts.pending);
 
   const isOnline = syncState.online && !offline;
 
@@ -134,6 +131,8 @@ export function Layout() {
       ),
     [user],
   );
+
+  const navHrefs = useMemo(() => navItems.map((item) => item.to), [navItems]);
 
   const title = PAGE_TITLES[location.pathname] ?? 'UchPOS';
 
@@ -171,6 +170,7 @@ export function Layout() {
                   : 0;
           // Only sections the role can actually see get a header, and only once each.
           const header = item.section && item.section !== navItems[index - 1]?.section ? item.section : null;
+          const isActive = isNavLinkActive(item.to, location, navHrefs);
           return (
             <Fragment key={item.to}>
               {header &&
@@ -181,20 +181,18 @@ export function Layout() {
                     {header}
                   </div>
                 ))}
-              <NavLink
+              <Link
                 to={item.to}
-                end={item.to === '/'}
                 onClick={() => setSidebarOpen(false)}
                 title={collapsed ? item.label : undefined}
-                className={({ isActive }) =>
-                  `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                    collapsed ? 'justify-center px-2' : ''
-                  } ${
-                    isActive
-                      ? 'bg-emerald-500/15 font-semibold text-emerald-300'
-                      : 'text-slate-400 hover:bg-navy-800 hover:text-slate-200'
-                  }`
-                }
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                  collapsed ? 'justify-center px-2' : ''
+                } ${
+                  isActive
+                    ? 'bg-emerald-500/15 font-semibold text-emerald-300'
+                    : 'text-slate-400 hover:bg-navy-800 hover:text-slate-200'
+                }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
                 {!collapsed && <span className="flex-1">{item.label}</span>}
@@ -207,7 +205,7 @@ export function Layout() {
                     {count}
                   </span>
                 )}
-              </NavLink>
+              </Link>
             </Fragment>
           );
         })}
@@ -243,10 +241,7 @@ export function Layout() {
           </button>
           <button
             className="btn-ghost flex-1"
-            onClick={() => {
-              setWipeConfirmOpen(false);
-              setSignOutOpen(true);
-            }}
+            onClick={() => setSignOutOpen(true)}
             title={collapsed ? 'Sign out' : undefined}
           >
             <LogOut className="h-4 w-4" /> {!collapsed && 'Sign out'}
@@ -343,8 +338,8 @@ export function Layout() {
             {counts.pending > 0 && (
               <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-950/50 px-3 py-2 text-xs text-amber-300">
                 You have <span className="font-semibold">{counts.pending}</span> local change
-                {counts.pending === 1 ? '' : 's'} not yet synced. Wiping the cache discards them permanently —
-                sign out keeping the cache, or sync first.
+                {counts.pending === 1 ? '' : 's'} not yet synced. They stay queued on this device and upload by
+                themselves the next time it connects.
               </p>
             )}
             <div className="mt-5">
@@ -363,73 +358,12 @@ export function Layout() {
               </button>
             </div>
             <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
-              Keeping the cache leaves this device able to sign you in offline with your PIN or password, and
-              any queued sales upload automatically next time it connects. Wiping erases every local record, the
-              offline sign-in profiles and the sync queue — only do this on a device you are handing over.
+              Keeping the cache leaves this device able to sign you in offline with your PIN or password, and any
+              queued sales upload automatically next time it connects. Signing out deletes nothing.
             </p>
             <div className="mt-5 flex justify-end">
               <button className="btn-ghost" onClick={() => setSignOutOpen(false)}>
                 Stay signed in
-              </button>
-            </div>
-            {/* Deliberately out of the action stack, past a separator, and two taps deep: a thumb reaching
-                for sign-out must not be able to erase a till, and a cashier never gets the choice at all. */}
-            {canWipe && (
-              <div className="mt-7 border-t border-navy-700 pt-3 text-center">
-                <button
-                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-4 py-3 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300"
-                  onClick={() => setWipeConfirmOpen(true)}
-                >
-                  <Eraser className="h-3.5 w-3.5" />
-                  Wipe Device Cache &amp; Sign Out
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Lives and dies with the sign-out dialog: dismissing that one must not strand this question on screen. */}
-      {signOutOpen && wipeConfirmOpen && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setWipeConfirmOpen(false);
-          }}
-        >
-          <div className="card w-full max-w-sm p-6">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
-              <div className="min-w-0">
-                <h2 className="text-base font-semibold text-slate-100">Erase this device completely?</h2>
-                {lossWarning ? (
-                  <p className="mt-2 text-xs font-semibold leading-relaxed text-red-400">
-                    {lossWarning.lead}
-                    <span className="font-bold">{counts.pending}</span>
-                    {lossWarning.rest}
-                  </p>
-                ) : (
-                  <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                    Everything on this device — records, offline sign-in profiles and the sync queue — goes with
-                    it. There is no way back from this screen.
-                  </p>
-                )}
-              </div>
-            </div>
-            <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button className="btn-secondary" onClick={() => setWipeConfirmOpen(false)}>
-                Cancel
-              </button>
-              <button
-                className="btn-danger"
-                onClick={() => {
-                  setWipeConfirmOpen(false);
-                  setSignOutOpen(false);
-                  void signOut({ wipeDevice: true });
-                }}
-              >
-                <Eraser className="h-4 w-4" />
-                Yes, wipe local data
               </button>
             </div>
           </div>

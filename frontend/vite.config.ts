@@ -7,7 +7,14 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'branding/favicon.png', 'branding/uchpos-icon-192.png', 'branding/uchpos-icon-512.png'],
+      includeAssets: [
+        'favicon.svg',
+        'branding/favicon.png',
+        'branding/uchpos-icon-192.png',
+        'branding/uchpos-icon-512.png',
+        'branding/uchpos-icon-192-maskable.png',
+        'branding/uchpos-icon-512-maskable.png',
+      ],
       manifest: {
         name: 'UchPOS',
         short_name: 'UchPOS',
@@ -19,6 +26,7 @@ export default defineConfig({
         icons: [
           { src: 'branding/uchpos-icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: 'branding/uchpos-icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: 'branding/uchpos-icon-192-maskable.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
           { src: 'branding/uchpos-icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },

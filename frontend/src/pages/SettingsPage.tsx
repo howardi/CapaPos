@@ -6,6 +6,7 @@ import { db, cacheUserAvatar, exportBackup, listCachedAuthProfiles, logAudit, re
 import { AVATAR_BUDGET, compressImageToDataUrl } from '../lib/images';
 import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { IMPORT_KINDS, downloadTemplate, type ImportKind } from '../lib/dataImport';
+import { mayWipeDeviceCache, wipeLossWarning } from '../lib/signOutGuard';
 import { formatDateTime, uuid } from '../lib/utils';
 import { api } from '../services/api';
 import { dialCodeForCurrency } from '../lib/whatsapp';
@@ -1170,6 +1171,8 @@ function DeviceAuthCard() {
   const [wiping, setWiping] = useState(false);
   const profiles = useLiveQuery(() => listCachedAuthProfiles(), []);
   const legacyCount = useLiveQuery(() => db.users_offline.count(), []);
+  const canWipe = mayWipeDeviceCache(user?.role);
+  const lossWarning = wipeLossWarning(counts.pending);
 
   const unlockMethods = (entry: AuthCacheEntry) =>
     [entry.pin_hash ? 'PIN' : '', entry.verifier_hash ? 'password' : ''].filter(Boolean).join(' + ') || '—';
@@ -1193,9 +1196,6 @@ function DeviceAuthCard() {
           <div className="flex flex-col items-stretch gap-2 sm:min-w-[260px]">
             <button className="btn-secondary w-full" onClick={() => void signOut()}>
               <LogOut className="h-4 w-4" /> Sign Out (Keep Offline Cache)
-            </button>
-            <button className="btn-danger w-full" onClick={() => setWiping(true)}>
-              <Eraser className="h-4 w-4" /> Wipe Device Cache &amp; Sign Out
             </button>
           </div>
         </div>
@@ -1251,15 +1251,34 @@ function DeviceAuthCard() {
             ))}
           </ul>
         )}
+
+        {/* Two taps deep and off the everyday sign-out path: a thumb aimed at "Sign out" must never be able to
+            empty a till, and staff who only sell from it are kept off this entirely. */}
+        {canWipe && (
+          <div className="mt-5 border-t border-navy-700 pt-4">
+            <h4 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              <ShieldAlert className="h-3.5 w-3.5 text-red-400" /> Advanced — Device Storage
+            </h4>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-navy-800 px-3 py-3">
+              <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-slate-400">
+                Erases every local record, cached sign-in profile and queued change on this till, then signs you
+                out. Meant for a device you are handing over or retiring — there is no way back.
+              </p>
+              <button className="btn-danger min-h-11 shrink-0" onClick={() => setWiping(true)}>
+                <Eraser className="h-4 w-4" /> Wipe Device Cache &amp; Sign Out
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <Modal
         open={wiping}
         onClose={() => setWiping(false)}
-        title="Wipe this device?"
+        title="Erase this device completely?"
         footer={
           <div className="flex justify-end gap-2">
-            <button className="btn-ghost" onClick={() => setWiping(false)}>
+            <button className="btn-secondary" onClick={() => setWiping(false)}>
               Cancel
             </button>
             <button
@@ -1269,7 +1288,7 @@ function DeviceAuthCard() {
                 void signOut({ wipeDevice: true });
               }}
             >
-              <Eraser className="h-4 w-4" /> Wipe and sign out
+              <Eraser className="h-4 w-4" /> Yes, wipe local data
             </button>
           </div>
         }
@@ -1279,11 +1298,11 @@ function DeviceAuthCard() {
           products, sales, customers, audit history, the sync queue and every cached sign-in profile — then signs you
           out. It cannot be undone.
         </p>
-        {counts.pending > 0 && (
-          <p className="mt-3 rounded-lg border border-red-500/30 bg-red-950/50 px-3 py-2 text-xs text-red-300">
-            <span className="font-semibold">{counts.pending}</span> change{counts.pending === 1 ? '' : 's'} ha
-            {counts.pending === 1 ? 's' : 've'} not reached the server yet. Wiping now discards them permanently — go to
-            the Sync Center and push first, or choose Sign Out (Keep Offline Cache) instead.
+        {lossWarning && (
+          <p className="mt-3 rounded-lg border border-red-500/30 bg-red-950/50 px-3 py-2 text-xs font-semibold leading-relaxed text-red-400">
+            {lossWarning.lead}
+            <span className="font-bold">{counts.pending}</span>
+            {lossWarning.rest}
           </p>
         )}
         <p className="mt-3 text-xs text-slate-500">
