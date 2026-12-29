@@ -372,6 +372,8 @@ export interface ImportRow {
   identifier: string;
   /** What an inventory row was typed as, once the identifiers were read. */
   rowType?: 'device' | 'bulk';
+  /** Which tab produced the row, set once a whole workbook is planned at once. */
+  sheet?: string;
   /** A blank or totals row: not an error, and nothing is written for it. */
   ignored?: boolean;
   ignoreReason?: string;
@@ -538,13 +540,19 @@ export function detectKind(headers: string[], sheetName = ''): ImportKind | null
 
   const deviceCols = mentions('imei', 'serial', 'sn') || has('brand', 'model');
   const bulkCols = has('sku', 'barcode', 'ean', 'upc') || mentions('qty', 'quantity', 'reorder');
+  // A price list that happens to carry a "Supplier Note" or "Customer" column is still stock, so the
+  // people kinds are only allowed to win when nothing in the sheet counts the goods out.
+  const stockCols =
+    deviceCols ||
+    bulkCols ||
+    (mentions('qty', 'quantity', 'stock') && has('name', 'product', 'item', 'itemname', 'description', 'title'));
   // A sheet that carries both halves is the universal one: half the rows are devices, half are not,
   // and forcing either single kind would reject the other half.
   if (deviceCols && bulkCols) return 'inventory';
 
   if ((mentions('imei') || (has('serialnumber') && has('brand'))) && has('brand') && has('model')) return 'serialized';
-  if (mentions('supplier', 'vendor', 'dealer', 'openingpayable', 'weowe')) return 'supplier';
-  if (mentions('customer', 'client') && !has('sku', 'barcode')) return 'customer';
+  if (!stockCols && mentions('supplier', 'vendor', 'dealer', 'openingpayable', 'weowe')) return 'supplier';
+  if (!stockCols && mentions('customer', 'client')) return 'customer';
   if (has('sku', 'barcode', 'ean', 'upc')) return 'accessory';
   if ((has('qty', 'quantity') || mentions('stock')) && has('name')) return 'accessory';
   if (has('phone', 'mobile', 'email') && has('name')) return 'customer';
@@ -1063,8 +1071,63 @@ function readCsvTabs(text: string, sheetName = 'Google Sheet'): ParsedTab[] {
   return tabsFromWorkbook(XLSX.read(text, { type: 'string' })).map((tab) => ({ ...tab, name: sheetName }));
 }
 
+/**
+ * Cells copied straight out of Google Sheets or Excel arrive as tab-separated text, and that is how
+ * most owners actually move a handful of rows — no file saved, no link shared. SheetJS tells tabs
+ * from commas on its own, so the same header detection a file gets applies here too.
+ */
+export function readPastedTabs(text: string, sheetName = 'Pasted table'): ParsedTab[] {
+  const trimmed = (text ?? '').replace(/\r\n/g, '\n').trim();
+  if (!trimmed) return [];
+  return readCsvTabs(trimmed, sheetName);
+}
+
 export function usableTabs(tabs: ParsedTab[]): ParsedTab[] {
   return tabs.filter((tab) => tab.headers.some((h) => h !== '') && tab.rows.length > 0);
+}
+
+/** One sheet of a workbook, already decided: what it holds, how its columns map, what it yields. */
+export interface SheetPlan {
+  tab: ParsedTab;
+  kind: ImportKind;
+  mapping: Record<string, number>;
+  rows: ImportRow[];
+}
+
+/**
+ * Import All Sheets: every tab of the workbook goes through the same header hunt, the same guess at
+ * what the sheet holds and the same row classifier, so a book with `iPhones`, `Laptops` and
+ * `Accessories` tabs lands in one run instead of three uploads. Identifiers are remembered across
+ * tabs and the later copy is rejected, because one IMEI on two sheets is a filing mistake — writing
+ * it twice would put two devices with the same identity on the till.
+ */
+export function planSheets(
+  tabs: ParsedTab[],
+  corpus: ImportCorpus,
+  options: ImportOptions & { fallbackKind?: ImportKind } = {},
+): SheetPlan[] {
+  const seen = new Map<string, string>();
+  return usableTabs(tabs).map((tab) => {
+    const kind = detectKind(tab.headers, tab.name) ?? options.fallbackKind ?? 'inventory';
+    const mapping = autoMap(tab.headers, FIELDS[kind]);
+    const rows = buildRows(kind, tab, mapping, corpus, options).map((row) => {
+      const stamped = { ...row, sheet: tab.name };
+      if (!row.ok || !row.identifier) return stamped;
+      const key = `${row.kind}:${row.identifier.toLowerCase()}`;
+      const firstSeenOn = seen.get(key);
+      if (!firstSeenOn) {
+        seen.set(key, tab.name);
+        return stamped;
+      }
+      if (firstSeenOn === tab.name) return stamped;
+      return {
+        ...stamped,
+        ok: false,
+        error: `Duplicate ${row.kind === 'serialized' ? 'IMEI/serial' : 'SKU'}: already on the "${firstSeenOn}" tab`,
+      };
+    });
+    return { tab, kind, mapping, rows };
+  });
 }
 
 /* ------------------------------- google sheet links ------------------------------- */

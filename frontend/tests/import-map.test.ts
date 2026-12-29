@@ -15,6 +15,9 @@ import {
   buildRows,
   detectHeaderRow,
   detectKind,
+  planSheets,
+  readFileTabs,
+  readPastedTabs,
   retab,
   unmappedColumns,
   type ImportCorpus,
@@ -538,5 +541,184 @@ describe('universal inventory import', () => {
     expect(mapping.imei_1).toBe(UNIVERSAL_COLUMNS.indexOf('imei_1'));
     expect(mapping.serial_number).toBe(UNIVERSAL_COLUMNS.indexOf('serial_number'));
     expect(mapping.quantity_on_hand).toBe(UNIVERSAL_COLUMNS.indexOf('quantity_on_hand'));
+  });
+});
+
+/* --------------------------------- pasted cells --------------------------------- */
+
+describe('paste from Google Sheets or Excel', () => {
+  it('turns a tab-separated clipboard block into a usable sheet', () => {
+    const tabs = readPastedTabs(
+      'Item name\tIMEI 1\tStorage\tColour\tBuy price\tSell price\n' +
+        'iPhone 15\t356789012345678\t128GB\tBlack\t450000\t520000\n' +
+        'Galaxy A55\t356789012345679\t256GB\tBlue\t380000\t445000\n',
+    );
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].name).toBe('Pasted table');
+    expect(tabs[0].headers.slice(0, 3)).toEqual(['Item name', 'IMEI 1', 'Storage']);
+    expect(tabs[0].rows).toHaveLength(2);
+  });
+
+  it('skips the title line a pasted table usually carries', () => {
+    const [sheet] = readPastedTabs(
+      'Uche Electronics — 3rd December count\n\nDevice\tSerial No\tPrice\nHP EliteBook 840\t5CD9123456\t350000\n',
+    );
+    expect(sheet.headerRow).toBe(2);
+    expect(sheet.headers[0]).toBe('Device');
+    expect(sheet.rows.map((row) => row[0])).toEqual(['HP EliteBook 840']);
+  });
+
+  it('reads a comma-separated paste and still splits devices from bulk', () => {
+    const plans = planSheets(readPastedTabs('name,imei,quantity_on_hand\niPhone 15,356789012345678,\nCable,,120\n'), emptyCorpus);
+    expect(plans).toHaveLength(1);
+    expect(plans[0].kind).toBe('inventory');
+    expect(plans[0].rows.map((row) => row.rowType)).toEqual(['device', 'bulk']);
+    expect(plans[0].rows.every((row) => row.sheet === 'Pasted table')).toBe(true);
+  });
+
+  it('returns nothing for an empty box instead of a phantom sheet', () => {
+    expect(readPastedTabs('   \n\n  ')).toEqual([]);
+  });
+});
+
+/* -------------------------------- import all sheets -------------------------------- */
+
+function namedTab(name: string, headers: string[], rows: string[][], banner: string[][] = []): ParsedTab {
+  return { ...tab(headers, rows, banner), name };
+}
+
+const phoneSheet = namedTab(
+  'iPhones',
+  ['Item name', 'IMEI 1', 'IMEI 2', 'Storage', 'Colour', 'Condition', 'Buy price', 'Sell price'],
+  [
+    ['iPhone 15', '356789012345678', '356789012345679', '128GB', 'Black', 'New', '450000', '520000'],
+    ['Galaxy A55', '356789012345680', '', '256GB', 'Blue', 'UK Used', '380000', '445000'],
+  ],
+);
+
+const laptopSheet = namedTab(
+  'Laptops',
+  ['Device', 'Serial No', 'Condition', 'Cost', 'Price', 'Shelf'],
+  [
+    ['HP EliteBook 840 G6', '5CD9123456', 'UK Used', '285000', '350000', 'A3'],
+    ['MacBook Air M2', 'C02XK1JKLM', 'Brand New', '780000', '950000', 'B1'],
+  ],
+);
+
+const cableSheet = namedTab(
+  'Accessories',
+  ['Product', 'SKU', 'Qty on hand', 'Unit cost', 'Price', 'Supplier Note'],
+  [
+    ['USB-C cable 1m', 'ACC-CBL-1M', '120', '800', '1800', 'Order by Sunday'],
+    ['Anker PowerCore 20000', 'ACC-PBK-20K', '50', '15000', '22000', ''],
+    ['Grand Total', '', '170', '', '', ''],
+  ],
+);
+
+describe('import all sheets', () => {
+  it('reads each tab of a mixed workbook on its own terms', () => {
+    const plans = planSheets([phoneSheet, laptopSheet, cableSheet], emptyCorpus);
+    expect(plans.map((plan) => plan.tab.name)).toEqual(['iPhones', 'Laptops', 'Accessories']);
+    expect(plans.every((plan) => plan.rows.every((row) => row.ok || row.ignored))).toBe(true);
+
+    const [phones, laptops, cables] = plans;
+    expect(phones.rows.map((row) => row.rowType)).toEqual(['device', 'device']);
+    expect(phones.rows[0].record?.imei_1).toBe('356789012345678');
+    expect(phones.rows[1].record?.condition).toBe('Used');
+
+    expect(laptops.rows.map((row) => row.rowType)).toEqual(['device', 'device']);
+    expect(laptops.rows[0].record?.serial_number).toBe('5CD9123456');
+    expect(laptops.rows[0].record?.selling_price).toBe(350000);
+
+    expect(cables.kind).toBe('accessory');
+    expect(cables.rows.map((row) => row.ok)).toEqual([true, true, false]);
+    expect(cables.rows[2].ignoreReason).toContain('Totals row');
+    expect(cables.rows[0].record?.quantity_on_hand).toBe(120);
+  });
+
+  it('carries the sheet name onto every row so the preview can say where it came from', () => {
+    const plans = planSheets([phoneSheet, cableSheet], emptyCorpus);
+    expect(plans.flatMap((plan) => plan.rows).map((row) => row.sheet)).toEqual([
+      'iPhones',
+      'iPhones',
+      'Accessories',
+      'Accessories',
+      'Accessories',
+    ]);
+  });
+
+  it('gives every sheet its own preview columns, so one header set can never mislabel another', () => {
+    const people = namedTab(
+      'Customers',
+      ['Customer Name', 'Phone', 'Credit limit', 'Balance'],
+      [['Mama Ngozi', '08031234567', '500000', '45000']],
+    );
+    const plans = planSheets([phoneSheet, people], emptyCorpus);
+    expect(plans.map((plan) => plan.kind)).toEqual(['inventory', 'customer']);
+
+    // cells are positional against PREVIEW_FIELDS[that sheet's kind], so index 1 is an IMEI on one
+    // tab and a phone number on the next — the mixed table reads label/identifier instead.
+    expect(plans[0].rows[0].cells[1]).toBe('356789012345678');
+    expect(plans[1].rows[0].cells[1]).toBe('08031234567');
+    expect(plans.flatMap((plan) => plan.rows).map((row) => [row.label, row.identifier])).toEqual([
+      ['iPhone 15', '356789012345678'],
+      ['Galaxy A55', '356789012345680'],
+      ['Mama Ngozi', '08031234567'],
+    ]);
+  });
+
+  it('rejects the same IMEI on a second tab instead of stocking one device twice', () => {
+    const returns = namedTab('Returns', ['Device', 'Serial No'], [['iPhone 15 (returned)', '356789012345678']]);
+    const [phones, dupes] = planSheets([phoneSheet, returns], emptyCorpus);
+    expect(phones.rows[0].ok).toBe(true);
+    expect(dupes.rows[0].ok).toBe(false);
+    expect(dupes.rows[0].error).toContain('iPhones');
+  });
+
+  it('drops an empty tab and keeps going with the rest of the book', () => {
+    const plans = planSheets([namedTab('Notes', ['Meeting notes'], []), cableSheet], emptyCorpus);
+    expect(plans.map((plan) => plan.tab.name)).toEqual(['Accessories']);
+  });
+
+  it('applies the forced row mode and category fallback across every tab', () => {
+    const plans = planSheets([phoneSheet, cableSheet], emptyCorpus, { rowMode: 'accessory', category: 'Imported' });
+    expect(plans[0].rows.map((row) => row.rowType)).toEqual(['bulk', 'bulk']);
+    expect(plans[0].rows[0].record?.category).toBe('Imported');
+    expect(plans[1].rows[0].record?.category).toBe('Imported');
+  });
+
+  it('imports every tab of a real multi-sheet .xlsx without an error', async () => {
+    const { utils, write } = await import('xlsx');
+    const wb = utils.book_new();
+    utils.book_append_sheet(
+      wb,
+      utils.aoa_to_sheet([
+        ['Uche Electronics — iPhone list'],
+        [],
+        ['Item name', 'IMEI 1', 'Buy price', 'Sell price'],
+        ['iPhone 15', '356789012345678', '450000', '520000'],
+      ]),
+      'iPhones',
+    );
+    utils.book_append_sheet(wb, utils.aoa_to_sheet([]), 'Scratch');
+    utils.book_append_sheet(
+      wb,
+      utils.aoa_to_sheet([
+        ['Product', 'SKU', 'Qty', 'Cost', 'Price'],
+        ['USB-C cable 1m', 'ACC-CBL-1M', '120', '800', '1800'],
+        ['Total', '', '120', '', ''],
+      ]),
+      'Accessories',
+    );
+    const buffer: ArrayBuffer = write(wb, { type: 'array', bookType: 'xlsx' });
+    const tabs = await readFileTabs(new File([buffer], 'dealer-stock.xlsx'));
+    expect(tabs.map((t) => t.name)).toEqual(['iPhones', 'Scratch', 'Accessories']);
+
+    const plans = planSheets(tabs, emptyCorpus);
+    expect(plans.map((plan) => plan.tab.name)).toEqual(['iPhones', 'Accessories']);
+    expect(plans[0].rows.map((row) => row.rowType)).toEqual(['device']);
+    expect(plans[0].rows[0].identifier).toBe('356789012345678');
+    expect(plans[1].rows.map((row) => row.ok)).toEqual([true, false]);
+    expect(plans[1].rows[1].ignoreReason).toContain('Totals row');
   });
 });

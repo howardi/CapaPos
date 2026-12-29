@@ -5,9 +5,11 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ClipboardPaste,
   Download,
   FileSpreadsheet,
   FileUp,
+  Layers,
   Link2,
   Loader2,
   Package,
@@ -30,7 +32,9 @@ import {
   downloadTemplate,
   fetchGoogleSheetTabs,
   parseNum,
+  planSheets,
   readFileTabs,
+  readPastedTabs,
   retab,
   unmappedColumns,
   usableTabs,
@@ -39,6 +43,7 @@ import {
   type ImportRow,
   type ParsedTab,
   type RowMode,
+  type SheetPlan,
 } from '../lib/dataImport';
 import { PRODUCT_CATEGORY_SUGGESTIONS } from '../lib/categories';
 import { useAuth } from '../context/AuthContext';
@@ -48,7 +53,7 @@ import { syncEngine } from '../services/syncEngine';
 import { formatCurrency } from '../utils/currency';
 
 type Step = 'source' | 'map' | 'commit' | 'done';
-type SourceTab = 'file' | 'link';
+type SourceTab = 'file' | 'link' | 'paste';
 
 const STEPS: { id: Step; label: string }[] = [
   { id: 'source', label: 'Upload / Paste' },
@@ -83,6 +88,8 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
   const [rowMode, setRowMode] = useState<RowMode>('auto');
   const [mode, setMode] = useState<ImportMode>('skip');
   const [sheetUrl, setSheetUrl] = useState('');
+  const [pasteText, setPasteText] = useState('');
+  const [allSheets, setAllSheets] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -104,13 +111,16 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
   const corpus = corpusState ?? null;
 
   const activeTab = tabs.find((t) => t.name === tabName) ?? tabs[0];
-  const rows = useMemo<ImportRow[]>(
-    () =>
-      activeTab && corpus
-        ? buildRows(kind, activeTab, mapping, corpus, { category: targetCategory, rowMode })
-        : [],
-    [activeTab, corpus, kind, mapping, targetCategory, rowMode],
+  /** Whole-workbook mode: every tab keeps its own detected kind, header row and column map. */
+  const plans = useMemo<SheetPlan[]>(
+    () => (allSheets && corpus ? planSheets(tabs, corpus, { category: targetCategory, rowMode }) : []),
+    [allSheets, tabs, corpus, targetCategory, rowMode],
   );
+  const rows = useMemo<ImportRow[]>(() => {
+    if (!corpus) return [];
+    if (allSheets) return plans.flatMap((plan) => plan.rows);
+    return activeTab ? buildRows(kind, activeTab, mapping, corpus, { category: targetCategory, rowMode }) : [];
+  }, [allSheets, plans, activeTab, corpus, kind, mapping, targetCategory, rowMode]);
   const validRows = useMemo(() => rows.filter((r) => r.ok), [rows]);
   const matched = validRows.filter((r) => r.existingId).length;
   const fresh = validRows.length - matched;
@@ -119,6 +129,24 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
   const warned = validRows.filter((r) => r.warning).length;
   const deviceRows = validRows.filter((r) => r.rowType === 'device').length;
   const bulkRows = validRows.filter((r) => r.rowType === 'bulk').length;
+  /** Only a sheet whose rows were typed one at a time has a Device/Accessory column to show. */
+  const showsRowType = validRows.some((r) => r.rowType);
+  /** Per-tab tallies behind the Import All Sheets summary. */
+  const planStats = useMemo(
+    () =>
+      plans.map((plan) => {
+        const ready = plan.rows.filter((r) => r.ok);
+        return {
+          plan,
+          ready: ready.length,
+          devices: ready.filter((r) => r.rowType === 'device').length,
+          bulk: ready.filter((r) => r.rowType === 'bulk').length,
+          invalid: plan.rows.filter((r) => !r.ok && !r.ignored).length,
+          ignored: plan.rows.filter((r) => r.ignored).length,
+        };
+      }),
+    [plans],
+  );
   const offline = typeof navigator !== 'undefined' && !navigator.onLine;
   const fields = FIELDS[kind];
   const previewKeys = PREVIEW_FIELDS[kind];
@@ -140,9 +168,11 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
     setMapping({});
     setTargetCategory('');
     setRowMode('auto');
+    setAllSheets(false);
     setResult(null);
     setError('');
     setSheetUrl('');
+    setPasteText('');
   };
 
   const close = () => {
@@ -156,6 +186,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
     setKind(detected);
     setTabName(tab.name);
     setMapping(autoMap(tab.headers, FIELDS[detected]));
+    setAllSheets(false);
     setError('');
   };
 
@@ -222,13 +253,25 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
     }
   };
 
+  const onPaste = () => {
+    setError('');
+    setBusy(true);
+    try {
+      acceptTabs(readPastedTabs(pasteText), 'Pasted table');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const commit = async () => {
     if (!settings || !user || validRows.length === 0) return;
     setBusy(true);
     setError('');
     try {
       const outcome = await runDataImport({
-        kind,
+        // A whole workbook spans devices, stock and people, so the audit entry names the batch by
+        // what it was fed as rather than by whichever tab happened to be open.
+        kind: allSheets ? 'inventory' : kind,
         rows: validRows,
         mode,
         branchId: settings.branch_id,
@@ -252,7 +295,19 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
 
   const previewColumns: Column<{ row: ImportRow; index: number }>[] = [
     { key: 'idx', header: '#', nowrap: true, render: (v) => <span className="text-slate-500">{v.index + 1}</span> },
-    ...(kind === 'inventory'
+    ...(allSheets
+      ? [
+          {
+            key: 'sheet',
+            header: 'Sheet',
+            nowrap: true,
+            render: (v: { row: ImportRow; index: number }) => (
+              <span className="text-slate-400">{v.row.sheet || '—'}</span>
+            ),
+          },
+        ]
+      : []),
+    ...(showsRowType
       ? [
           {
             key: 'rowType',
@@ -273,18 +328,36 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
           },
         ]
       : []),
-    ...previewKeys.map((key, i) => ({
-      key,
-      header: fieldLabel(key),
-      align: MONEY_FIELD.test(key) || key.includes('quantity') ? ('right' as const) : ('left' as const),
-      render: (v: { row: ImportRow; index: number }) => {
-        const raw = v.row.cells[i] ?? '';
-        if (!raw) return <span className="text-slate-600">—</span>;
-        return MONEY_FIELD.test(key)
-          ? formatCurrency(parseNum(raw), settings ?? undefined)
-          : raw;
-      },
-    })),
+    // Mixed sheets have no shared column set: a device row's cells are IMEI/qty while a customer's are
+    // phone/credit, and reading one against the other's headers shows a phone number as an IMEI. The
+    // two fields every builder fills the same way — what the row is called and what it is keyed by.
+    ...(allSheets
+      ? [
+          {
+            key: 'label',
+            header: 'Item',
+            render: (v: { row: ImportRow; index: number }) => v.row.label || <span className="text-slate-600">—</span>,
+          },
+          {
+            key: 'identifier',
+            header: 'Keyed by',
+            render: (v: { row: ImportRow; index: number }) => (
+              <span className="font-mono text-xs text-slate-300">{v.row.identifier || '—'}</span>
+            ),
+          },
+        ]
+      : previewKeys.map((key, i) => ({
+          key,
+          header: fieldLabel(key),
+          align: MONEY_FIELD.test(key) || key.includes('quantity') ? ('right' as const) : ('left' as const),
+          render: (v: { row: ImportRow; index: number }) => {
+            const raw = v.row.cells[i] ?? '';
+            if (!raw) return <span className="text-slate-600">—</span>;
+            return MONEY_FIELD.test(key)
+              ? formatCurrency(parseNum(raw), settings ?? undefined)
+              : raw;
+          },
+        }))),
     {
       key: 'status',
       header: 'Status',
@@ -337,7 +410,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
           </button>
           <span className="text-xs text-slate-500">
             {validRows.length} ready
-            {kind === 'inventory' && validRows.length > 0 && (
+            {showsRowType && validRows.length > 0 && (
               <span className="text-slate-400">
                 {' '}
                 · {deviceRows} device{deviceRows === 1 ? '' : 's'} · {bulkRows} bulk
@@ -468,9 +541,15 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
               >
                 <Link2 className="mr-1 inline h-3 w-3" /> Google Sheet link
               </button>
+              <button
+                className={`badge ${sourceTab === 'paste' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-navy-700 text-slate-400'}`}
+                onClick={() => setSourceTab('paste')}
+              >
+                <ClipboardPaste className="mr-1 inline h-3 w-3" /> Paste cells
+              </button>
             </div>
 
-            {sourceTab === 'file' ? (
+            {sourceTab === 'file' && (
               <div
                 className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-8 text-center transition-colors ${
                   dragging ? 'border-emerald-400 bg-emerald-500/10' : 'border-navy-600 hover:border-navy-500'
@@ -505,7 +584,9 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                   }}
                 />
               </div>
-            ) : (
+            )}
+
+            {sourceTab === 'link' && (
               <div className="space-y-2">
                 <label className="label">Paste the sheet address</label>
                 <input
@@ -528,9 +609,37 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                 </button>
                 {offline && (
                   <p className="text-xs text-amber-300">
-                    You are offline — a Google Sheet needs a connection. Excel and CSV import still work.
+                    You are offline — a Google Sheet link needs a connection. File uploads and pasted cells still work.
                   </p>
                 )}
+              </div>
+            )}
+
+            {sourceTab === 'paste' && (
+              <div className="space-y-2">
+                <label className="label">Copy the rows, then paste them here</label>
+                <textarea
+                  className="input min-h-[9rem] font-mono text-xs"
+                  spellCheck={false}
+                  placeholder={`Item\tIMEI\tStorage\tColour\tCost\tPrice\tQty\niPhone 15\t356789012345678\t128GB\tBlack\t450000\t520000\t\nUSB-C cable\t\t\t\t800\t1800\t120`}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                />
+                <p className="text-xs text-slate-500">
+                  Straight out of Google Sheets or Excel — tabs and commas both work, and a title or date line sitting
+                  above the column names is skipped for you. Nothing is written until you confirm on the last step.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button className="btn-primary" disabled={busy || pasteText.trim() === ''} onClick={onPaste}>
+                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Table2 className="h-4 w-4" />}
+                    Read pasted table
+                  </button>
+                  {pasteText !== '' && (
+                    <button className="btn-ghost" onClick={() => setPasteText('')}>
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -550,13 +659,24 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
           <div className="space-y-4">
             {tabs.length > 1 && (
               <div>
-                <label className="label">Sheet tab</label>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="label mb-0">Sheet tab</label>
+                  <button
+                    className={`badge cursor-pointer ${
+                      allSheets ? 'bg-emerald-500/20 text-emerald-300' : 'bg-navy-700 text-slate-300 hover:bg-navy-600'
+                    }`}
+                    onClick={() => setAllSheets((on) => !on)}
+                  >
+                    <Layers className="mr-1 inline h-3 w-3" />
+                    {allSheets ? `Importing all ${tabs.length} sheets` : `Import all ${tabs.length} sheets`}
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-2">
                   {tabs.map((t) => (
                     <button
                       key={t.name}
                       className={`badge cursor-pointer ${
-                        t.name === activeTab.name
+                        !allSheets && t.name === activeTab.name
                           ? 'bg-emerald-500/20 text-emerald-300'
                           : 'bg-navy-700 text-slate-300 hover:bg-navy-600'
                       }`}
@@ -566,10 +686,16 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                     </button>
                   ))}
                 </div>
+                {allSheets && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Every tab is read on its own: its own header row, its own guess at what it holds, its own column
+                    map. Pick one tab above to fine-tune that sheet by hand instead.
+                  </p>
+                )}
               </div>
             )}
 
-            {bannerRows.length > 1 && (
+            {!allSheets && bannerRows.length > 1 && (
               <div>
                 <label className="label">Header row</label>
                 <select
@@ -590,26 +716,56 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
               </div>
             )}
 
-            <div>
-              <label className="label">Importing as</label>
-              <select
-                className="input max-w-xs"
-                value={kind}
-                onChange={(e) => {
-                  const next = e.target.value as ImportKind;
-                  setKind(next);
-                  setMapping(autoMap(activeTab.headers, FIELDS[next]));
-                }}
-              >
-                {IMPORT_KINDS.map((k) => (
-                  <option key={k.value} value={k.value}>
-                    {k.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {!allSheets && (
+              <div>
+                <label className="label">Importing as</label>
+                <select
+                  className="input max-w-xs"
+                  value={kind}
+                  onChange={(e) => {
+                    const next = e.target.value as ImportKind;
+                    setKind(next);
+                    setMapping(autoMap(activeTab.headers, FIELDS[next]));
+                  }}
+                >
+                  {IMPORT_KINDS.map((k) => (
+                    <option key={k.value} value={k.value}>
+                      {k.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-            {kind === 'inventory' && (
+            {allSheets && (
+              <div className="space-y-2">
+                <label className="label">What each sheet was read as</label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {planStats.map(({ plan, ready, devices, bulk, invalid, ignored }) => (
+                    <div
+                      key={plan.tab.name}
+                      className="rounded-lg border border-navy-700 bg-navy-800/60 p-2.5 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-slate-200">{plan.tab.name}</span>
+                        <span className="badge shrink-0 bg-navy-700 text-slate-300">
+                          {IMPORT_KINDS.find((k) => k.value === plan.kind)?.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-slate-400">
+                        <span className="text-emerald-300">{ready} ready</span>
+                        {devices > 0 && <span className="text-sky-300">{devices} device{devices === 1 ? '' : 's'}</span>}
+                        {bulk > 0 && <span>{bulk} bulk</span>}
+                        {invalid > 0 && <span className="text-red-300">{invalid} invalid</span>}
+                        {ignored > 0 && <span>{ignored} skipped</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(allSheets || kind === 'inventory') && (
               <div>
                 <label className="label">Row type</label>
                 <select
@@ -629,7 +785,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
               </div>
             )}
 
-            {(kind === 'accessory' || kind === 'inventory') && (
+            {(allSheets || kind === 'accessory' || kind === 'inventory') && (
               <div>
                 <label className="label">Target category</label>
                 <select
@@ -650,52 +806,54 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
               </div>
             )}
 
-            <div>
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <label className="label mb-0">Map columns</label>
-                <button
-                  className="btn-ghost !py-1 text-[11px]"
-                  onClick={() => setMapping(autoMap(activeTab.headers, fields))}
-                >
-                  Re-guess mapping
-                </button>
+            {!allSheets && (
+              <div>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <label className="label mb-0">Map columns</label>
+                  <button
+                    className="btn-ghost !py-1 text-[11px]"
+                    onClick={() => setMapping(autoMap(activeTab.headers, fields))}
+                  >
+                    Re-guess mapping
+                  </button>
+                </div>
+                {missingRequired.length > 0 && (
+                  <p className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">
+                    Not found in this sheet: {missingRequired.map((f) => f.label).join(', ')}. Point those at a column
+                    or the rows will be rejected — nothing gets invented for them.
+                  </p>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {fields.map((field) => (
+                    <div key={field.key}>
+                      <label className="label">
+                        {field.label}
+                        {field.required ? ' *' : ''}
+                      </label>
+                      <select
+                        className="input"
+                        value={mapping[field.key] ?? -1}
+                        onChange={(e) => setMapping((m) => ({ ...m, [field.key]: Number(e.target.value) }))}
+                      >
+                        <option value={-1}>— not mapped —</option>
+                        {activeTab.headers.map((h, i) => (
+                          <option key={i} value={i}>
+                            {h || `Column ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+                {droppedColumns.length > 0 && (
+                  <p className="mt-2 text-[11px] text-slate-500">
+                    Left alone and never an error: {droppedColumns.join(', ')}
+                    {droppedColumns.length < unmappedColumns(activeTab.headers, mapping).length ? ', …' : ''}. Point
+                    one at “{fieldLabel('notes')}” if you want it kept.
+                  </p>
+                )}
               </div>
-              {missingRequired.length > 0 && (
-                <p className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">
-                  Not found in this sheet: {missingRequired.map((f) => f.label).join(', ')}. Point those at a column or
-                  the rows will be rejected — nothing gets invented for them.
-                </p>
-              )}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {fields.map((field) => (
-                  <div key={field.key}>
-                    <label className="label">
-                      {field.label}
-                      {field.required ? ' *' : ''}
-                    </label>
-                    <select
-                      className="input"
-                      value={mapping[field.key] ?? -1}
-                      onChange={(e) => setMapping((m) => ({ ...m, [field.key]: Number(e.target.value) }))}
-                    >
-                      <option value={-1}>— not mapped —</option>
-                      {activeTab.headers.map((h, i) => (
-                        <option key={i} value={i}>
-                          {h || `Column ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ))}
-              </div>
-              {droppedColumns.length > 0 && (
-                <p className="mt-2 text-[11px] text-slate-500">
-                  Left alone and never an error: {droppedColumns.join(', ')}
-                  {droppedColumns.length < unmappedColumns(activeTab.headers, mapping).length ? ', …' : ''}. Point one
-                  at “{fieldLabel('notes')}” if you want it kept.
-                </p>
-              )}
-            </div>
+            )}
 
             <div className="rounded-lg border border-navy-700">
               <ResponsiveTable
@@ -709,12 +867,15 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 text-sm font-medium text-slate-200">
                         #{v.index + 1} {v.row.label}
+                        {allSheets && v.row.sheet && (
+                          <span className="ml-1 text-[11px] font-normal text-slate-500">{v.row.sheet}</span>
+                        )}
                       </div>
                       {v.row.ignored ? (
                         <span className="badge shrink-0 bg-navy-700 text-slate-400">Skipped</span>
                       ) : v.row.ok ? (
                         <span className="flex shrink-0 flex-col items-end gap-1">
-                          {kind === 'inventory' && (
+                          {showsRowType && (
                             <span
                               className={`badge ${
                                 v.row.rowType === 'device' ? 'bg-sky-500/15 text-sky-300' : 'bg-emerald-500/15 text-emerald-300'
@@ -738,18 +899,27 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                       )}
                     </div>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-                      {previewKeys.map((key, i) => {
-                        const raw = v.row.cells[i];
-                        if (!raw) return null;
-                        return (
-                          <span key={key}>
-                            {fieldLabel(key)}{' '}
-                            <span className="text-slate-200">
-                              {MONEY_FIELD.test(key) ? formatCurrency(parseNum(raw), settings ?? undefined) : raw}
-                            </span>
+                      {allSheets ? (
+                        v.row.identifier ? (
+                          <span>
+                            Keyed by{' '}
+                            <span className="font-mono text-[11px] text-slate-200">{v.row.identifier}</span>
                           </span>
-                        );
-                      })}
+                        ) : null
+                      ) : (
+                        previewKeys.map((key, i) => {
+                          const raw = v.row.cells[i];
+                          if (!raw) return null;
+                          return (
+                            <span key={key}>
+                              {fieldLabel(key)}{' '}
+                              <span className="text-slate-200">
+                                {MONEY_FIELD.test(key) ? formatCurrency(parseNum(raw), settings ?? undefined) : raw}
+                              </span>
+                            </span>
+                          );
+                        })
+                      )}
                     </div>
                     {v.row.warning && v.row.ok && (
                       <p className="text-[11px] text-amber-300/90">{v.row.warning}</p>
@@ -818,7 +988,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
               </div>
             </div>
 
-            {kind === 'inventory' && (
+            {showsRowType && (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-700 bg-navy-800/60 p-3 text-xs">
                 <span className="text-slate-400">Written as</span>
                 <span className="badge bg-sky-500/15 text-sky-300">
@@ -841,8 +1011,10 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
 
             <p className="text-xs text-slate-500">
               From <span className="text-slate-300">{sourceLabel || 'spreadsheet'}</span> into{' '}
-              {IMPORT_KINDS.find((k) => k.value === kind)?.label} for branch{' '}
-              {settings?.branch_name}. Rows save locally first and queue for MongoDB Atlas automatically.
+              {allSheets
+                ? `all ${planStats.length} sheets`
+                : IMPORT_KINDS.find((k) => k.value === kind)?.label}{' '}
+              for branch {settings?.branch_name}. Rows save locally first and queue for MongoDB Atlas automatically.
             </p>
           </div>
         )}
