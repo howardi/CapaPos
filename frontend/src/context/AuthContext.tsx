@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AuthCacheEntry, AuthUser, LoginResponse, OfflineUser, RegisterRequest, StoreSettings } from '../lib/types';
 import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier } from '../lib/utils';
 import type { SettingsStatus } from '../lib/onboarding';
+import { loginCursor } from '../lib/syncCursor';
 import {
   cacheAuthProfile,
   db,
@@ -9,10 +10,12 @@ import {
   ensureSettings,
   findCachedAuthProfile,
   getCachedAuthProfile,
+  getMeta,
   recordCachedAuthFailure,
   saveCachedAuthTokens,
   saveOfflineUsers,
   setDeviceTenantId,
+  setMeta,
   touchCachedAuthProfile,
   wipeDeviceBusinessStorage,
   wipeDeviceCache,
@@ -297,7 +300,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
       await saveOfflineUsers(response.offline_users as OfflineUser[]);
-      await db.meta.put({ key: 'last_synced_at', value: response.server_time });
+      // Signing in earns no watermark. Stamping the login instant made the first delta pull ask only
+      // for records newer than the sign-in and skip the store's whole history, so the cursor stays
+      // where the last real pull left it — and a till holding nothing starts again from empty.
+      const localIsEmpty = (await db.sales.count()) === 0 && (await db.products.count()) === 0;
+      await setMeta('last_synced_at', loginCursor(await getMeta('last_synced_at'), localIsEmpty));
       if (response.user?.tenant_id) {
         // After the wipe, because clearing the device clears this key too.
         await setDeviceTenantId(response.user.tenant_id);

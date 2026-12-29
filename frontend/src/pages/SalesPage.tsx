@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Banknote, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, ReceiptText, RotateCcw, Search, Settings2, Truck, X } from 'lucide-react';
+import { Banknote, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Truck, X } from 'lucide-react';
 import { db, returnSale, updateRider, updateSaleDelivery, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
 import { useAuth } from '../context/AuthContext';
@@ -12,6 +12,7 @@ import { Modal } from '../components/Modal';
 import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
+import { ReceiptModal } from '../components/ReceiptModal';
 import { SendSigningLinkButton } from '../components/SendSigningLinkButton';
 import { ItemImage } from '../components/ItemImage';
 import type { CustomerType, DeliveryStatus, Product, ReturnedItem, Rider, Sale, SaleItem } from '../lib/types';
@@ -1235,6 +1236,7 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
   const { settings } = useAuth();
   // Local copy so the acceptance mark lands in the header the moment it is captured.
   const [sale, setSale] = useState(saleProp);
+  const [receipt, setReceipt] = useState(false);
   useEffect(() => setSale(saleProp), [saleProp]);
     const customer = useLiveQuery(
     async () => (sale.customer_id ? db.customers.get(sale.customer_id) : undefined),
@@ -1256,6 +1258,7 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
   );
   const phone = credit?.customer_phone || customer?.phone || '';
   return (
+    <>
     <Modal open onClose={onClose} title={`Sale ${sale.receipt_no}`} wide>
       <div className="mb-3 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
         <p className="text-slate-400">
@@ -1305,6 +1308,9 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
         )}
       </div>
       <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+        <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setReceipt(true)}>
+          <Printer className="h-3.5 w-3.5" /> Print / View Receipt
+        </button>
         <SaleSignatureButton sale={sale} onSaved={setSale} />
         <SendSigningLinkButton sale={sale} settings={settings} customerPhone={phone} />
         {phone && (
@@ -1399,6 +1405,8 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
         )}
       </div>
     </Modal>
+      {receipt && <ReceiptModal sale={sale} credit={credit} onClose={() => setReceipt(false)} />}
+    </>
   );
 }
 

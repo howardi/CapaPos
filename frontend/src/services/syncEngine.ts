@@ -8,6 +8,7 @@ import {
   retryPendingEvents,
   setMeta,
 } from '../db/dexie';
+import { pullSince } from '../lib/syncCursor';
 
 const SYNC_INTERVAL_MS = 30_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
@@ -148,7 +149,7 @@ class SyncEngine {
       }
 
       this.setState({ phase: 'pulling' });
-      const since = (await getMeta('last_synced_at')) ?? '';
+      const since = pullSince(await getMeta('last_synced_at'));
       const pull = await api.pull(since);
       await applyPull(pull);
       const serverTime = typeof pull.server_time === 'string' && pull.server_time ? pull.server_time : '';
