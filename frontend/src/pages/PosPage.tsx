@@ -121,6 +121,9 @@ export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = fals
             ))}
           </div>
         </div>
+        <div className="border-t border-navy-700 px-5 py-2 text-xs text-slate-500">
+          For full printer preview, print from Chrome or Edge.
+        </div>
       </div>
     </div>
   );

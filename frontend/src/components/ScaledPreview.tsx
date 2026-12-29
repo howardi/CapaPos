@@ -10,10 +10,11 @@ export const RECEIPT_WIDTH_PX: Record<ReceiptFormat, number> = {
 interface ScaledPreviewProps {
   width: number;
   children: ReactNode;
-  minScale?: number;
 }
 
-export function ScaledPreview({ width, children, minScale = 0.5 }: ScaledPreviewProps) {
+/** Shrinks the sheet to the pane instead of scrolling it: an A4 invoice must show edge to edge on a
+ *  phone, and a clipped right column is a worse preview than a small one. */
+export function ScaledPreview({ width, children }: ScaledPreviewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -24,7 +25,7 @@ export function ScaledPreview({ width, children, minScale = 0.5 }: ScaledPreview
     const sheet = sheetRef.current;
     if (!scroll || !sheet) return;
     const update = () => {
-      const next = Math.max(Math.min(1, scroll.clientWidth / width), minScale);
+      const next = scroll.clientWidth ? Math.min(1, scroll.clientWidth / width) : 1;
       setScale(next);
       setSizerHeight(Math.ceil(sheet.offsetHeight * next));
     };
@@ -33,7 +34,7 @@ export function ScaledPreview({ width, children, minScale = 0.5 }: ScaledPreview
     observer.observe(scroll);
     observer.observe(sheet);
     return () => observer.disconnect();
-  }, [width, minScale]);
+  }, [width]);
 
   return (
     <div ref={scrollRef} className="preview-scroll overflow-x-auto">

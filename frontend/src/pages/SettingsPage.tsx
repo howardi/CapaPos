@@ -24,75 +24,36 @@ import { SubscriptionPage } from './SubscriptionPage';
 import { DEFAULT_PRINT_SETTINGS, CURRENCIES } from '../lib/types';
 import type { AuthCacheEntry, BankAccount, CommissionRule, PrintSettings, ReceiptPaperSize, ReceiptTemplate, Role, Sale, StoreSettings, ThemePreference } from '../lib/types';
 
+type SettingsTab = 'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail' | 'customers' | 'billing';
+
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; Icon: typeof Store }> = [
+  { id: 'store', label: 'Store', Icon: Store },
+  { id: 'printing', label: 'Printing & Receipts', Icon: Printer },
+  { id: 'templates', label: 'Templates', Icon: LayoutTemplate },
+  { id: 'appearance', label: 'Appearance', Icon: Palette },
+  { id: 'retail', label: 'Retail & Safety', Icon: ShieldAlert },
+  { id: 'customers', label: 'Customer Types', Icon: Tags },
+  { id: 'users', label: 'Staff & Commissions', Icon: Users },
+  { id: 'billing', label: 'Subscription', Icon: CreditCard },
+];
+
 export function SettingsPage() {
-  const [tab, setTab] = useState<'store' | 'printing' | 'templates' | 'users' | 'appearance' | 'retail' | 'customers' | 'billing'>('store');
+  const [tab, setTab] = useState<SettingsTab>('store');
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-1 rounded-lg bg-navy-800 p-1 sm:w-[54rem]">
-        <button
-          onClick={() => setTab('store')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'store' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Store className="h-4 w-4" /> Store
-        </button>
-        <button
-          onClick={() => setTab('printing')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'printing' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Printer className="h-4 w-4" /> Printing &amp; Receipts
-        </button>
-        <button
-          onClick={() => setTab('templates')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'templates' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <LayoutTemplate className="h-4 w-4" /> Templates
-        </button>
-        <button
-          onClick={() => setTab('appearance')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'appearance' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Palette className="h-4 w-4" /> Appearance
-        </button>
-        <button
-          onClick={() => setTab('retail')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'retail' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <ShieldAlert className="h-4 w-4" /> Retail &amp; Safety
-        </button>
-        <button
-          onClick={() => setTab('customers')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'customers' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Tags className="h-4 w-4" /> Customer Types
-        </button>
-        <button
-          onClick={() => setTab('users')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'users' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Users className="h-4 w-4" /> Staff &amp; Commissions
-        </button>
-        <button
-          onClick={() => setTab('billing')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-            tab === 'billing' ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <CreditCard className="h-4 w-4" /> Subscription
-        </button>
+      <div className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto whitespace-nowrap rounded-lg bg-navy-800 p-1 sm:w-max sm:max-w-full">
+        {SETTINGS_TABS.map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            onClick={() => setTab(id)}
+            aria-current={tab === id ? 'page' : undefined}
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+              tab === id ? 'bg-navy-700 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Icon className="h-4 w-4 shrink-0" /> {label}
+          </button>
+        ))}
       </div>
       {tab === 'store' ? (
         <div className="space-y-4">
@@ -1556,6 +1517,9 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
               </ScaledPreview>
             ))}
           </div>
+        </div>
+        <div className="border-t border-navy-700 px-5 py-2 text-xs text-slate-500">
+          For full printer preview, print from Chrome or Edge.
         </div>
       </div>
     </div>
