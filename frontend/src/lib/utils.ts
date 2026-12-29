@@ -194,3 +194,20 @@ export function uniqueBy<T>(items: T[], key: (item: T) => string): T[] {
     return true;
   });
 }
+
+/**
+ * The name a greeting should use. Till staff are saved as "First Last", so the first word is the
+ * one that reads like a person rather than a shop sign; a single-word display name still works.
+ */
+export function greetingName(
+  user: { display_name?: string; username?: string } | null | undefined,
+  storeName?: string,
+): string {
+  const displayName = (user?.display_name ?? '').trim();
+  return (
+    displayName.split(/\s+/)[0] ||
+    (user?.username ?? '').trim() ||
+    (storeName ?? '').trim() ||
+    'there'
+  );
+}

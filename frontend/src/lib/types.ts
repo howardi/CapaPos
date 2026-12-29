@@ -714,6 +714,12 @@ export interface StoreSettings {
   dispatch_fee_default?: number;
   tenant_id?: string;
   onboarding_completed?: boolean;
+  /**
+   * True only on the defaults row a device writes for itself before the server has answered.
+   * The sync watermark trusts `updated_at`, and a scaffold stamped "now" would outrank the store's
+   * real document forever, so every merge has to be able to tell the two apart.
+   */
+  local_draft?: boolean;
   created_at: string;
   updated_at: string;
 }

@@ -6,9 +6,9 @@ import {
   partyKey,
   recordCreditorPayment,
   recordVendorCreditPayment,
-  round2,
   type PartyBalance,
 } from '../db/dexie';
+import { round2 } from '../lib/money';
 import { formatDate, localDateKey } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';

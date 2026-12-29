@@ -1,13 +1,7 @@
+import { lineTotals, round2 } from './money';
 import type { CustomerType, Sale, SaleItem } from './types';
 import { customerTypeLabel } from './customerTypes';
 import { localDateKey } from './utils';
-
-/**
- * Mirrors `round2` in db/dexie.ts so the itemized report lands on the same cents as the POS
- * receipts it reconciles against. Kept local so this module stays importable without the
- * database layer.
- */
-const r2 = (value: number) => Math.round(value * 100) / 100;
 
 export interface ItemizedRow {
   key: string;
@@ -53,16 +47,15 @@ export function buildItemizedRows(sales: Sale[]): ItemizedRow[] {
   return sales.flatMap((sale) =>
     sale.items.map((item, index) => {
       const qty = item.qty || 0;
-      const unitPrice = item.unit_price || 0;
-      const unitCost = item.cost_price || 0;
+      const lines = lineTotals(item.unit_price, qty, item.cost_price);
       return {
         key: `${sale.id}:${index}`,
         sale,
         item,
         qty,
-        lineTotal: r2(unitPrice * qty),
-        lineCost: r2(unitCost * qty),
-        profit: r2((unitPrice - unitCost) * qty),
+        lineTotal: lines.lineTotal,
+        lineCost: lines.lineCost,
+        profit: lines.profit,
       };
     }),
   );
@@ -104,13 +97,13 @@ export function summarizeItemizedRows(rows: ItemizedRow[]): ItemizedSummary {
     lines: rows.length,
     qty,
     receipts: receipts.size,
-    revenue: r2(revenue),
-    cost: r2(cost),
-    profit: r2(profit),
-    marginPct: revenue > 0 ? r2((profit / revenue) * 100) : 0,
-    discounts: r2(discounts),
-    dispatchFees: r2(dispatchFees),
-    pnlGrossProfit: r2(revenue - discounts + dispatchFees - cost),
+    revenue: round2(revenue),
+    cost: round2(cost),
+    profit: round2(profit),
+    marginPct: revenue > 0 ? round2((profit / revenue) * 100) : 0,
+    discounts: round2(discounts),
+    dispatchFees: round2(dispatchFees),
+    pnlGrossProfit: round2(revenue - discounts + dispatchFees - cost),
   };
 }
 
@@ -130,11 +123,11 @@ export function itemizedExportRows(rows: ItemizedRow[], includeCost: boolean): A
       Type: row.item.type === 'serialized' ? 'Device' : 'Accessory',
       'IMEI / Serial / SKU': row.item.serial_or_sku,
       Qty: row.qty,
-      'Unit Price': r2(row.item.unit_price || 0),
+      'Unit Price': round2(row.item.unit_price || 0),
       'Line Total': row.lineTotal,
     };
     if (includeCost) {
-      record['Unit Cost'] = r2(row.item.cost_price || 0);
+      record['Unit Cost'] = round2(row.item.cost_price || 0);
       record['Profit'] = row.profit;
     }
     record['Customer'] = row.sale.customer_name ?? 'Walk-in';

@@ -1,3 +1,4 @@
+import { lineTotals, round2, sharePct, sumMoney } from './money';
 import type { CreditAccount, CreditPayment, CreditorPayment, Expense, RepairTicket, Sale } from './types';
 import { endOfDayIso, localDateKey, startOfDayIso } from './utils';
 import { returnMaths } from './profitLoss';
@@ -7,8 +8,6 @@ import type { ProfitLossPeriod, ProfitLossReport } from './profitLoss';
  * Pure roll-ups for the Accounting hub. Nothing here touches Dexie or the network: the page loads
  * the tables and hands arrays in, so every figure stays reproducible offline and testable.
  */
-
-const r2 = (value: number) => Math.round(value * 100) / 100;
 
 export type AccountingPeriod = ProfitLossPeriod;
 
@@ -62,7 +61,7 @@ function inDate(value: string | undefined, period: AccountingPeriod): boolean {
 }
 
 function saleCogs(sale: Sale): number {
-  return sale.items.reduce((sum, item) => sum + (item.cost_price || 0) * (item.qty || 0), 0);
+  return sumMoney(sale.items.map((item) => lineTotals(item.cost_price, item.qty).lineTotal));
 }
 
 /* --------------------------------- cash flow -------------------------------- */
@@ -138,8 +137,8 @@ export function computeCashFlow(input: CashFlowInput, period: AccountingPeriod):
   }
 
   const moneyIn = Array.from(buckets.values())
-    .map((row) => ({ ...row, sales: r2(row.sales), repairs: r2(row.repairs), repayments: r2(row.repayments) }))
-    .map((row) => ({ ...row, total: r2(row.sales + row.repairs + row.repayments) }))
+    .map((row) => ({ ...row, sales: round2(row.sales), repairs: round2(row.repairs), repayments: round2(row.repayments) }))
+    .map((row) => ({ ...row, total: round2(row.sales + row.repairs + row.repayments) }))
     .filter((row) => row.total !== 0)
     .sort((a, b) => {
       const rankA = MONEY_IN_METHODS.indexOf(a.method);
@@ -164,22 +163,22 @@ export function computeCashFlow(input: CashFlowInput, period: AccountingPeriod):
   }
 
   const moneyOut: MoneyOutRow[] = [
-    { label: 'Operating expenses', amount: r2(operatingExpenses) },
-    { label: 'Supplier & creditor payments', amount: r2(supplierPayments) },
-    { label: 'Customer refunds', amount: r2(refunds) },
+    { label: 'Operating expenses', amount: round2(operatingExpenses) },
+    { label: 'Supplier & creditor payments', amount: round2(supplierPayments) },
+    { label: 'Customer refunds', amount: round2(refunds) },
   ].filter((row) => row.amount !== 0);
 
-  const totalIn = r2(moneyIn.reduce((sum, row) => sum + row.total, 0));
-  const totalOut = r2(moneyOut.reduce((sum, row) => sum + row.amount, 0));
+  const totalIn = sumMoney(moneyIn.map((row) => row.total));
+  const totalOut = sumMoney(moneyOut.map((row) => row.amount));
 
   return {
     moneyIn,
     moneyOut,
     totalIn,
     totalOut,
-    netMovement: r2(totalIn - totalOut),
-    refunds: r2(refunds),
-    financedOnCredit: r2(financedOnCredit),
+    netMovement: round2(totalIn - totalOut),
+    refunds: round2(refunds),
+    financedOnCredit: round2(financedOnCredit),
   };
 }
 
@@ -201,12 +200,12 @@ export function computeExpenseBreakdown(expenses: Expense[], period: AccountingP
     const current = byCategory.get(category) ?? { entries: 0, amount: 0 };
     byCategory.set(category, { entries: current.entries + 1, amount: current.amount + (expense.amount || 0) });
   }
-  const total = Array.from(byCategory.values()).reduce((sum, row) => sum + row.amount, 0);
+  const total = sumMoney(Array.from(byCategory.values()).map((row) => row.amount));
   return Array.from(byCategory, ([category, row]) => ({
     category,
     entries: row.entries,
-    amount: r2(row.amount),
-    sharePct: total > 0 ? r2((row.amount / total) * 100) : 0,
+    amount: round2(row.amount),
+    sharePct: sharePct(row.amount, total),
   })).sort((a, b) => b.amount - a.amount || a.category.localeCompare(b.category));
 }
 
@@ -227,9 +226,9 @@ export function computeVatSummary(taxableSales: number, ratePct: number): VatRep
   const net = taxableSales / (1 + ratePct / 100);
   return {
     ratePct,
-    taxableSales: r2(taxableSales),
-    outputVat: r2(taxableSales - net),
-    netExclVat: r2(net),
+    taxableSales: round2(taxableSales),
+    outputVat: round2(taxableSales - net),
+    netExclVat: round2(net),
   };
 }
 
@@ -259,16 +258,16 @@ export function computeWorkingCapital(
   balances: PartyBalanceLike[],
 ): WorkingCapitalReport {
   const open = accounts.filter((account) => account.payment_status !== 'returned');
-  const debtors = r2(open.reduce((sum, account) => sum + Math.max(account.remaining_balance, 0), 0));
+  const debtors = round2(open.reduce((sum, account) => sum + Math.max(account.remaining_balance, 0), 0));
   const payableRows = balances.filter((row) => row.direction === 'payable');
   const receivableRows = balances.filter((row) => row.direction === 'receivable');
-  const creditors = r2(payableRows.reduce((sum, row) => sum + row.amount, 0));
-  const vendorReceivables = r2(receivableRows.reduce((sum, row) => sum + row.amount, 0));
+  const creditors = round2(payableRows.reduce((sum, row) => sum + row.amount, 0));
+  const vendorReceivables = round2(receivableRows.reduce((sum, row) => sum + row.amount, 0));
   return {
     debtors,
     creditors,
     vendorReceivables,
-    netPosition: r2(debtors + vendorReceivables - creditors),
+    netPosition: round2(debtors + vendorReceivables - creditors),
     debtorAccounts: open.filter((account) => account.remaining_balance > 0).length,
     creditorBills: payableRows.length,
   };
@@ -295,12 +294,12 @@ export function salesSheetRows(sales: Sale[], period: AccountingPeriod, options:
         Receipt: sale.receipt_no,
         Customer: sale.customer_name ?? 'Walk-in',
         Items: sale.items.reduce((sum, item) => sum + (item.qty || 0), 0),
-        'Total Billed': r2(sale.total),
+        'Total Billed': round2(sale.total),
         Status: sale.status === 'returned' ? 'Returned' : 'Completed',
       };
       if (!options.includeCosts) return base;
-      const cogs = r2(saleCogs(sale));
-      return { ...base, COGS: cogs, 'Gross Profit': r2(sale.total - cogs) };
+      const cogs = round2(saleCogs(sale));
+      return { ...base, COGS: cogs, 'Gross Profit': round2(sale.total - cogs) };
     });
 }
 
@@ -313,7 +312,7 @@ export function expenseSheetRows(expenses: Expense[], period: AccountingPeriod):
       Category: expense.category || 'Uncategorised',
       Note: expense.note ?? '',
       'Recorded by': expense.created_by_name ?? '',
-      Amount: r2(expense.amount),
+      Amount: round2(expense.amount),
     }));
 }
 
@@ -366,7 +365,7 @@ export function debtSheetRows(input: DebtSheetInput): SheetRow[] {
       Side: 'Debtor (customer)',
       Party: account.customer_name || 'Unnamed customer',
       Reference: account.customer_phone || account.id.slice(0, 8),
-      'Outstanding': r2(account.remaining_balance),
+      'Outstanding': round2(account.remaining_balance),
       'Due date': account.due_date ?? '',
     }));
   for (const balance of input.balances) {
@@ -374,7 +373,7 @@ export function debtSheetRows(input: DebtSheetInput): SheetRow[] {
       Side: balance.direction === 'payable' ? 'Creditor (we owe)' : 'Supplier receivable',
       Party: balance.party_name,
       Reference: balance.reference,
-      Outstanding: r2(balance.amount),
+      Outstanding: round2(balance.amount),
       'Due date': balance.due_date ?? '',
     });
   }

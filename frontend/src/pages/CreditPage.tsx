@@ -13,6 +13,7 @@ import {
 import type { CreditAccount, CreditPayment, InstallmentPlan, ReceiptFormat, Sale } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { formatDate, formatDateTime } from '../lib/utils';
+import { round2 } from '../lib/money';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -414,10 +415,6 @@ export function CreditPage() {
       )}
     </div>
   );
-}
-
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
 }
 
 /* ---------------------------------- record payment ---------------------------------- */

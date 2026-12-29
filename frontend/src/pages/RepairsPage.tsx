@@ -39,10 +39,10 @@ import {
   createRepairTicket,
   db,
   removeRepairPart,
-  round2,
   updateRepairTicketDetails,
   updateRepairTicketStatus,
 } from '../db/dexie';
+import { round2 } from '../lib/money';
 import { buildRepairStatusMessage, phonePlaceholder, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';

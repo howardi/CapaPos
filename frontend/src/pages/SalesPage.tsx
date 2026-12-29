@@ -3,7 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import { Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, ReceiptText, RotateCcw, Search } from 'lucide-react';
-import { db, returnSale, round2, type RestockSpec } from '../db/dexie';
+import { db, returnSale, type RestockSpec } from '../db/dexie';
+import { returnRefund } from '../lib/profitLoss';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
@@ -854,19 +855,16 @@ function ReturnModal({
   );
   const [busy, setBusy] = useState(false);
 
-  const refundTotal = useMemo(
+  // Same proration the P&L and cash-flow ledger apply after the return is saved, so the preview
+  // the operator approves is the figure that lands in the books.
+  const { gross: refundTotal, discountShare, refund: netRefund } = useMemo(
     () =>
-      selections
-        .filter((s) => s.selected)
-        .reduce((sum, s) => sum + round2(s.item.unit_price * s.item.qty), 0),
-    [selections],
+      returnRefund(
+        sale,
+        selections.filter((s) => s.selected).map((s) => ({ entity_id: s.item.entity_id, qty: s.item.qty })),
+      ),
+    [sale, selections],
   );
-  const discountShare =
-    sale.subtotal > 0
-      ? selections.filter((s) => s.selected).reduce((sum, s) => sum + s.item.unit_price * s.item.qty, 0) *
-        (sale.discount_amount ?? 0) / (sale.subtotal ?? 0)
-      : 0;
-  const netRefund = round2(refundTotal - discountShare);
 
   async function submit() {
     const chosen = selections.filter((s) => s.selected);

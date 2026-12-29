@@ -22,6 +22,7 @@ import type {
   VendorCreditPayment,
 } from '../lib/types';
 import { formatDate, formatDateTime, localDateKey } from '../lib/utils';
+import { round2 } from '../lib/money';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -57,10 +58,6 @@ const STATUS_BADGE: Record<'paid' | 'overdue' | 'partial' | 'unpaid' | 'returned
   unpaid: 'bg-slate-500/15 text-slate-300',
   returned: 'bg-slate-500/15 text-slate-400',
 };
-
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
-}
 
 function whoOwes(record: VendorCredit): string {
   if (Math.abs(record.net_balance) < 0.005) return 'Settled';

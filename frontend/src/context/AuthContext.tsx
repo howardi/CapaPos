@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AuthCacheEntry, AuthUser, LoginResponse, OfflineUser, RegisterRequest, StoreSettings } from '../lib/types';
 import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier } from '../lib/utils';
+import type { SettingsStatus } from '../lib/onboarding';
 import {
   cacheAuthProfile,
   db,
@@ -29,6 +30,9 @@ const WARN_AFTER_FAILED_ATTEMPTS = 3;
 /** How often an offline session tries to trade its cached refresh token for a live one. */
 const REAUTH_POLL_MS = 45_000;
 
+/** How long a restored session waits for the first pull to explain the store before it just loads. */
+const SETTINGS_ANSWER_TIMEOUT_MS = 8_000;
+
 interface Session {
   token: string | null;
   user: AuthUser | null;
@@ -47,6 +51,7 @@ interface AuthContextValue {
   logout: () => void;
   signOut: (options?: { wipeDevice?: boolean }) => Promise<void>;
   settings: StoreSettings;
+  settingsStatus: SettingsStatus;
   refreshSettings: () => Promise<StoreSettings>;
 }
 
@@ -121,6 +126,7 @@ async function resetIfStoreChanged(nextTenantId: string): Promise<boolean> {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session>(loadSession);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const [settingsStatus, setSettingsStatus] = useState<SettingsStatus>('pending');
   const currentUserId = useRef<string | null>(session.user?.id ?? null);
   const refreshInFlight = useRef<Promise<boolean> | null>(null);
   const { toast } = useToast();
@@ -138,12 +144,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshSettings = useCallback(async () => {
     const doc = await ensureSettings();
     setSettings(doc);
+    // Reading local rows can prove the store is known (a cached server document) but can never
+    // make a scaffold known, so the status only ever moves forward here.
+    if (!doc.local_draft) setSettingsStatus('ready');
     return doc;
   }, []);
 
   useEffect(() => {
     void refreshSettings();
   }, [refreshSettings]);
+
+  /**
+   * A till booting into a restored session with an emptied cache holds only its own defaults, so
+   * the first pull is what settles them. Watch the sync engine for that document and stop waiting
+   * if it never comes, because an unanswered server must load the app rather than park the
+   * operator on a spinner — and must never be read as "this store has not been set up".
+   */
+  useEffect(() => {
+    if (settingsStatus !== 'pending' || !session.user) return undefined;
+    const unsubscribe = syncEngine.subscribe(() => {
+      void refreshSettings();
+    });
+    const timer = setTimeout(() => {
+      setSettingsStatus((current) => (current === 'pending' ? 'unconfirmed' : current));
+    }, SETTINGS_ANSWER_TIMEOUT_MS);
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+    };
+  }, [refreshSettings, session.user, settingsStatus]);
 
   /**
    * Turns a cached refresh token into a live access token with no password prompt, which is
@@ -250,7 +279,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthToken(response.access_token);
       if (response.settings) {
         const existing = await db.settings.get(response.settings.id);
-        if (!existing || (existing.updated_at || '') <= response.settings.updated_at) {
+        // A scaffold of defaults always loses to the store's real document, whatever its stamp says.
+        if (!existing || existing.local_draft || (existing.updated_at || '') <= response.settings.updated_at) {
           await db.settings.put(response.settings);
         }
       }
@@ -270,6 +300,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
       }
       await refreshSettings();
+      // Signing in is the server answering for this tenant — with a document or with none. Either
+      // way the settings now on disk are the store's, which is all the onboarding gate may judge.
+      setSettingsStatus('ready');
       // Signing in also pulls the tenant's data, which is what makes this device usable offline.
       void syncEngine.syncNow();
     },
@@ -393,11 +426,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             logout,
             signOut,
             settings,
+            settingsStatus,
             refreshSettings,
           }
         : null,
     [
       settings,
+      settingsStatus,
       session,
       login,
       register,

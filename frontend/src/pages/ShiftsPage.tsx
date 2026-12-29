@@ -13,6 +13,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { closeCashDrawerShift, db, logAudit, openCashDrawerShift } from '../db/dexie';
+import { round2 } from '../lib/money';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
@@ -27,10 +28,6 @@ interface CashEvent {
   staff_id: string;
   amount: number;
   label: string;
-}
-
-function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
 /** Calendar month (YYYY-MM) in the till's own timezone; stored timestamps are UTC. */

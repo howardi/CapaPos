@@ -7,6 +7,8 @@ import { EmptyState } from '../components/EmptyState';
 import { endOfDayIso, formatDate, formatDateTime, localDateKey, startOfDayIso } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
+import { lineTotals, money, round2, sumMoney } from '../lib/money';
+import { computeProfitLoss, returnMaths, type ProfitLossPeriod } from '../lib/profitLoss';
 import type { PaymentMethod, Sale } from '../lib/types';
 import { StoreHeader } from '../components/StoreHeader';
 
@@ -26,94 +28,80 @@ export function ZReportPage() {
     return { from: startOfDayIso(from), to: endOfDayIso(to) };
   }, [fromDate, toDate]);
 
-  const rangeSales = useLiveQuery(async () => {
-    if (!range) return [];
-    return db.sales
-      .where('created_at')
-      .between(range.from, range.to)
-      .toArray();
-  }, [range?.from, range?.to]);
+  // Unfiltered tables: the P&L engine applies the window itself, and a sale refunded today but
+  // billed last month has to stay visible for today's refund line to net off correctly.
+  const allSales = useLiveQuery(() => db.sales.toArray(), []);
+  const allRepairs = useLiveQuery(() => db.repair_tickets.toArray(), []);
+  const allExpenses = useLiveQuery(() => db.expenses.toArray(), []);
+  const staff = useLiveQuery(() => db.users_offline.toArray(), [], []);
 
-  const rangeRepairs = useLiveQuery(async () => {
-    if (!range) return [];
-    const tickets = await db.repair_tickets.toArray();
-    return tickets.filter((t) => t.payments.some((p) => p.created_at >= range.from && p.created_at <= range.to));
-  }, [range?.from, range?.to]);
-
-  const rangeRepairTickets = useLiveQuery(async () => {
-    if (!range) return [];
-    const tickets = await db.repair_tickets.toArray();
-    return tickets.filter(
-      (t) => t.status !== 'cancelled' && t.created_at >= range.from && t.created_at <= range.to,
-    );
-  }, [range?.from, range?.to]);
-
-  const rangeExpenses = useLiveQuery(async () => {
-    if (!range) return [];
-    return db.expenses
-      .where('date')
-      .between(fromDate, toDate, true, true)
-      .and((e) => !e.deleted)
-      .toArray();
-  }, [fromDate, toDate]);
+  const period = useMemo<ProfitLossPeriod>(
+    () => ({ fromIso: range?.from ?? '', toIso: range?.to ?? '', fromDate, toDate }),
+    [range?.from, range?.to, fromDate, toDate],
+  );
 
   const report = useMemo(() => {
     const from = range?.from ?? '';
     const to = range?.to ?? '';
-    const completed = (rangeSales ?? []).filter((s) => s.status === 'completed');
-    const returned = (rangeSales ?? []).filter((s) => s.status === 'returned');
+    const rangeSales = (allSales ?? []).filter((s) => s.created_at >= from && s.created_at <= to);
+    const completed = rangeSales.filter((s) => s.status === 'completed');
+    const returned = rangeSales.filter((s) => s.status === 'returned');
     const byMethod = new Map<PaymentMethod, number>();
     for (const sale of completed) {
       for (const payment of sale.payments) {
-        byMethod.set(payment.method, (byMethod.get(payment.method) ?? 0) + payment.amount);
+        byMethod.set(payment.method, (byMethod.get(payment.method) ?? 0) + money(payment.amount));
       }
     }
-    const repairs = rangeRepairs ?? [];
+    const repairs = (allRepairs ?? []).filter((t) =>
+      t.payments.some((p) => p.created_at >= from && p.created_at <= to),
+    );
     const repairPayments = repairs.flatMap((t) => t.payments.filter((p) => p.created_at >= from && p.created_at <= to));
     for (const payment of repairPayments) {
-      byMethod.set(payment.method, (byMethod.get(payment.method) ?? 0) + payment.amount);
+      byMethod.set(payment.method, (byMethod.get(payment.method) ?? 0) + money(payment.amount));
     }
-    const repairRevenue = repairPayments.reduce((sum, p) => sum + p.amount, 0);
-    const repairDeposits = repairPayments.filter((p) => p.kind === 'deposit').reduce((sum, p) => sum + p.amount, 0);
-    const repairFinals = repairPayments.filter((p) => p.kind === 'final').reduce((sum, p) => sum + p.amount, 0);
+    const repairRevenue = sumMoney(repairPayments.map((p) => p.amount));
+    const repairDeposits = sumMoney(repairPayments.filter((p) => p.kind === 'deposit').map((p) => p.amount));
+    const repairFinals = sumMoney(repairPayments.filter((p) => p.kind === 'final').map((p) => p.amount));
     const repairPickedUp = repairs.filter(
       (t) => t.date_picked_up && t.date_picked_up >= from && t.date_picked_up <= to,
     ).length;
-    const refunds = returned.reduce(
-      (sum, s) => sum + (s.returned_items?.reduce((acc, i) => acc + i.refund_amount, 0) ?? s.total),
-      0,
-    );
-    const gross = completed.reduce((sum, s) => sum + s.total, 0);
-    const profit = completed.reduce(
-      (sum, s) =>
-        sum +
-        s.items.reduce((acc, i) => acc + ((i.unit_price ?? 0) - (i.cost_price ?? 0)) * (i.qty ?? 0), 0) -
-        (s.discount_amount ?? 0),
-      0,
-    );
-    const categoryOf = (type: 'serialized' | 'accessory') =>
-      completed.reduce(
-        (sum, s) => sum + s.items.filter((i) => i.type === type).reduce((acc, i) => acc + (i.unit_price ?? 0) * (i.qty ?? 0), 0),
-        0,
-      );
+    // Money the till can tie back to a receipt; refunds come from the P&L helper so the two agree.
+    const refunds = sumMoney(returned.map((s) => returnMaths(s).refund));
     const tradeIns = completed.flatMap((s) => s.trade_ins ?? []);
-    const repairPartsCogs = (rangeRepairTickets ?? []).reduce(
-      (sum, t) => sum + (t.parts_used ?? []).reduce((acc, p) => acc + p.unit_cost * p.quantity, 0),
-      0,
+    const categoryOf = (type: 'serialized' | 'accessory') =>
+      sumMoney(
+        completed.flatMap((s) =>
+          s.items.filter((i) => i.type === type).map((i) => lineTotals(i.unit_price, i.qty).lineTotal),
+        ),
+      );
+    // Every profit figure is lifted straight from the P&L engine over the same window, so the Z-Report
+    // can never show a gross or net number the /reports/pnl page disagrees with.
+    const pnl = computeProfitLoss(
+      {
+        sales: allSales ?? [],
+        repairs: allRepairs ?? [],
+        expenses: allExpenses ?? [],
+        commissionRules: settings.commission_rules ?? [],
+        staffNames: Object.fromEntries((staff ?? []).map((person) => [person.id, person.display_name])),
+      },
+      period,
     );
-    const expensesTotal = (rangeExpenses ?? []).reduce((sum, e) => sum + e.amount, 0);
-    const trueNetProfit = profit - repairPartsCogs - expensesTotal;
+    const expensesTotal = pnl.expenses;
+    const trueNetProfit = pnl.netProfit;
+    for (const [method, amount] of byMethod) byMethod.set(method, round2(amount));
     return {
       completed,
       returned,
       byMethod,
       refunds,
-      gross,
-      profit,
-      margin: gross > 0 ? (profit / gross) * 100 : 0,
+      gross: pnl.grossSales,
+      netSales: pnl.netSales,
+      cogs: pnl.cogs,
+      profit: pnl.grossProfit,
+      margin: pnl.grossMarginPct,
       serializedTotal: categoryOf('serialized'),
       accessoryTotal: categoryOf('accessory'),
-      tradeInValue: tradeIns.reduce((sum, t) => sum + t.agreed_value, 0),
+      tradeInValue: sumMoney(tradeIns.map((t) => t.agreed_value)),
       tradeInCount: tradeIns.length,
       itemCount: completed.reduce((n, s) => n + s.items.reduce((m, i) => m + i.qty, 0), 0),
       repairs,
@@ -122,14 +110,15 @@ export function ZReportPage() {
       repairDeposits,
       repairFinals,
       repairPickedUp,
-      repairPartsCogs,
+      repairPartsCogs: pnl.repairPartsCost,
       expensesTotal,
+      commissions: pnl.commissions,
       trueNetProfit,
-      net: gross + repairRevenue - refunds,
+      net: pnl.totalRevenue,
     };
-  }, [rangeSales, rangeRepairs, rangeRepairTickets, rangeExpenses]);
+  }, [range?.from, range?.to, allSales, allRepairs, allExpenses, staff, period, settings.commission_rules]);
 
-  if (!range || !rangeSales || !rangeRepairs || !rangeRepairTickets || !rangeExpenses) return null;
+  if (!range || !allSales || !allRepairs || !allExpenses) return null;
 
   const methodList: PaymentMethod[] = ['Cash', 'Bank Transfer', 'POS Card', 'Trade-In Credit'];
   const hasActivity =
@@ -315,7 +304,7 @@ export function ZReportPage() {
         </button>
       </div>
 
-      {rangeSales.length === 0 ? (
+      {!hasActivity ? (
         <EmptyState
           icon={FileBarChart2}
           title="No activity in this period"
@@ -462,12 +451,20 @@ export function ZReportPage() {
                     <span>{report.margin.toFixed(1)}%</span>
                   </div>
                   <div className="flex justify-between text-xs text-slate-500">
+                    <span>Cost of goods sold</span>
+                    <span>-{formatCurrency(report.cogs, settings)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-500">
                     <span>Repair parts cost</span>
                     <span>-{formatCurrency(report.repairPartsCogs, settings)}</span>
                   </div>
                   <div className="flex justify-between text-xs text-slate-500">
                     <span>Total expenses</span>
                     <span>-{formatCurrency(report.expensesTotal, settings)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-500">
+                    <span>Staff commissions</span>
+                    <span>-{formatCurrency(report.commissions, settings)}</span>
                   </div>
                   <div className="flex justify-between font-bold text-emerald-700">
                     <span>True Net Profit</span>

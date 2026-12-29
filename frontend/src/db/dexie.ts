@@ -46,6 +46,7 @@ import type {
   WarrantyClaimType,
 } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
+import { amountDue, computeTotals, round2, sumMoney } from '../lib/money';
 import { builtInTemplates } from '../lib/receiptTemplates';
 import { defaultPosCustomerTypes } from '../lib/customerTypes';
 import {
@@ -247,28 +248,6 @@ export class UchPosDB extends Dexie {
 
 export const db = new UchPosDB();
 
-export function round2(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-export function computeTotals(
-  items: SaleItem[],
-  discountType: 'none' | 'fixed' | 'percent',
-  discountValue: number,
-  dispatchFee = 0,
-) {
-  const subtotal = round2(items.reduce((sum, item) => sum + item.unit_price * item.qty, 0));
-  const discountAmount =
-    discountType === 'fixed'
-      ? Math.min(round2(discountValue), subtotal)
-      : discountType === 'percent'
-        ? round2((subtotal * Math.min(discountValue, 100)) / 100)
-        : 0;
-  const fee = round2(Math.max(dispatchFee, 0));
-  const total = round2(subtotal - discountAmount + fee);
-  return { subtotal, discountAmount, dispatchFee: fee, total };
-}
-
 /**
  * Trade price for a customer tier. The owner's own trade figure wins when the product
  * carries one; otherwise it is derived from cost plus the shop's wholesale margin. Both
@@ -324,9 +303,9 @@ export async function ensureSettings(): Promise<StoreSettings> {
       customer_types: defaultPosCustomerTypes(),
       wholesale_margin_pct: 15,
       dispatch_fee_default: 0,
-      // Fresh stores start onboarding; existing stores are treated as complete.
-      tenant_id: uuid(),
-      onboarding_completed: false,
+      // Defaults only. The tenant and the setup answer belong to the server, and a scaffold that
+      // invents either one can never be told apart from the store's real document later.
+      local_draft: true,
       created_at: ts,
       updated_at: ts,
     };
@@ -343,10 +322,17 @@ export async function ensureSettings(): Promise<StoreSettings> {
     if (!settings.customer_types) missing.customer_types = defaultPosCustomerTypes();
     if (settings.wholesale_margin_pct == null) missing.wholesale_margin_pct = 15;
     if (settings.dispatch_fee_default == null) missing.dispatch_fee_default = 0;
-    if (!settings.tenant_id) missing.tenant_id = uuid();
-    if (settings.onboarding_completed == null) missing.onboarding_completed = true;
+    // Documents written before the onboarding step existed are stores that were already running,
+    // so absence of the flag means complete. A scaffold stays unanswered: only the server decides.
+    if (!settings.local_draft && settings.onboarding_completed == null) missing.onboarding_completed = true;
     if (Object.keys(missing).length > 0) {
-      settings = { ...settings, ...missing, updated_at: nowIso() };
+      // Re-stamping a scaffold's `updated_at` would let it outrank the store's real document on
+      // every later pull, which is how a fresh till ended up locked on defaults forever.
+      settings = {
+        ...settings,
+        ...missing,
+        updated_at: settings.local_draft ? settings.updated_at : nowIso(),
+      };
       await db.settings.put(settings);
     }
   }
@@ -767,19 +753,19 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     input.dispatchFee,
   );
   const tradeIns = input.tradeIns ?? [];
-  const tradeInValue = round2(tradeIns.reduce((sum, t) => sum + t.agreed_value, 0));
-  const paid = round2(input.payments.reduce((sum, p) => sum + p.amount, 0));
+  const tradeInValue = sumMoney(tradeIns.map((t) => t.agreed_value));
+  const paid = sumMoney(input.payments.map((p) => p.amount));
+  const outstanding = amountDue(total, paid, tradeInValue);
   const credit = input.credit;
   if (credit) {
     if (!input.customerName?.trim() || !input.customerPhone?.trim()) {
       throw new UchPosError('Credit sales require the customer name and phone number');
     }
-    const financed = round2(total - paid - tradeInValue);
-    if (financed <= 0) {
+    if (outstanding <= 0) {
       throw new UchPosError('Payments already cover the total; no credit is needed');
     }
-  } else if (paid + tradeInValue < total) {
-    throw new UchPosError(`Payment is short: ${round2(total - paid - tradeInValue)} remaining`);
+  } else if (outstanding > 0) {
+    throw new UchPosError(`Payment is short: ${outstanding} remaining`);
   }
 
   const ts = nowIso();
@@ -859,9 +845,9 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
         customer_name: (input.customerName ?? '').trim(),
         customer_phone: (input.customerPhone ?? '').trim(),
         total_amount: total,
-        down_payment_amount: round2(paid + tradeInValue),
+        down_payment_amount: round2(total - outstanding),
         waived_amount: 0,
-        remaining_balance: round2(total - paid - tradeInValue),
+        remaining_balance: outstanding,
         installment_plan: credit.installmentPlan,
         due_date: credit.dueDate,
         payment_status: 'partial',
@@ -2732,7 +2718,8 @@ export async function updateSettings(patch: Partial<StoreSettings>): Promise<Sto
   let updated!: StoreSettings;
   await db.transaction('rw', [db.settings, db.sync_queue], async () => {
     const current = await ensureSettings();
-    updated = { ...current, ...patch, id: current.id, updated_at: nowIso() };
+    // An edit is the owner speaking, so the row stops being a scaffold from this point on.
+    updated = { ...current, ...patch, id: current.id, local_draft: false, updated_at: nowIso() };
     await db.settings.put(updated);
     await enqueue('settings', 'update', { ...updated });
   });
@@ -3366,7 +3353,7 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const settings of safe(pull.settings)) {
         if (!settings.id) continue;
         const existing = await db.settings.get(settings.id);
-        if (!existing || (existing.updated_at || '') <= settings.updated_at) {
+        if (!existing || existing.local_draft || (existing.updated_at || '') <= settings.updated_at) {
           await db.settings.put(settings);
         }
       }

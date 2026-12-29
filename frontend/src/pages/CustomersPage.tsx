@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { FileUp, Phone, Plus, Repeat, Search, UserPlus, Users } from 'lucide-react';
-import { createCustomer, db, round2, updateCustomer } from '../db/dexie';
+import { createCustomer, db, updateCustomer } from '../db/dexie';
+import { round2 } from '../lib/money';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { DataImportModal } from '../components/DataImportModal';

@@ -7,7 +7,8 @@ import { localDateKey, pinHashMatches, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { checkoutSale, createCustomer, db, logAudit, round2, wholesalePrice } from '../db/dexie';
+import { checkoutSale, createCustomer, db, logAudit, wholesalePrice } from '../db/dexie';
+import { amountDue, changeDue, computeTotals, round2, sumMoney } from '../lib/money';
 import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
@@ -425,18 +426,17 @@ export function PosPage() {
     });
   }, [priceTier, wholesaleMargin]);
 
-  const subtotal = useMemo(() => cart.reduce((sum, item) => sum + item.unit_price * item.qty, 0), [cart]);
-  const discountAmount = useMemo(() => {
-    const value = Number(discountValue) || 0;
-    if (discountType === 'fixed') return Math.min(value, subtotal);
-    if (discountType === 'percent') return (subtotal * Math.min(value, 100)) / 100;
-    return 0;
-  }, [subtotal, discountType, discountValue]);
   const dispatchFeeValue = customerBehavior.delivery_required ? round2(Number(dispatchFee) || 0) : 0;
-  const total = subtotal - discountAmount + dispatchFeeValue;
-  const paid = payments.reduce((sum, p) => sum + p.amount, 0);
-  const tradeInValue = tradeIns.reduce((sum, t) => sum + t.agreed_value, 0);
-  const remaining = Math.max(total - paid - tradeInValue, 0);
+  // Same helper checkoutSale runs, so the preview on screen is the figure that gets persisted.
+  const totals = useMemo(
+    () => computeTotals(cart, discountType, Number(discountValue) || 0, dispatchFeeValue),
+    [cart, discountType, discountValue, dispatchFeeValue],
+  );
+  const { subtotal, discountAmount, total } = totals;
+  const paid = sumMoney(payments.map((p) => p.amount));
+  const tradeInValue = sumMoney(tradeIns.map((t) => t.agreed_value));
+  const remaining = amountDue(total, paid, tradeInValue);
+  const change = changeDue(total, paid, tradeInValue);
   const overCreditLimit = creditMode && creditLimit > 0 && remaining > creditHeadroom;
 
   function addToCart(item: Omit<CartRow, 'cart_key'>) {
@@ -575,7 +575,7 @@ export function PosPage() {
   function addPayment() {
     const amount = Number(paymentAmount) || remaining;
     if (amount <= 0) return;
-    setPayments((current) => [...current, { method: paymentMethod, amount: Math.round(amount * 100) / 100 }]);
+    setPayments((current) => [...current, { method: paymentMethod, amount: round2(amount) }]);
     setPaymentAmount('');
   }
 
@@ -586,7 +586,7 @@ export function PosPage() {
         alert('Credit sales require a customer name and phone number');
         return;
       }
-    } else if (paid + tradeInValue < total) {
+    } else if (remaining > 0) {
       alert(`Payment is short by ${formatCurrency(remaining, settings)}`);
       return;
     }
@@ -1010,10 +1010,17 @@ export function PosPage() {
           <span>{creditMode ? 'Down payment' : 'Paid'}</span>
           <span>{formatCurrency(paid, settings)}</span>
         </div>
-        <div className={`flex justify-between ${remaining > 0 ? 'text-red-300' : 'text-emerald-300'}`}>
-          <span>{creditMode ? 'Balance to finance' : 'Remaining'}</span>
-          <span>{formatCurrency(remaining, settings)}</span>
-        </div>
+        {change > 0 ? (
+          <div className="flex justify-between text-base font-bold text-amber-300">
+            <span>Change Due</span>
+            <span>{formatCurrency(change, settings)}</span>
+          </div>
+        ) : (
+          <div className={`flex justify-between ${remaining > 0 ? 'text-red-300' : 'text-emerald-300'}`}>
+            <span>{creditMode ? 'Balance to finance' : 'Remaining'}</span>
+            <span>{formatCurrency(remaining, settings)}</span>
+          </div>
+        )}
       </div>
 
       {creditMode && (
@@ -1118,7 +1125,7 @@ export function PosPage() {
       {remaining > 0 && !creditMode && (
         <button
           className="btn-ghost mt-1.5 w-full text-[11px] text-emerald-400"
-          onClick={() => setPayments((c) => [...c, { method: paymentMethod, amount: Math.round(remaining * 100) / 100 }])}
+          onClick={() => setPayments((c) => [...c, { method: paymentMethod, amount: round2(remaining) }])}
         >
           Fill remaining with {paymentMethod}
         </button>

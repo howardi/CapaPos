@@ -19,7 +19,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import { formatDateTime, localDateKey, startOfDayIso } from '../lib/utils';
+import { formatDateTime, greetingName, localDateKey, startOfDayIso } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import type { Sale } from '../lib/types';
 
@@ -125,7 +125,7 @@ export function DashboardPage() {
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
         <div>
           <h1 className="text-xl font-semibold text-slate-100">
-            {greeting(now)}, {settings.store_name || 'there'}
+            {greeting(now)}, {greetingName(user, settings.store_name)}
           </h1>
           <p className="mt-0.5 text-sm text-slate-400">
             {saleCount === 0

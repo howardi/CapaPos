@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
+import { onboardingDecision } from './lib/onboarding';
 import { Layout } from './components/Layout';
 
 const Homepage = lazy(() => import('./pages/Homepage').then((m) => ({ default: m.Homepage })));
@@ -50,8 +51,34 @@ function RouteFallback() {
   );
 }
 
+/**
+ * Shown while the app has a session but no server answer about the store yet. Reaching the
+ * dashboard before this resolves is what used to make a returning owner look like a new signup.
+ */
+function StoreLoading() {
+  return (
+    <div
+      className="flex min-h-screen flex-col items-center justify-center gap-4 bg-navy-900"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="h-9 w-9 animate-spin rounded-full border-2 border-navy-700 border-t-emerald-500" />
+      <p className="text-sm text-slate-400">Loading your store…</p>
+    </div>
+  );
+}
+
+/** Only the owner of a store the server says is unconfigured may open the wizard, anywhere. */
+function OnboardingRoute() {
+  const { user, settings, settingsStatus } = useAuth();
+  const decision = onboardingDecision(user, settings, settingsStatus);
+  if (decision === 'loading') return <StoreLoading />;
+  if (decision === 'wizard') return <OnboardingPage />;
+  return <Navigate to={user?.is_super_admin ? '/super-admin' : '/'} replace />;
+}
+
 export default function App() {
-  const { user, settings } = useAuth();
+  const { user, settings, settingsStatus } = useAuth();
   const location = useLocation();
 
   // Customers scan a QR on the receipt, so the portal must render without a session.
@@ -80,11 +107,11 @@ export default function App() {
     );
   }
 
-  if (
-    user.role === 'owner_admin' &&
-    !settings.onboarding_completed &&
-    location.pathname !== '/onboarding'
-  ) {
+  const decision = onboardingDecision(user, settings, settingsStatus);
+  if (decision === 'loading') {
+    return <StoreLoading />;
+  }
+  if (decision === 'wizard' && location.pathname !== '/onboarding') {
     return (
       <Suspense fallback={<RouteFallback />}>
         <Navigate to="/onboarding" replace />
@@ -95,7 +122,7 @@ export default function App() {
   return (
     <Suspense fallback={<RouteFallback />}>
       <Routes>
-        <Route path="/onboarding" element={<OnboardingPage />} />
+        <Route path="/onboarding" element={<OnboardingRoute />} />
         <Route element={<Layout />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/pos" element={<PosPage />} />
