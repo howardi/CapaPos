@@ -10,6 +10,7 @@ import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { formatCurrency } from '../utils/currency';
 import { formatDate, localDateKey } from '../lib/utils';
+import { EXPENSE_PAYMENT_METHODS, expensePaymentLabel, type ExpensePaymentMethod } from '../lib/types';
 import type { Expense } from '../lib/types';
 
 const CATEGORY_SUGGESTIONS = [
@@ -24,6 +25,36 @@ const CATEGORY_SUGGESTIONS = [
   'Other',
 ];
 
+/** One tender colour per method, so the badge in the table and the dropdown in the form agree. */
+const METHOD_BADGE_STYLES: Record<string, string> = {
+  cash: 'bg-emerald-500/15 text-emerald-300',
+  bank_transfer: 'bg-sky-500/15 text-sky-300',
+  pos_card: 'bg-violet-500/15 text-violet-300',
+  other: 'bg-amber-500/15 text-amber-300',
+  unspecified: 'bg-navy-700 text-slate-400',
+};
+
+function methodBadgeClass(method?: ExpensePaymentMethod) {
+  return METHOD_BADGE_STYLES[method ?? 'unspecified'] ?? METHOD_BADGE_STYLES.other;
+}
+
+function MethodBadge({ method }: { method?: ExpensePaymentMethod }) {
+  return <span className={`badge ${methodBadgeClass(method)}`}>{expensePaymentLabel(method)}</span>;
+}
+
+type ExpenseForm = {
+  category: string;
+  amount: string;
+  date: string;
+  note: string;
+  /** Empty means "not recorded", which only ever happens when editing an expense made before this field. */
+  payment_method: ExpensePaymentMethod | '';
+};
+
+function emptyForm(date: string): ExpenseForm {
+  return { category: '', amount: '', date, note: '', payment_method: 'cash' };
+}
+
 export function ExpensesPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
@@ -31,10 +62,11 @@ export function ExpensesPage() {
   const [month, setMonth] = useState(today.slice(0, 7));
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
+  const [methodFilter, setMethodFilter] = useState('All');
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Expense | null>(null);
   const [deleting, setDeleting] = useState<Expense | null>(null);
-  const [form, setForm] = useState({ category: '', amount: '', date: today, note: '' });
+  const [form, setForm] = useState(() => emptyForm(today));
   const [saving, setSaving] = useState(false);
 
   const expenses = useLiveQuery(() => db.expenses.orderBy('date').reverse().toArray(), [], []);
@@ -51,9 +83,10 @@ export function ExpensesPage() {
         !e.deleted &&
         e.date.startsWith(month) &&
         (categoryFilter === 'All' || e.category === categoryFilter) &&
+        (methodFilter === 'All' || (e.payment_method ?? 'none') === methodFilter) &&
         (!term || e.category.toLowerCase().includes(term) || e.note.toLowerCase().includes(term)),
     );
-  }, [expenses, month, search, categoryFilter]);
+  }, [expenses, month, search, categoryFilter, methodFilter]);
 
   const monthTotal = filtered.reduce((sum, e) => sum + e.amount, 0);
 
@@ -66,7 +99,7 @@ export function ExpensesPage() {
   }, [filtered]);
 
   function openCreate() {
-    setForm({ category: '', amount: '', date: today, note: '' });
+    setForm(emptyForm(today));
     setCreating(true);
   }
 
@@ -76,6 +109,8 @@ export function ExpensesPage() {
       amount: String(expense.amount),
       date: expense.date,
       note: expense.note,
+      // Left blank rather than guessed at, so saving an old record cannot invent a tender for it.
+      payment_method: expense.payment_method ?? '',
     });
     setEditing(expense);
   }
@@ -83,6 +118,7 @@ export function ExpensesPage() {
   async function save() {
     const category = form.category.trim();
     const amount = Number(form.amount);
+    const paymentMethod = form.payment_method || undefined;
     if (!category) {
       toast('error', 'Category is required');
       return;
@@ -94,13 +130,19 @@ export function ExpensesPage() {
     setSaving(true);
     try {
       if (editing) {
-        await updateExpense(editing.id, { category, amount, date: form.date || today, note: form.note.trim() });
+        await updateExpense(editing.id, {
+          category,
+          amount,
+          date: form.date || today,
+          note: form.note.trim(),
+          payment_method: paymentMethod,
+        });
         await logAudit({
           action: 'expense_updated',
           entity_type: 'expense',
           entity_id: editing.id,
-          before: { amount: editing.amount, category: editing.category },
-          after: { amount, category },
+          before: { amount: editing.amount, category: editing.category, payment_method: editing.payment_method },
+          after: { amount, category, payment_method: paymentMethod },
           actorId: user!.id,
           actorName: user!.display_name,
         });
@@ -111,6 +153,7 @@ export function ExpensesPage() {
           amount,
           note: form.note.trim(),
           date: form.date || today,
+          paymentMethod,
           branchId: settings.branch_id,
           actorId: user!.id,
           actorName: user!.display_name,
@@ -151,6 +194,7 @@ export function ExpensesPage() {
     const data = filtered.map((e) => ({
       Date: e.date,
       Category: e.category,
+      'Payment Method': expensePaymentLabel(e.payment_method),
       Note: e.note,
       Amount: e.amount,
       'Recorded By': e.created_by_name ?? '',
@@ -166,6 +210,7 @@ export function ExpensesPage() {
   const columns: Column<Expense>[] = [
     { key: 'date', header: 'Date', nowrap: true, render: (e) => <span className="text-xs text-slate-300">{e.date}</span> },
     { key: 'category', header: 'Category', render: (e) => e.category },
+    { key: 'method', header: 'Paid With', nowrap: true, render: (e) => <MethodBadge method={e.payment_method} /> },
     { key: 'note', header: 'Note', render: (e) => <span className="text-xs text-slate-400">{e.note || '—'}</span> },
     { key: 'by', header: 'Recorded By', render: (e) => e.created_by_name ?? '—' },
     {
@@ -240,6 +285,18 @@ export function ExpensesPage() {
             ))}
           </select>
         </div>
+        <div>
+          <label className="label">Paid with</label>
+          <select className="input w-40" value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)}>
+            <option value="All">All methods</option>
+            {EXPENSE_PAYMENT_METHODS.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+            <option value="none">Not recorded</option>
+          </select>
+        </div>
         <div className="min-w-[180px] flex-1">
           <label className="label">Search</label>
           <div className="relative">
@@ -278,7 +335,7 @@ export function ExpensesPage() {
             data={filtered}
             columns={columns}
             rowKey={(e) => e.id}
-            minWidth="680px"
+            minWidth="780px"
             mobileCard={(e) => (
               <div className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
@@ -289,6 +346,7 @@ export function ExpensesPage() {
                   <span className="text-sm font-semibold text-slate-100">{formatCurrency(e.amount, settings)}</span>
                 </div>
                 {e.note && <div className="text-xs text-slate-400">{e.note}</div>}
+                <MethodBadge method={e.payment_method} />
                 <div className="flex gap-2">
                   <button className="btn-secondary flex-1 text-xs" onClick={() => openEdit(e)}>
                     <Pencil className="h-3.5 w-3.5" /> Edit
@@ -365,6 +423,24 @@ export function ExpensesPage() {
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
               />
             </div>
+          </div>
+          <div>
+            <label className="label">Paid with</label>
+            <select
+              className="input w-full"
+              value={form.payment_method}
+              onChange={(e) => setForm({ ...form, payment_method: e.target.value as ExpenseForm['payment_method'] })}
+            >
+              {editing && !editing.payment_method && <option value="">Not recorded</option>}
+              {EXPENSE_PAYMENT_METHODS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">
+              This is how the money left the shop, and it is what splits Money Out in Accounting.
+            </p>
           </div>
           <div>
             <label className="label">Note (optional)</label>

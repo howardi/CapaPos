@@ -1,4 +1,5 @@
 import { lineTotals, round2, sharePct, sumMoney } from './money';
+import { expensePaymentLabel } from './types';
 import type { CreditAccount, CreditPayment, CreditorPayment, Expense, RepairTicket, Sale } from './types';
 import { endOfDayIso, localDateKey, startOfDayIso } from './utils';
 import { returnMaths } from './profitLoss';
@@ -22,6 +23,9 @@ export const ACCOUNTING_PRESETS: Array<{ id: Exclude<AccountingPreset, 'custom'>
 
 /** Tender buckets the POS actually offers; anything unexpected still surfaces, after these. */
 export const MONEY_IN_METHODS = ['Cash', 'Bank Transfer', 'POS Card', 'Trade-In Credit'];
+
+/** Same vocabulary on the way out, minus trade-in credit, plus the bucket pre-existing records fall into. */
+export const MONEY_OUT_METHODS = ['Cash', 'Bank Transfer', 'POS Card', 'Other', 'Unspecified'];
 
 function dayOffset(days: number): string {
   const date = new Date();
@@ -151,11 +155,20 @@ export function computeCashFlow(input: CashFlowInput, period: AccountingPeriod):
       return b.total - a.total;
     });
 
-  let operatingExpenses = 0;
+  // Money out is a tender ledger too: rent paid in cash and a transfer to a vendor's bank are not the
+  // same movement, and a record made before the field existed must read as Unspecified rather than
+  // quietly join the cash drawer it was never proven to leave.
+  const expenseBuckets = new Map<string, number>();
   for (const expense of input.expenses) {
     if (expense.deleted) continue;
-    if (inDate(expense.date, period)) operatingExpenses += expense.amount || 0;
+    if (!inDate(expense.date, period)) continue;
+    const method = expensePaymentLabel(expense.payment_method);
+    expenseBuckets.set(method, (expenseBuckets.get(method) ?? 0) + (expense.amount || 0));
   }
+
+  const expenseOut = Array.from(expenseBuckets, ([method, amount]) => ({ method, amount: round2(amount) }))
+    .sort((a, b) => MONEY_OUT_METHODS.indexOf(a.method) - MONEY_OUT_METHODS.indexOf(b.method))
+    .map((row) => ({ label: `Operating expenses · ${row.method}`, amount: row.amount }));
 
   let supplierPayments = 0;
   for (const payment of input.creditorPayments) {
@@ -163,7 +176,7 @@ export function computeCashFlow(input: CashFlowInput, period: AccountingPeriod):
   }
 
   const moneyOut: MoneyOutRow[] = [
-    { label: 'Operating expenses', amount: round2(operatingExpenses) },
+    ...expenseOut,
     { label: 'Supplier & creditor payments', amount: round2(supplierPayments) },
     { label: 'Customer refunds', amount: round2(refunds) },
   ].filter((row) => row.amount !== 0);
@@ -310,6 +323,7 @@ export function expenseSheetRows(expenses: Expense[], period: AccountingPeriod):
     .map((expense) => ({
       Date: expense.date.slice(0, 10),
       Category: expense.category || 'Uncategorised',
+      'Payment method': expensePaymentLabel(expense.payment_method),
       Note: expense.note ?? '',
       'Recorded by': expense.created_by_name ?? '',
       Amount: round2(expense.amount),

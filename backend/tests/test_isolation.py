@@ -863,7 +863,7 @@ async def run() -> int:
         # ---------- every guarded collection refuses the same takeover ----------
         exp_a = uid("exp")
         await push(client_a, [event("expense", "create", {
-            "id": exp_a, "category": "Transport", "amount": 2500, "payment_method": "Cash",
+            "id": exp_a, "category": "Transport", "amount": 2500, "payment_method": "cash",
             "branch_id": "MAIN", "date": ts()[:10], "created_at": ts(), "updated_at": ts(),
         })])
         shift_a = uid("shf")
@@ -901,6 +901,25 @@ async def run() -> int:
         check(
             "A's expense row is untouched by the re-price attempt",
             float((await db.expenses.find_one({"_id": exp_a}))["amount"]) == 2500,
+        )
+        check(
+            "A's expense keeps the tender it was paid with",
+            (await db.expenses.find_one({"_id": exp_a})).get("payment_method") == "cash",
+        )
+        bogus_expense = uid("exp")
+        bad_method = await push(client_a, [event("expense", "create", {
+            "id": bogus_expense, "category": "Fuel", "amount": 300, "payment_method": "Cash",
+            "branch_id": "MAIN", "date": ts()[:10], "created_at": ts(), "updated_at": ts(),
+        })])
+        bad_v = list(bad_method.values())[0]
+        check(
+            "an expense naming a tender the app never issues is refused",
+            bad_v["status"] == "conflict",
+            str(bad_v)[:200],
+        )
+        check(
+            "the refused expense never reaches the ledger",
+            await db.expenses.count_documents({"_id": bogus_expense}) == 0,
         )
         kept_shift = await db.cash_drawer_shifts.find_one({"_id": shift_a})
         check(

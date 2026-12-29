@@ -38,6 +38,10 @@ CASHIER_ALLOWED = {
 # of arbitrary image on every sale document.
 _MAX_SIGNATURE_CHARS = 45_000
 
+# How an expense left the shop. Absent means "recorded before this field existed", which the app shows
+# as Unspecified; anything else is either a client bug or a push built to corrupt the Money Out ledger.
+EXPENSE_PAYMENT_METHODS = {"cash", "bank_transfer", "pos_card", "other"}
+
 
 class _ForeignRecordError(Exception):
     """A sync write tried to overwrite a record that another store owns."""
@@ -1103,6 +1107,9 @@ async def _apply_expense(
 ) -> SyncPushResult:
     if not payload.get("id"):
         return _conflict(event.client_event_id, "Expense is missing 'id'")
+    method = payload.get("payment_method")
+    if method is not None and (not isinstance(method, str) or method not in EXPENSE_PAYMENT_METHODS):
+        return _conflict(event.client_event_id, "Expense payment method is not recognised")
     # Deleted expenses are tombstones: amount is zeroed and reports skip them.
     if payload.get("deleted"):
         payload = {**payload, "amount": 0}

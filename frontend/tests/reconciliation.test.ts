@@ -236,7 +236,7 @@ describe('accounting cash flow vs profit & loss', () => {
     for (const s of sales) for (const p of s.payments) byMethod.set(p.method, (byMethod.get(p.method) ?? 0) + p.amount);
     for (const row of cash.moneyIn) expect(row.total).toBe(round2(byMethod.get(row.method) ?? 0));
     expect(cash.totalIn).toBe(sumMoney(sales.flatMap((s) => s.payments.map((p) => p.amount))));
-    expect(cash.moneyOut.some((row) => row.label === 'Operating expenses')).toBe(true);
+    expect(cash.moneyOut.some((row) => row.label.startsWith('Operating expenses'))).toBe(true);
     expect(cash.netMovement).toBe(round2(cash.totalIn - cash.totalOut));
   });
 

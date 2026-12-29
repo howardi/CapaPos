@@ -10,6 +10,7 @@ import type {
   Customer,
   CustomerType,
   Expense,
+  ExpensePaymentMethod,
   InstallmentPlan,
   OfflineUser,
   Payment,
@@ -2789,6 +2790,7 @@ export async function createExpense(input: {
   amount: number;
   note?: string;
   date?: string;
+  paymentMethod?: ExpensePaymentMethod;
   branchId: string;
   actorId?: string;
   actorName?: string;
@@ -2799,6 +2801,8 @@ export async function createExpense(input: {
     branch_id: input.branchId,
     category: input.category.trim(),
     amount: round2(input.amount),
+    // New entries always carry a tender, so only records made before this field existed read as Unspecified.
+    payment_method: input.paymentMethod ?? 'cash',
     note: input.note?.trim() ?? '',
     date: input.date ?? ts,
     created_by: input.actorId,
