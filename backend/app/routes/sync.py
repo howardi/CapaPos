@@ -42,6 +42,11 @@ _MAX_SIGNATURE_CHARS = 45_000
 # as Unspecified; anything else is either a client bug or a push built to corrupt the Money Out ledger.
 EXPENSE_PAYMENT_METHODS = {"cash", "bank_transfer", "pos_card", "other"}
 
+# The product picker squeezes a photo to 320px and 50KB before it is queued, so a longer string is not
+# an image this app made. Bounding it here is what stops a hostile client from parking megabytes of
+# arbitrary base64 on every product document a store owns.
+_MAX_PRODUCT_IMAGE_CHARS = 52_000
+
 
 class _ForeignRecordError(Exception):
     """A sync write tried to overwrite a record that another store owns."""
@@ -1185,6 +1190,22 @@ async def _apply_warranty_claim(
     return result
 
 
+def _product_image_error(payload: dict[str, Any]) -> str | None:
+    """An item photo is optional, small and an image — anything else is refused before it is stored.
+
+    A product without the key is normal (every row created before the photo picker exists), so absence is
+    not an error; an empty string is how the app says "remove the photo", which the replace-upsert then drops.
+    """
+    image = payload.get("image_url")
+    if image is None or image == "":
+        return None
+    if not isinstance(image, str) or not image.startswith("data:image/"):
+        return "Product image must be an image data URL"
+    if len(image) > _MAX_PRODUCT_IMAGE_CHARS:
+        return "Product image is too large to store"
+    return None
+
+
 async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPushResult:
     # Resolved once per event; every write below is stamped with this, never with
     # a tenant_id the client might have put in its payload.
@@ -1248,16 +1269,20 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
             elif event.entity_type == "warranty_claim" and event.action in ("create", "update"):
                 result = await _apply_warranty_claim(db, event, payload, user)
             elif event.entity_type == "product":
-                preserve: tuple[str, ...] = ()
-                if event.action == "update":
-                    # Quantities only change via ledger deltas — carry the stored count
-                    # across the replace so stripping it cannot delete it.
-                    payload = {**payload}
-                    payload.pop("quantity_on_hand", None)
-                    preserve = ("quantity_on_hand",)
-                result, _ = await _apply_staleness_upsert(
-                    db, event, payload, tenant_id, "products", preserve=preserve
-                )
+                image_error = _product_image_error(payload)
+                if image_error:
+                    result = _conflict(event.client_event_id, image_error)
+                else:
+                    preserve: tuple[str, ...] = ()
+                    if event.action == "update":
+                        # Quantities only change via ledger deltas — carry the stored count
+                        # across the replace so stripping it cannot delete it.
+                        payload = {**payload}
+                        payload.pop("quantity_on_hand", None)
+                        preserve = ("quantity_on_hand",)
+                    result, _ = await _apply_staleness_upsert(
+                        db, event, payload, tenant_id, "products", preserve=preserve
+                    )
             elif event.entity_type == "serialized_unit":
                 result, _ = await _apply_staleness_upsert(db, event, payload, tenant_id, "serialized_units")
             elif event.entity_type == "customer":

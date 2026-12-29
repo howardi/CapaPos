@@ -38,6 +38,7 @@ import { EmptyState } from '../components/EmptyState';
 import { DataImportModal } from '../components/DataImportModal';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ItemImage, ItemImagePicker } from '../components/ItemImage';
 import { LabelModal, type LabelData } from '../components/LabelModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { CORE_PRODUCT_CATEGORIES, PRODUCT_CATEGORY_SUGGESTIONS } from '../lib/categories';
@@ -1436,9 +1437,12 @@ function AccessoriesTab() {
       key: 'name',
       header: 'Name',
       render: (product) => (
-        <div>
-          <div className="font-medium text-slate-200">{product.name}</div>
-          <div className="text-[10px] text-slate-500">{product.category}</div>
+        <div className="flex items-center gap-2.5">
+          <ItemImage name={product.name} category={product.category} imageUrl={product.image_url} />
+          <div className="min-w-0">
+            <div className="font-medium text-slate-200">{product.name}</div>
+            <div className="text-[10px] text-slate-500">{product.category}</div>
+          </div>
         </div>
       ),
     },
@@ -1547,10 +1551,13 @@ function AccessoriesTab() {
                   checked={selection.picked.has(product.id)}
                   onChange={() => selection.toggle(product.id)}
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="font-mono text-xs text-sky-300">{product.sku}</div>
-                  <div className="font-medium text-slate-200">{product.name}</div>
-                  <div className="text-[10px] text-slate-500">{product.category}</div>
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <ItemImage name={product.name} category={product.category} imageUrl={product.image_url} className="h-10 w-10" />
+                  <div className="min-w-0">
+                    <div className="font-mono text-xs text-sky-300">{product.sku}</div>
+                    <div className="font-medium text-slate-200">{product.name}</div>
+                    <div className="text-[10px] text-slate-500">{product.category}</div>
+                  </div>
                 </div>
                 {low && <span className="badge shrink-0 bg-red-500/15 text-red-300">low</span>}
               </div>
@@ -1654,6 +1661,7 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
   const [qty, setQty] = useState('0');
   const [reorder, setReorder] = useState('5');
   const [target, setTarget] = useState('');
+  const [image, setImage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -1676,6 +1684,7 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
         quantity_on_hand: Number(qty) || 0,
         reorder_level: Number(reorder) || 0,
         target_stock_level: target.trim() ? Number(target) : undefined,
+        image_url: image || undefined,
       };
       await createProduct(input, settings.branch_id);
       toast('success', 'Accessory added');
@@ -1689,6 +1698,7 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
       setQty('0');
       setReorder('5');
       setTarget('');
+      setImage('');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add accessory');
@@ -1773,6 +1783,7 @@ function AddAccessoryModal({ open, onClose }: { open: boolean; onClose: () => vo
             placeholder={`${Number(reorder) * 2 || 10} (default: reorder × 2)`}
           />
         </div>
+        <ItemImagePicker value={image} name={name} category={category} onChange={setImage} />
         {error && <p className="text-xs text-red-300 sm:col-span-2">{error}</p>}
       </form>
     </Modal>
@@ -1795,6 +1806,7 @@ function EditAccessoryModal({
   const [price, setPrice] = useState(String(product.selling_price));
   const [reorder, setReorder] = useState(String(product.reorder_level));
   const [target, setTarget] = useState(product.target_stock_level != null ? String(product.target_stock_level) : '');
+  const [image, setImage] = useState(product.image_url ?? '');
   const [busy, setBusy] = useState(false);
 
   async function submit(event: React.FormEvent) {
@@ -1809,6 +1821,7 @@ function EditAccessoryModal({
         selling_price: Number(price) || 0,
         reorder_level: Number(reorder) || 0,
         target_stock_level: target.trim() ? Number(target) : undefined,
+        image_url: image,
       });
       onClose();
     } finally {
@@ -1874,6 +1887,7 @@ function EditAccessoryModal({
             placeholder={`${Number(reorder) * 2 || 10} (default: reorder × 2)`}
           />
         </div>
+        <ItemImagePicker value={image} name={name} category={category} onChange={setImage} />
       </form>
     </Modal>
   );

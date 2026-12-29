@@ -11,6 +11,7 @@ import { checkoutSale, createCustomer, db, logAudit, wholesalePrice } from '../d
 import { amountDue, changeDue, computeTotals, round2, sumMoney } from '../lib/money';
 import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { buildSaleWhatsAppMessage, whatsappLink } from '../lib/whatsapp';
+import { ItemImage } from '../components/ItemImage';
 import { Modal } from '../components/Modal';
 import { ReceiptView } from '../components/ReceiptView';
 import { SaleSignatureButton } from '../components/SaleSignatureButton';
@@ -24,9 +25,9 @@ interface ReceiptModalProps {
 }
 
 const FORMAT_LABELS: Array<{ value: ReceiptFormat; label: string }> = [
-  { value: 'thermal_58mm', label: '58mm' },
-  { value: 'thermal_80mm', label: '80mm' },
-  { value: 'invoice_a4', label: 'A4' },
+  { value: 'thermal_58mm', label: '58mm Thermal' },
+  { value: 'thermal_80mm', label: '80mm Thermal' },
+  { value: 'invoice_a4', label: 'A4 Invoice' },
 ];
 
 export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = false }: ReceiptModalProps) {
@@ -289,9 +290,16 @@ export function PosPage() {
         id: p.id,
         category: p.category?.trim() || 'Uncategorised',
         qty: p.quantity_on_hand,
+        image_url: p.image_url ?? '',
       })),
     [],
-    [] as Array<{ id: string; category: string; qty: number }>,
+    [] as Array<{ id: string; category: string; qty: number; image_url: string }>,
+  );
+
+  // A cart line keeps the name it was sold under, so the photo is looked up live by product id.
+  const productPhotos = useMemo(
+    () => new Map((productStock ?? []).map((p) => [p.id, p])),
+    [productStock],
   );
 
   const unitCounts = useLiveQuery(
@@ -767,7 +775,17 @@ export function PosPage() {
               {cart.map((item) => (
                 <tr key={item.cart_key}>
                   <td className="td">
-                    <div className="max-w-[150px] truncate font-medium text-slate-200">{item.name}</div>
+                    <div className="flex items-start gap-2">
+                      {item.type === 'accessory' && (
+                        <ItemImage
+                          name={item.name}
+                          category={productPhotos.get(item.entity_id)?.category}
+                          imageUrl={productPhotos.get(item.entity_id)?.image_url}
+                          className="h-7 w-7"
+                        />
+                      )}
+                      <div className="max-w-[150px] truncate font-medium text-slate-200">{item.name}</div>
+                    </div>
                     {item.tier_priced && (
                       <div className="mt-0.5 flex items-center gap-1">
                         <span className="badge bg-emerald-500/15 text-emerald-300">Wholesale</span>
@@ -1239,9 +1257,17 @@ export function PosPage() {
                     })
                   }
                 >
-                  <span className="text-sm text-slate-200">
-                    {product.name}
-                    <span className="ml-2 font-mono text-xs text-sky-400">{product.sku}</span>
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <ItemImage
+                      name={product.name}
+                      category={product.category}
+                      imageUrl={product.image_url}
+                      className="h-8 w-8"
+                    />
+                    <span className="truncate text-sm text-slate-200">
+                      {product.name}
+                      <span className="ml-2 font-mono text-xs text-sky-400">{product.sku}</span>
+                    </span>
                   </span>
                   <span className="text-sm font-semibold text-slate-300">
                     {formatCurrency(product.selling_price, settings)}
@@ -1356,17 +1382,25 @@ export function PosPage() {
                   ))}
                   {browseCells.products.map((product) => (
                     <div key={product.id} className="card flex flex-col gap-2 border-navy-600 p-3">
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-slate-200">{product.name}</div>
-                        <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[10px] text-sky-400">{product.sku}</span>
-                          {product.quantity_on_hand > 0 ? (
-                            <span className="shrink-0 text-[10px] text-slate-500">
-                              {product.quantity_on_hand} in stock
-                            </span>
-                          ) : (
-                            <span className="badge shrink-0 bg-red-500/15 text-red-300">Out of stock</span>
-                          )}
+                      <div className="flex items-start gap-2.5">
+                        <ItemImage
+                          name={product.name}
+                          category={product.category}
+                          imageUrl={product.image_url}
+                          className="h-11 w-11"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-semibold text-slate-200">{product.name}</div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <span className="truncate font-mono text-[10px] text-sky-400">{product.sku}</span>
+                            {product.quantity_on_hand > 0 ? (
+                              <span className="shrink-0 text-[10px] text-slate-500">
+                                {product.quantity_on_hand} in stock
+                              </span>
+                            ) : (
+                              <span className="badge shrink-0 bg-red-500/15 text-red-300">Out of stock</span>
+                            )}
+                          </div>
                         </div>
                       </div>
                       <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">

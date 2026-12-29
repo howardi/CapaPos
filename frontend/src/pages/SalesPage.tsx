@@ -11,7 +11,8 @@ import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
-import type { CustomerType, ReturnedItem, Sale, SaleItem } from '../lib/types';
+import { ItemImage } from '../components/ItemImage';
+import type { CustomerType, Product, ReturnedItem, Sale, SaleItem } from '../lib/types';
 import {
   buildItemizedRows,
   filterItemizedRows,
@@ -710,6 +711,16 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
     async () => (sale.credit_account_id ? db.credit_accounts.get(sale.credit_account_id) : undefined),
     [sale.credit_account_id],
   );
+  // Only the SKUs on this receipt, so opening a sale never pulls every photo in the store into memory.
+  const photos = useLiveQuery(
+    async () => {
+      const ids = sale.items.filter((item) => item.type === 'accessory').map((item) => item.entity_id);
+      if (ids.length === 0) return new Map<string, Product>();
+      return new Map((await db.products.where('id').anyOf(ids).toArray()).map((p) => [p.id, p]));
+    },
+    [sale],
+    new Map<string, Product>(),
+  );
   const phone = credit?.customer_phone || customer?.phone || '';
   return (
     <Modal open onClose={onClose} title={`Sale ${sale.receipt_no}`} wide>
@@ -787,9 +798,21 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
           {sale.items.map((item, index) => (
             <tr key={index}>
               <td className="td">
-                <div className="text-slate-200">{item.name}</div>
-                <div className="font-mono text-[10px] text-slate-500">
-                  {item.type === 'serialized' ? `IMEI/SN ${item.serial_or_sku}` : `SKU ${item.serial_or_sku}`}
+                <div className="flex items-start gap-2">
+                  {item.type === 'accessory' && (
+                    <ItemImage
+                      name={item.name}
+                      category={photos.get(item.entity_id)?.category}
+                      imageUrl={photos.get(item.entity_id)?.image_url}
+                      className="h-8 w-8"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-slate-200">{item.name}</div>
+                    <div className="font-mono text-[10px] text-slate-500">
+                      {item.type === 'serialized' ? `IMEI/SN ${item.serial_or_sku}` : `SKU ${item.serial_or_sku}`}
+                    </div>
+                  </div>
                 </div>
               </td>
               <td className="td">{item.qty}</td>

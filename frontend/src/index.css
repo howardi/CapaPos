@@ -295,6 +295,12 @@ html.dark {
   @page {
     margin: 0;
   }
+  /* "Background graphics" on makes the app's navy canvas print as ink. The receipt is paper, so the
+     sheet is forced white and the ink black no matter which theme the till is running in. */
+  html,
+  body {
+    background: #fff !important;
+  }
   body * {
     visibility: hidden;
   }
@@ -307,7 +313,19 @@ html.dark {
     left: 0;
     top: 0;
     margin: 0;
+    background: #fff;
+    color: #000;
     box-shadow: none;
+  }
+  /* A split item row or a header left alone at the foot of a page reads as a misprint, so rows stay
+     whole and every repeated table header is bound to at least one row. */
+  #receipt-print-area tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  #receipt-print-area thead {
+    break-after: avoid;
+    page-break-after: avoid;
   }
   #zreport-print-area,
   #zreport-print-area * {

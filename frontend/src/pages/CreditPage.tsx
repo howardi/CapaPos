@@ -676,9 +676,9 @@ function WaiveModal({
 /* ---------------------------------- statement & print ---------------------------------- */
 
 const FORMAT_LABELS: Array<{ value: ReceiptFormat; label: string }> = [
-  { value: 'thermal_58mm', label: '58mm' },
-  { value: 'thermal_80mm', label: '80mm' },
-  { value: 'invoice_a4', label: 'A4' },
+  { value: 'thermal_58mm', label: '58mm Thermal' },
+  { value: 'thermal_80mm', label: '80mm Thermal' },
+  { value: 'invoice_a4', label: 'A4 Invoice' },
 ];
 
 function StatementModal({ account, onClose }: { account: CreditAccount; onClose: () => void }) {

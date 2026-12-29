@@ -594,6 +594,61 @@ async def run() -> int:
             str(preserved.get("quantity_on_hand")),
         )
 
+        # ---------- item photo ----------
+        # The picker squeezes to 320px/50KB before queueing, so the server's job is to bound what it
+        # accepts and to let the picture ride the pull — a till with no network still shows a face.
+        with_photo = dict(newer, image_url=TINY_WEBP, updated_at=ts(700))
+        res_photo = await push(client_a, [event("product", "update", with_photo)])
+        check(
+            "a product accepts the photo the picker produced",
+            list(res_photo.values())[0]["status"] == "applied",
+            str(list(res_photo.values())),
+        )
+        check(
+            "the photo is stored on the tenant's own product",
+            (await db.products.find_one({"_id": prod_a}))["image_url"] == TINY_WEBP,
+        )
+
+        oversize = dict(with_photo, image_url="data:image/png;base64," + "A" * 60_000, updated_at=ts(800))
+        res_big = await push(client_a, [event("product", "update", oversize)])
+        big_v = list(res_big.values())[0]
+        check("an oversized item photo is refused", big_v["status"] == "conflict" and "too large" in big_v["message"], str(big_v)[:160])
+        check(
+            "the refused photo leaves the stored one alone",
+            (await db.products.find_one({"_id": prod_a}))["image_url"] == TINY_WEBP,
+        )
+
+        smuggled = dict(with_photo, image_url="<img src=x onerror=alert(1)>", updated_at=ts(900))
+        res_smuggled = await push(client_a, [event("product", "update", smuggled)])
+        check(
+            "an item photo that is not an image data URL is refused",
+            list(res_smuggled.values())[0]["status"] == "conflict",
+            str(list(res_smuggled.values()))[:160],
+        )
+        check(
+            "only the accepted photo survives on the document",
+            (await db.products.find_one({"_id": prod_a}))["image_url"] == TINY_WEBP,
+        )
+
+        photo_pull = await pull(client_a)
+        pulled = next(p for p in photo_pull["products"] if p["id"] == prod_a)
+        check(
+            "the photo rides the pull so every till shows it",
+            pulled.get("image_url") == TINY_WEBP,
+            str(pulled)[:160],
+        )
+        cleared_photo = dict(with_photo, image_url="", updated_at=ts(1000))
+        res_clear = await push(client_a, [event("product", "update", cleared_photo)])
+        check(
+            "removing a photo is an accepted write",
+            list(res_clear.values())[0]["status"] == "applied",
+            str(list(res_clear.values())),
+        )
+        check(
+            "the removed photo is gone from the server copy",
+            not (await db.products.find_one({"_id": prod_a})).get("image_url"),
+        )
+
         # ---------- single-record fetch ----------
         rec = (await client_a.get("/api/sync/record", params={"entity_type": "product", "record_id": prod_a})).json()
         check(

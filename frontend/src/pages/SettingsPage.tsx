@@ -1536,9 +1536,9 @@ function TestReceiptModal({ settingsOverride, onClose }: { settingsOverride: Sto
           <h2 className="text-sm font-semibold text-slate-100">Test Receipt</h2>
           <div className="flex items-center gap-2">
             <select className="input !w-auto !py-1 text-xs" value={format} onChange={(e) => setFormat(e.target.value as PrintSettings['format'])}>
-              <option value="thermal_58mm">58mm</option>
-              <option value="thermal_80mm">80mm</option>
-              <option value="invoice_a4">A4</option>
+              <option value="thermal_58mm">58mm Thermal</option>
+              <option value="thermal_80mm">80mm Thermal</option>
+              <option value="invoice_a4">A4 Invoice</option>
             </select>
             <button className="btn-primary !px-3 !py-1.5 text-xs" onClick={printNow}>
               <Printer className="h-3.5 w-3.5" /> Print{copies > 1 ? ` ×${copies}` : ''}
@@ -1845,9 +1845,9 @@ function TemplateEditorModal({ initial, onClose }: { initial: ReceiptTemplate | 
                   value={form.paper_size}
                   onChange={(e) => set('paper_size', e.target.value as ReceiptPaperSize)}
                 >
-                  <option value="58mm">Thermal 58mm</option>
-                  <option value="80mm">Thermal 80mm</option>
-                  <option value="A4">Invoice A4</option>
+                  <option value="58mm">58mm Thermal</option>
+                  <option value="80mm">80mm Thermal</option>
+                  <option value="A4">A4 Invoice</option>
                 </select>
               </div>
               <div>
