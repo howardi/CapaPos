@@ -9,6 +9,7 @@ import type {
 } from './types';
 import { WARRANTY_CLAIM_STATUS_LABEL } from './types';
 import { formatCurrency } from '../utils/currency';
+import { collapseRepeatedBrand } from './deviceName';
 
 /**
  * Currencies that belong to exactly one country can supply a dial code when the store
@@ -85,7 +86,7 @@ export function buildSaleWhatsAppMessage(args: SaleMessageArgs): string {
   for (const item of sale.items) {
     const serial = item.type === 'serialized' ? ` | ${item.serial_or_sku}` : ` | SKU: ${item.serial_or_sku}`;
     lines.push(
-      `${item.qty}x ${item.name}${serial} — ${formatCurrency(item.unit_price * item.qty, settings)}`,
+      `${item.qty}x ${collapseRepeatedBrand(item.name)}${serial} — ${formatCurrency(item.unit_price * item.qty, settings)}`,
     );
     if (item.warranty_months && item.warranty_months > 0) {
       const expiry = new Date(sale.created_at);
@@ -355,7 +356,7 @@ export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   lines.push('');
   lines.push('*Items*');
   for (const item of sale.items) {
-    lines.push(`${item.qty}x ${item.name}${item.type === 'serialized' ? ` | ${item.serial_or_sku}` : ''}`);
+    lines.push(`${item.qty}x ${collapseRepeatedBrand(item.name)}${item.type === 'serialized' ? ` | ${item.serial_or_sku}` : ''}`);
   }
   lines.push('');
   if (sale.status === 'returned') {

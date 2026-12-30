@@ -4,6 +4,7 @@ import { BadgeCheck, Clock, MessageCircle, Search, ShieldQuestion, Store } from 
 import { ApiError, api } from '../services/api';
 import { BrandLogo } from '../components/BrandLogo';
 import { whatsappLink } from '../lib/whatsapp';
+import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
 import { formatDate, formatMoney } from '../lib/utils';
 import type { VerifiedReceipt, VerifiedReceiptItem } from '../lib/types';
 
@@ -30,10 +31,23 @@ function warrantyBadge(item: VerifiedReceiptItem) {
   return { label: 'No warranty recorded', className: 'bg-navy-700 text-slate-400' };
 }
 
-function specLine(item: VerifiedReceiptItem): string {
+/** The spec strip under an item heading. The heading already carries the device name, so the strip
+ * only repeats it when the sale line was rung up with something else (a generic "Phone", say). */
+function specLine(item: VerifiedReceiptItem, heading: string): string {
   const unit = item.unit;
   if (!unit) return item.qty > 1 ? `Quantity: ${item.qty}` : 'Accessory / item';
-  return [unit.brand, unit.model, unit.storage, unit.color, unit.condition].filter(Boolean).join(' · ');
+  const device = joinBrandModel(unit.brand, unit.model);
+  const rest = [unit.storage, unit.color, unit.condition].filter(Boolean);
+  if (!device || heading.toLowerCase().includes(device.toLowerCase())) return rest.join(' · ');
+  return [device, ...rest].join(' · ');
+}
+
+/** "Alpha Electronics — Ikeja Branch", falling back to whichever half the store bothered to fill in. */
+function storeLabel(store: VerifiedReceipt['store']): string {
+  const name = (store.name ?? '').trim();
+  const branch = (store.branch_name ?? '').trim();
+  if (name && branch && branch.toLowerCase() !== name.toLowerCase()) return `${name} — ${branch}`;
+  return name || branch || 'this store';
 }
 
 export function VerifyPage() {
@@ -135,7 +149,12 @@ export function VerifyPage() {
                 }`}
               >
                 <ShieldQuestion className="mt-0.5 h-5 w-5 shrink-0" />
-                <span>{state.message}</span>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">
+                    {state.notFound ? 'Not Found / Invalid Receipt' : 'Verification unavailable'}
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed opacity-90">{state.message}</p>
+                </div>
               </div>
             )}
 
@@ -153,15 +172,26 @@ export function VerifyPage() {
                 <div className="flex items-start gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-3">
                   <BadgeCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-emerald-300">
-                      Verified purchase from {receipt.store.name || 'our store'}
-                    </div>
-                    <div className="mt-0.5 text-xs text-emerald-400">
-                      Receipt {receipt.receipt_no} · {formatDate(receipt.purchased_at)}
-                      {receipt.total !== null && receipt.total !== undefined
-                        ? ` · Paid ${formatMoney(receipt.total, receipt.currency_symbol || '₦')}`
-                        : ''}
-                    </div>
+                    <div className="text-sm font-semibold text-emerald-300">Verified Authentic Sale</div>
+                    <div className="mt-0.5 text-xs font-medium text-emerald-400/90">{storeLabel(receipt.store)}</div>
+                    <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+                      <div>
+                        <dt className="text-slate-500">Receipt</dt>
+                        <dd className="font-mono text-emerald-300">{receipt.receipt_no}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-500">Sale date</dt>
+                        <dd className="text-emerald-300">{formatDate(receipt.purchased_at)}</dd>
+                      </div>
+                      {receipt.total !== null && receipt.total !== undefined && (
+                        <div className="col-span-2">
+                          <dt className="text-slate-500">Total paid</dt>
+                          <dd className="font-semibold text-emerald-300">
+                            {formatMoney(receipt.total, receipt.currency_symbol || '₦')}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
                   </div>
                 </div>
 
@@ -174,24 +204,37 @@ export function VerifyPage() {
                 <div className="space-y-3">
                   {receipt.items.map((item, index) => {
                     const badge = warrantyBadge(item);
+                    const heading = collapseRepeatedBrand(item.name);
                     return (
                       <div key={`${item.name}-${index}`} className="rounded-lg border border-navy-700 bg-navy-800/50 p-4">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="text-sm font-semibold text-slate-100">{item.name}</div>
-                            <div className="mt-0.5 text-xs text-slate-500">{specLine(item)}</div>
+                            <div className="text-sm font-semibold text-slate-100">{heading}</div>
+                            <div className="mt-0.5 text-xs text-slate-500">{specLine(item, heading)}</div>
                           </div>
                           <span className={`badge ${badge.className}`}>{badge.label}</span>
                         </div>
                         {item.identifier && (
                           <div className="mt-2 font-mono text-[11px] tracking-wider text-slate-400">
                             {item.qty > 1 ? `${item.qty} units · ` : ''}
-                            IMEI / Serial: {item.identifier}
+                            {item.unit ? 'IMEI / Serial' : 'SKU'}: {item.identifier}
                           </div>
                         )}
                       </div>
                     );
                   })}
+                </div>
+
+                <div className="rounded-lg border border-navy-700 bg-navy-800/50 px-4 py-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Warranty Terms</div>
+                  {receipt.store.warranty_terms ? (
+                    <p className="mt-1 text-xs leading-relaxed text-slate-400">{receipt.store.warranty_terms}</p>
+                  ) : (
+                    <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                      Warranty cover runs per item, as badged above. Ask the store for the terms that apply to this
+                      purchase.
+                    </p>
+                  )}
                 </div>
 
                 {receipt.store.phone && (

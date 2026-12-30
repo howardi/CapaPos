@@ -272,9 +272,20 @@ html.dark {
 
 /* ---------- Thermal receipt printing (58mm / 80mm) ---------- */
 
+/* U+20A6 is not in every face a receipt can land on. Measured on Windows: Courier New carries the
+   naira, while Georgia, Times New Roman and Lucida Console hand it to a fallback — and Microsoft Print
+   to PDF prints a bare N where Chrome would substitute on screen. Binding that one codepoint to a face
+   that draws it keeps the money lines right on paper without giving up the monospace grid the columns
+   are set on, and a machine with none of these faces falls through to the rest of the stack unchanged. */
+@font-face {
+  font-family: 'UchPos Naira';
+  src: local('Segoe UI'), local('Arial'), local('Noto Sans'), local('DejaVu Sans'), local('Roboto');
+  unicode-range: U+20A6;
+}
+
 .receipt {
   width: 58mm;
-  font-family: 'Courier New', Courier, monospace;
+  font-family: 'UchPos Naira', 'Courier New', Courier, monospace;
   font-size: 11px;
   color: #000;
   background: #fff;

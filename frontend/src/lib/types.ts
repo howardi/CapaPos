@@ -737,7 +737,15 @@ export interface VerifiedReceiptItem {
 }
 
 export interface VerifiedReceipt {
-  store: { name: string; logo_url: string; phone: string; dial_code?: string; currency_code?: string };
+  store: {
+    name: string;
+    branch_name?: string;
+    logo_url: string;
+    phone: string;
+    dial_code?: string;
+    currency_code?: string;
+    warranty_terms?: string;
+  };
   receipt_no: string;
   purchased_at: string;
   currency_symbol: string;

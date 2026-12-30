@@ -6,6 +6,8 @@ import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { customerTypeLabel } from '../lib/customerTypes';
 import { a4BankRows, bankDisplayName, sortBankAccountsForReceipt, thermalBankLine } from '../lib/bankCurrency';
+import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
+import { verifyUrl } from '../lib/portal';
 import type { PrintSettings, ReceiptFormat, ReceiptPaperSize, ReceiptTemplate, Sale, StoreSettings } from '../lib/types';
 
 interface ReceiptViewProps {
@@ -33,10 +35,14 @@ const PAPER_TO_FORMAT: Record<ReceiptPaperSize, ReceiptFormat> = {
   A4: 'invoice_a4',
 };
 
+// 'UchPos Naira' is the @font-face in index.css that pins U+20A6 to a face which actually draws it, so
+// the print driver never has to guess. Measured on Windows: Courier New carries the glyph, while
+// Georgia, Times New Roman and Lucida Console fall back to Arial — a serif template is where a printed
+// receipt is likeliest to come out with a bare N in place of the sign.
 const TEMPLATE_FONT_FAMILY: Record<ReceiptTemplate['font_style'], string> = {
   sans: 'inherit',
-  mono: "'Courier New', Courier, monospace",
-  serif: "Georgia, 'Times New Roman', serif",
+  mono: "'UchPos Naira', 'Courier New', Courier, monospace",
+  serif: "'UchPos Naira', Georgia, 'Times New Roman', serif",
 };
 
 export function ReceiptView({ sale, format, settingsOverride, template }: ReceiptViewProps) {
@@ -108,8 +114,11 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
   };
 
   const divider = <div style={{ borderTop: '1px dashed #000', margin: '5px 0' }} />;
-  // Scannable by any phone camera, so it must open the public portal without a login.
-  const receiptRef = `${window.location.origin}${window.location.pathname}#/verify/${encodeURIComponent(sale.receipt_no)}`;
+  // Scannable by any phone camera, so it must open the public portal without a login. A printed
+  // receipt leaves the shop, which makes a dev server or an offline file:// preview a dead link the
+  // customer cannot open, so anything that is not a reachable host points at the deployed portal. A
+  // store served from its own domain keeps that domain.
+  const receiptRef = verifyUrl(sale.receipt_no, window.location.origin);
 
   const line = (label: string, value: string, bold = false, size?: number) => (
     <div
@@ -148,7 +157,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
       {(sale.trade_ins ?? []).map((t, index) => (
         <div key={index} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
           <span>
-            Old: {t.brand} {t.model} ({t.imei_1})
+            Old: {joinBrandModel(t.brand, t.model)} ({t.imei_1})
           </span>
           <span style={{ whiteSpace: 'nowrap' }}>-{formatCurrency(t.agreed_value, money)}</span>
         </div>
@@ -219,7 +228,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         )}
         {sale.items.map((item, index) => (
           <div key={index} style={{ marginBottom: 3 }}>
-            <div style={{ fontWeight: 'bold' }}>{item.name}</div>
+            <div style={{ fontWeight: 'bold' }}>{collapseRepeatedBrand(item.name)}</div>
             {print.show_imei_and_serial && (
               <div>{item.type === 'serialized' ? `IMEI/SN: ${item.serial_or_sku}` : `SKU: ${item.serial_or_sku}`}</div>
             )}
@@ -282,7 +291,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
   const itemRows = sale.items.map((item, index) => (
     <tr key={index} style={{ verticalAlign: 'top' }}>
       <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', wordBreak: 'break-word' }}>
-        <div style={{ fontWeight: 'bold' }}>{item.name}</div>
+        <div style={{ fontWeight: 'bold' }}>{collapseRepeatedBrand(item.name)}</div>
         {print.show_imei_and_serial && (
           <div style={{ fontSize: fontSize - 1 }}>
             {item.type === 'serialized' ? `IMEI/SN: ${item.serial_or_sku}` : `SKU: ${item.serial_or_sku}`}

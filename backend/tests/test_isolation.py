@@ -798,6 +798,95 @@ async def run() -> int:
             missing = await client.get("/api/verify/NO-SUCH-RECEIPT")
             check("unknown receipt is a 404", missing.status_code == 404, str(missing.status_code))
 
+        # ---------- what a stranger holding the receipt QR may read ----------
+        # The printed code lands on a customer's phone camera, so this sale deliberately carries
+        # everything the shop keeps private — a contactable buyer, an address, the cashier's name,
+        # cost prices and the raw IMEI — to prove none of it survives the public endpoint.
+        qr_unit = uid("uni")
+        qr_imei = str(uuid.uuid4().int)[:15]
+        res_qr_unit = await push(client_a, [event("serialized_unit", "create", {
+            **unit_doc(qr_unit),
+            "brand": "Samsung", "model": "Samsung Galaxy S22 Ultra 256GB",
+            # serial_number is unique per tenant even when blank, so this one gets its own.
+            "imei_1": qr_imei, "serial_number": f"ISO-SN-{uuid.uuid4().hex[:8].upper()}",
+            "cost_price": 500000, "selling_price": 829500,
+        })])
+        check("A stocks the device the QR sale carries", list(res_qr_unit.values())[0]["status"] == "applied",
+              str(list(res_qr_unit.values())))
+        qr_prod, qr_sku = uid("prd"), f"ISO-QR-{uuid.uuid4().hex[:6].upper()}"
+        res_qr_prod = await push(client_a, [event("product", "create", {
+            **product_doc(qr_prod), "sku": qr_sku, "barcode": "",
+            "name": "Isolation Test Case", "category": "Cases",
+        })])
+        check("A stocks the accessory the QR sale carries", list(res_qr_prod.values())[0]["status"] == "applied",
+              str(list(res_qr_prod.values())))
+        qr_sale = uid("sal")
+        qr_receipt = f"ISO-QR-{uuid.uuid4().hex[:6].upper()}"
+        res_qr_sale = await push(client_a, [event("sale", "create", {"sale": {
+            "id": qr_sale, "receipt_no": qr_receipt, "branch_id": "MAIN",
+            "customer_name": "Ada QR", "customer_phone": "08033334444",
+            "delivery_address": "12 Marina Road, Lagos", "rider_name": "Bola",
+            "sold_by_name": "Cashier One",
+            "items": [
+                {"type": "serialized", "entity_id": qr_unit, "qty": 1,
+                 "name": "Samsung Samsung Galaxy S22 Ultra 256GB", "unit_price": 829500,
+                 "line_total": 829500, "serial_or_sku": qr_imei, "warranty_months": 12},
+                {"type": "accessory", "entity_id": qr_prod, "qty": 2, "name": "Isolation Test Case",
+                 "unit_price": 3000, "line_total": 6000, "serial_or_sku": qr_sku},
+            ],
+            "subtotal": 835500, "discount": 0, "total": 835500,
+            "payments": [{"method": "Cash", "amount": 835500}], "payment_status": "paid",
+            "created_at": ts(-30), "updated_at": ts(),
+        }})])
+        check("the QR sale applies", list(res_qr_sale.values())[0]["status"] == "applied",
+              str(list(res_qr_sale.values())))
+        qr_body = await client.get(f"/api/verify/{qr_receipt}")
+        check("a stranger's phone verifies with no session at all", qr_body.status_code == 200, str(qr_body.status_code))
+        if qr_body.status_code == 200:
+            v = qr_body.json()
+            published = json.dumps(v, sort_keys=True)
+            check("verify names the branch that rang the sale up",
+                  v["store"].get("branch_name") == "Main Branch", str(v["store"])[:220])
+            check("verify states the shop's own warranty cover",
+                  bool(v["store"].get("warranty_terms")), str(v["store"])[:220])
+            check("verify carries the paid total", float(v["total"]) == 835500, str(v["total"]))
+            device = next(i for i in v["items"] if i.get("unit"))
+            check("verify publishes only a masked IMEI",
+                  device["identifier"] == f"****{qr_imei[-4:]}", str(device["identifier"]))
+            check("verify keeps the specs a buyer recognises",
+                  device["unit"] == {"brand": "Samsung", "model": "Samsung Galaxy S22 Ultra 256GB",
+                                     "storage": "128GB", "color": "Black", "condition": "Brand New"},
+                  str(device["unit"]))
+            check("verify answers the warranty question per item",
+                  device["warranty"]["status"] == "active", str(device["warranty"]))
+            accessory = next(i for i in v["items"] if not i.get("unit"))
+            check("verify leaves a catalogue SKU readable", accessory["identifier"] == qr_sku, str(accessory))
+            for secret in (qr_imei, "08033334444", "Ada QR", "Marina Road", "Cashier One",
+                           "cost_price", "margin", "_id", "pin_hash", "500000", "email"):
+                check(f"verify never publishes {secret}", secret not in published, published[:220])
+
+        # ---------- a code two stores minted is a code nobody verifies ----------
+        twin = await db.sales.find_one({"_id": qr_sale})
+        if twin:
+            twin["_id"] = twin["id"] = uid("sal")
+            await db.sales.insert_one(twin)
+            clash = await client.get(f"/api/verify/{qr_receipt}")
+            check("an ambiguous receipt code publishes nothing", clash.status_code == 404, str(clash.status_code))
+            await db.sales.delete_one({"_id": twin["_id"]})
+
+            # ---------- the guessing budget ----------
+            for _ in range(LOGIN_MAX_ATTEMPTS):
+                await client.get(f"/api/verify/NO-SUCH-{uuid.uuid4().hex[:8].upper()}")
+            locked = await client.get(f"/api/verify/{qr_receipt}")
+            check("verify refuses to be walked at", locked.status_code == 429, str(locked.status_code))
+            check("the lockout says how long to wait", bool(locked.headers.get("retry-after")),
+                  str(dict(locked.headers))[:160])
+            async for guard in db.login_attempts.find({"_id": {"$regex": "^verify:"}}):
+                await db.login_attempts.delete_one({"_id": guard["_id"]})
+            reopened = await client.get(f"/api/verify/{qr_receipt}")
+            check("a real receipt works again once the budget resets", reopened.status_code == 200,
+                  str(reopened.status_code))
+
         # ---------- remote receipt signing links ----------
         # A customer who never stood in the shop signs from a link on their own phone. That page is
         # public, so every invariant below has to hold against a caller with no session at all.

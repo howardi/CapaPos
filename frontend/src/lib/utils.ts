@@ -1,3 +1,5 @@
+import { currencySymbol } from '../utils/currency';
+
 export function uuid(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return crypto.randomUUID();
@@ -18,7 +20,7 @@ export function formatMoney(amount: number, symbol = '₦', decimals = 2): strin
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
-  return `${amount < 0 ? '-' : ''}${symbol}${formatted}`;
+  return `${amount < 0 ? '-' : ''}${currencySymbol(symbol)}${formatted}`;
 }
 
 export function formatDate(iso?: string): string {

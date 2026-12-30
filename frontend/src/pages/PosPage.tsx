@@ -4,6 +4,7 @@ import { Minus, Plus, Repeat, ScanBarcode, Trash2, User as UserIcon, X, CreditCa
 import type { CreditAccount, Customer, CustomerType, InstallmentPlan, ManagerApproval, Payment, PaymentMethod, PriceTier, Product, Rider, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
 import { localDateKey, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
+import { joinBrandModel } from '../lib/deviceName';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { checkoutSale, createCustomer, db, logAudit, wholesalePrice } from '../db/dexie';
@@ -450,7 +451,7 @@ export function PosPage() {
       addToCart({
         type: 'serialized',
         entity_id: exactUnit.id,
-        name: `${exactUnit.brand} ${exactUnit.model}`,
+        name: joinBrandModel(exactUnit.brand, exactUnit.model),
         serial_or_sku: exactUnit.imei_1 || exactUnit.serial_number || '',
         qty: 1,
         unit_price: exactUnit.selling_price,
@@ -475,7 +476,7 @@ export function PosPage() {
       addToCart({
         type: 'serialized',
         entity_id: unit.id,
-        name: `${unit.brand} ${unit.model}`,
+        name: joinBrandModel(unit.brand, unit.model),
         serial_or_sku: unit.imei_1 || unit.serial_number || '',
         qty: 1,
         unit_price: unit.selling_price,
@@ -1179,7 +1180,7 @@ export function PosPage() {
           {tradeIns.map((t) => (
             <div key={t.unit_id} className="flex items-center justify-between rounded-lg bg-navy-800 px-2.5 py-1.5 text-[13px]">
               <span className="text-slate-300">
-                {t.brand} {t.model}
+                {joinBrandModel(t.brand, t.model)}
                 <span className="ml-1.5 font-mono text-[10px] text-emerald-400">{t.imei_1}</span>
               </span>
               <span className="font-semibold">{formatCurrency(t.agreed_value, settings)}</span>
@@ -1291,7 +1292,7 @@ export function PosPage() {
                     addToCart({
                       type: 'serialized',
                       entity_id: unit.id,
-                      name: `${unit.brand} ${unit.model}`,
+                      name: joinBrandModel(unit.brand, unit.model),
                       serial_or_sku: unit.imei_1 || unit.serial_number || '',
                       qty: 1,
                       unit_price: unit.selling_price,
@@ -1302,7 +1303,7 @@ export function PosPage() {
                   }
                 >
                   <span className="text-sm text-slate-200">
-                    {unit.brand} {unit.model}
+                    {joinBrandModel(unit.brand, unit.model)}
                     <span className="ml-2 font-mono text-xs text-emerald-400">{unit.imei_1 || unit.serial_number}</span>
                   </span>
                   <span className="text-sm font-semibold text-slate-300">{formatCurrency(unit.selling_price, settings)}</span>
@@ -1413,14 +1414,14 @@ export function PosPage() {
                     <div key={unit.id} className="card flex min-w-0 flex-col gap-2 border-navy-600 p-3">
                       <div className="flex min-w-0 items-start gap-2.5">
                         <ItemImage
-                          name={`${unit.brand} ${unit.model}`}
-                          category={`${unit.brand} ${unit.model}`}
+                          name={joinBrandModel(unit.brand, unit.model)}
+                          category={joinBrandModel(unit.brand, unit.model)}
                           imageUrl={unit.image_url}
                           className="h-11 w-11 shrink-0"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="line-clamp-2 text-sm font-semibold text-slate-200">
-                            {unit.brand} {unit.model}
+                            {joinBrandModel(unit.brand, unit.model)}
                           </div>
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             <span className="truncate font-mono text-[10px] text-emerald-400">
@@ -1442,7 +1443,7 @@ export function PosPage() {
                             addToCart({
                               type: 'serialized',
                               entity_id: unit.id,
-                              name: `${unit.brand} ${unit.model}`,
+                              name: joinBrandModel(unit.brand, unit.model),
                               serial_or_sku: unit.imei_1 || unit.serial_number || '',
                               qty: 1,
                               unit_price: unit.selling_price,

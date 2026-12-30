@@ -123,11 +123,17 @@ async def verify_receipt(receipt_code: str, request: Request) -> dict[str, Any]:
     return {
         "store": {
             "name": settings_doc.get("store_name") or "",
+            # The till that rang the sale up, because a chain's warranty cover is answered branch by
+            # branch. Settings are keyed by branch, so this is the selling branch's own name.
+            "branch_name": settings_doc.get("branch_name") or "",
             "logo_url": settings_doc.get("store_logo_url") or "",
             "phone": settings_doc.get("phone") or "",
             # Lets the visitor's WhatsApp link dial a locally-typed store number correctly.
             "dial_code": settings_doc.get("dial_code") or "",
             "currency_code": settings_doc.get("currency_code") or "",
+            # The same cover the printed receipt states, so the page can answer "what does my
+            # warranty say?" without the customer hunting for the slip.
+            "warranty_terms": settings_doc.get("warranty_terms") or "",
         },
         "receipt_no": sale.get("receipt_no") or "",
         "purchased_at": sale.get("created_at") or "",

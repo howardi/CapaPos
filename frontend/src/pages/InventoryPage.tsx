@@ -46,6 +46,7 @@ import { unitModelKey, useLowStockAlerts, type LowStockAlert } from '../lib/lowS
 import type { CarrierLock, Product, SerializedUnit, UnitCondition } from '../lib/types';
 import { formatDateTime } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
+import { joinBrandModel } from '../lib/deviceName';
 
 const CONDITION_OPTIONS: UnitCondition[] = ['Brand New', 'Open Box', 'Used', 'Refurbished', 'Damaged'];
 const STATUS_OPTIONS = ['in_stock', 'sold', 'reserved', 'returned', 'damaged', 'trade_in_pending_check'] as const;
@@ -124,7 +125,7 @@ function BulkLabelButton({ count, onPrint }: { count: number; onPrint: () => voi
 
 function unitLabel(unit: SerializedUnit): LabelData {
   return {
-    title: `${unit.brand} ${unit.model}`,
+    title: joinBrandModel(unit.brand, unit.model),
     subtitle: [unit.storage, unit.color].filter(Boolean).join(' • ') || unit.condition,
     barcode: unit.imei_1 || unit.serial_number || unit.id,
     price: unit.selling_price,
@@ -862,13 +863,13 @@ function SerializedTab() {
             render: (unit) => (
               <div className="flex items-center gap-2.5">
                 <ItemImage
-                  name={`${unit.brand} ${unit.model}`}
-                  category={`${unit.brand} ${unit.model}`}
+                  name={joinBrandModel(unit.brand, unit.model)}
+                  category={joinBrandModel(unit.brand, unit.model)}
                   imageUrl={unit.image_url}
                 />
                 <div className="min-w-0">
                   <div className="font-medium text-slate-200">
-                    {unit.brand} {unit.model}
+                    {joinBrandModel(unit.brand, unit.model)}
                   </div>
                   <div className="text-[10px] text-slate-500">
                     {[unit.storage, unit.ram, unit.color].filter(Boolean).join(' • ')}
@@ -976,14 +977,14 @@ function SerializedTab() {
               />
               <div className="flex min-w-0 flex-1 items-start gap-2.5">
                 <ItemImage
-                  name={`${unit.brand} ${unit.model}`}
-                  category={`${unit.brand} ${unit.model}`}
+                  name={joinBrandModel(unit.brand, unit.model)}
+                  category={joinBrandModel(unit.brand, unit.model)}
                   imageUrl={unit.image_url}
                   className="h-10 w-10"
                 />
                 <div className="min-w-0">
                   <div className="truncate text-sm font-semibold text-slate-100">
-                    {unit.brand} {unit.model}
+                    {joinBrandModel(unit.brand, unit.model)}
                   </div>
                   <div className="truncate font-mono text-[11px] text-emerald-300">
                     {unit.imei_1 || unit.serial_number || '—'}
@@ -1069,7 +1070,7 @@ function SerializedTab() {
         open={removing !== null}
         onClose={() => setRemoving(null)}
         title="Remove device"
-        message={`Remove ${removing?.brand} ${removing?.model} (${removing?.imei_1 || removing?.serial_number}) from inventory?`}
+        message={`Remove ${joinBrandModel(removing?.brand, removing?.model)} (${removing?.imei_1 || removing?.serial_number}) from inventory?`}
         confirmLabel="Remove"
         danger
         onConfirm={() => {
@@ -1254,8 +1255,8 @@ function AddStockModal({ open, onClose }: { open: boolean; onClose: () => void }
         <div className="sm:col-span-3">
           <ItemImagePicker
             value={image}
-            name={`${brand} ${model}`.trim() || 'New device'}
-            category={`${brand} ${model}`.trim()}
+            name={joinBrandModel(brand, model) || 'New device'}
+            category={joinBrandModel(brand, model)}
             onChange={setImage}
             hint="One photo for every device in this batch — change it per unit later."
           />
@@ -1305,7 +1306,7 @@ function EditUnitModal({
     <Modal
       open
       onClose={onClose}
-      title={`Edit ${unit.brand} ${unit.model}`}
+      title={`Edit ${joinBrandModel(unit.brand, unit.model)}`}
       footer={
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onClose}>
@@ -1352,8 +1353,8 @@ function EditUnitModal({
         </div>
         <ItemImagePicker
           value={image}
-          name={`${unit.brand} ${unit.model}`}
-          category={`${unit.brand} ${unit.model}`}
+          name={joinBrandModel(unit.brand, unit.model)}
+          category={joinBrandModel(unit.brand, unit.model)}
           onChange={setImage}
         />
       </form>
