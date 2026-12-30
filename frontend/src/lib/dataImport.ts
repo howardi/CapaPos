@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { ALL_CUSTOMER_TYPE_VALUES } from './customerTypes';
+import { phoneKey } from './utils';
 import type {
   CarrierLock,
   Customer,
@@ -599,14 +600,6 @@ function readDate(raw: string, label: string): { value?: string; error?: string 
   const parsed = Date.parse(raw);
   if (!Number.isNaN(parsed)) return { value: new Date(parsed).toISOString().slice(0, 10) };
   return { error: `${label} is not a date: "${raw}"` };
-}
-
-/** Same phone-folding rule the payables ledger uses, so 0803… and +234803… are one person. */
-export function phoneKey(phone?: string): string {
-  const digits = (phone ?? '').replace(/\D/g, '');
-  if (digits.startsWith('234')) return digits.slice(3);
-  if (digits.startsWith('0')) return digits.slice(1);
-  return digits;
 }
 
 function normaliseType(raw: string): { value?: CustomerType; warning?: string } {

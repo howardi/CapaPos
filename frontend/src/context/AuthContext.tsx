@@ -18,6 +18,7 @@ import {
   recordCachedAuthFailure,
   saveCachedAuthTokens,
   saveOfflineUsers,
+  scaffoldSettings,
   setDeviceTenantId,
   setMeta,
   touchCachedAuthProfile,
@@ -134,7 +135,12 @@ async function resetIfStoreChanged(nextTenantId: string): Promise<boolean> {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session>(loadSession);
-  const [settings, setSettings] = useState<StoreSettings | null>(null);
+  // A signed-out device seeds the scaffold so the public shell paints on the first frame instead of
+  // waiting for IndexedDB to open. A restored session seeds nothing: showing invented defaults in
+  // place of the owner's real store name is worse than the moment it covers.
+  const [settings, setSettings] = useState<StoreSettings | null>(() =>
+    session.user ? null : scaffoldSettings(),
+  );
   const [settingsStatus, setSettingsStatus] = useState<SettingsStatus>('pending');
   const currentUserId = useRef<string | null>(session.user?.id ?? null);
   const refreshInFlight = useRef<Promise<boolean> | null>(null);

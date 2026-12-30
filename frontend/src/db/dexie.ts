@@ -63,7 +63,6 @@ import {
   SYNC_COLLECTIONS as SYNC_TABLE_NAMES,
 } from '../lib/syncConflicts';
 import {
-  phoneKey,
   type ImportKind,
   type ImportedCustomer,
   type ImportedProduct,
@@ -80,7 +79,7 @@ import {
   type ManualCreditorInput,
   type ManualDebtorInput,
 } from '../lib/manualLedger';
-import { localDateKey, nowIso, receiptNo, startOfDayIso, uuid } from '../lib/utils';
+import { localDateKey, nowIso, phoneKey, receiptNo, startOfDayIso, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
 
@@ -314,54 +313,63 @@ export function wholesalePrice(
   return round2(Math.min(costPrice * (1 + margin / 100), sellingPrice));
 }
 
+/**
+ * The defaults a device carries before the store's own document exists. A separate function, not a
+ * copy: the signed-out shell needs one to paint with and these values must stay the ones
+ * `ensureSettings` would have written.
+ */
+export function scaffoldSettings(): StoreSettings {
+  const ts = nowIso();
+  return {
+    id: DEFAULT_BRANCH_ID,
+    branch_id: DEFAULT_BRANCH_ID,
+    branch_name: 'Main Branch',
+    store_name: 'My Store',
+    store_logo_url: '',
+    tagline: '',
+    address: '',
+    phone: '',
+    phone_secondary: '',
+    email: '',
+    website: '',
+    tax_reg_no: '',
+    currency_symbol: '₦',
+    currency_code: 'NGN',
+    currency_decimal_places: 2,
+    bank_accounts: [],
+    receipt_templates: builtInTemplates(),
+    vendor_credit_cashier_visible: true,
+    vendor_credit_hide_financials: true,
+    repair_default_warranty_days: 30,
+    receipt_footer: 'Thank you for shopping with us!',
+    warranty_terms: 'Warranty covers manufacturer defects only.',
+    google_sheet_id: '',
+    print: { ...DEFAULT_PRINT_SETTINGS },
+    theme: 'dark',
+    auto_lock_minutes: 15,
+    allow_negative_stock: false,
+    // 5 is a starting point an owner is expected to confirm, not a rule to impose on a store that
+    // has already answered: existing tenants keep whatever value their settings document carries.
+    max_cashier_discount_pct: 5,
+    // Null means a variance only needs a written note; owners set an amount to also demand a PIN.
+    shift_variance_pin_threshold: null,
+    min_model_stock: 2,
+    model_stock_thresholds: {},
+    customer_types: defaultPosCustomerTypes(),
+    wholesale_margin_pct: 15,
+    dispatch_fee_default: 0,
+    // Defaults only. The tenant and the setup answer belong to the server, and a scaffold that
+    // invents either one can never be told apart from the store's real document later.
+    local_draft: true,
+    created_at: ts,
+    updated_at: ts,
+  };
+}
+
 export async function ensureSettings(): Promise<StoreSettings> {
   let settings = await db.settings.get(DEFAULT_BRANCH_ID);
   if (!settings) {
-    const ts = nowIso();
-    settings = {
-      id: DEFAULT_BRANCH_ID,
-      branch_id: DEFAULT_BRANCH_ID,
-      branch_name: 'Main Branch',
-      store_name: 'My Store',
-      store_logo_url: '',
-      tagline: '',
-      address: '',
-      phone: '',
-      phone_secondary: '',
-      email: '',
-      website: '',
-      tax_reg_no: '',
-      currency_symbol: '₦',
-      currency_code: 'NGN',
-      currency_decimal_places: 2,
-      bank_accounts: [],
-      receipt_templates: builtInTemplates(),
-      vendor_credit_cashier_visible: true,
-      vendor_credit_hide_financials: true,
-      repair_default_warranty_days: 30,
-      receipt_footer: 'Thank you for shopping with us!',
-      warranty_terms: 'Warranty covers manufacturer defects only.',
-      google_sheet_id: '',
-      print: { ...DEFAULT_PRINT_SETTINGS },
-      theme: 'dark',
-      auto_lock_minutes: 15,
-      allow_negative_stock: false,
-      // 5 is a starting point an owner is expected to confirm, not a rule to impose on a store that
-      // has already answered: existing tenants keep whatever value their settings document carries.
-      max_cashier_discount_pct: 5,
-      // Null means a variance only needs a written note; owners set an amount to also demand a PIN.
-      shift_variance_pin_threshold: null,
-      min_model_stock: 2,
-      model_stock_thresholds: {},
-      customer_types: defaultPosCustomerTypes(),
-      wholesale_margin_pct: 15,
-      dispatch_fee_default: 0,
-      // Defaults only. The tenant and the setup answer belong to the server, and a scaffold that
-      // invents either one can never be told apart from the store's real document later.
-      local_draft: true,
-      created_at: ts,
-      updated_at: ts,
-    };
+    settings = scaffoldSettings();
     await db.settings.put(settings);
   } else {
     const current: StoreSettings = settings;

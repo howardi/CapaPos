@@ -25,7 +25,88 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!--
+        The bundle is a megabyte of JS and IndexedDB has to open before AuthContext renders, so
+        without this the first thing a till sees is the browser's white canvas. React clears #root
+        when it commits, which replaces the splash with no gap between the two.
+        Colours are literal rather than the app's CSS variables: this must paint before
+        index.css is parsed, and mirrors navy-900 / slate-200 from index.css for each theme.
+      -->
+      <style>
+        html {
+          background: #fff;
+        }
+        html.dark {
+          background: #121419;
+        }
+        #boot-splash {
+          position: fixed;
+          inset: 0;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 20px;
+          background: #fff;
+          color: #1e293b;
+          font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        }
+        html.dark #boot-splash {
+          background: #121419;
+          color: #e2e8f0;
+        }
+        #boot-splash .boot-word {
+          font-size: 26px;
+          font-weight: 700;
+          letter-spacing: -0.02em;
+        }
+        #boot-splash .boot-word b {
+          color: #10b981;
+          font-weight: 700;
+        }
+        #boot-splash .boot-ring {
+          width: 26px;
+          height: 26px;
+          border-radius: 9999px;
+          border: 2px solid rgba(148, 163, 184, 0.35);
+          border-top-color: #10b981;
+          animation: boot-spin 0.8s linear infinite;
+        }
+        @keyframes boot-spin {
+          to {
+            transform: rotate(360deg);
+          }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          #boot-splash .boot-ring {
+            animation: none;
+          }
+        }
+      </style>
+      <div id="boot-splash" role="status" aria-live="polite">
+        <svg width="60" height="60" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <g stroke="currentColor" stroke-width="5" stroke-linecap="round">
+            <path d="M7 7v13M7 7h13" />
+            <path d="M57 7v13M57 7h-13" />
+            <path d="M7 57v-13M7 57h13" />
+            <path d="M57 57v-13M57 57h-13" />
+          </g>
+          <path d="M19 15v23a13 13 0 0 0 26 0V15" stroke="currentColor" stroke-width="6" stroke-linecap="round" />
+          <g stroke="#10b981" fill="#10b981">
+            <polygon points="31,17 24,33 29.5,33 26.5,46 37,30 31.5,30" />
+            <path d="M40 35h7" fill="none" stroke-width="2.5" stroke-linecap="round" />
+            <circle cx="48.5" cy="35" r="3" fill="none" stroke-width="2" />
+            <circle cx="48.5" cy="35" r="1.2" stroke="none" />
+          </g>
+        </svg>
+        <span class="boot-word">Uch<b>POS</b></span>
+        <span class="boot-ring" aria-hidden="true"></span>
+        <span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">
+          Loading UchPOS
+        </span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

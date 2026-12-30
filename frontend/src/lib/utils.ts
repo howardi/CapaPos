@@ -222,3 +222,11 @@ export function initials(name?: string | null): string {
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return (words[0][0] + words[words.length - 1][0]).toUpperCase();
 }
+
+/** Same phone-folding rule the payables ledger uses, so 0803… and +234803… are one person. */
+export function phoneKey(phone?: string): string {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  if (digits.startsWith('234')) return digits.slice(3);
+  if (digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
