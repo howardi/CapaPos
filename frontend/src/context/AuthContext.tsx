@@ -4,6 +4,7 @@ import type { AuthCacheEntry, AuthUser, LoginResponse, OfflineUser, RegisterRequ
 import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier } from '../lib/utils';
 import type { SettingsStatus } from '../lib/onboarding';
 import { currentAppPath } from '../lib/authReturn';
+import { capturePosCart } from '../lib/posSnapshot';
 import { loginCursor } from '../lib/syncCursor';
 import {
   cacheAuthProfile,
@@ -411,10 +412,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * Locking keeps the token and the cached credentials, so this is a hand-off, not an exit: the
    * operator goes to the PIN pad (`fromLock`) and the route they were working on travels with them
-   * in `returnTo`, so unlocking puts the till back exactly where the last one left it.
+   * in `returnTo`, so unlocking puts the till back exactly where the last one left it. The live
+   * cart is frozen first, because `/pos` unmounts the moment the route changes.
    */
   const lock = useCallback(() => {
     const returnTo = currentAppPath();
+    capturePosCart();
     persist({ token: session.token, user: null, offline: false });
     navigate('/login', { replace: true, state: { fromLock: true, returnTo } });
   }, [persist, session.token, navigate]);

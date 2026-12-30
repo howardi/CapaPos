@@ -86,9 +86,25 @@ export function LoginPage() {
     setMode(online && !fromLock ? 'online' : 'pin');
   }, [online, profiles.length, fromLock]);
 
-  // "Online" in the browser is not "the API answers", so probe before trusting the tab choice.
+  // "Online" in the browser is not "the API answers", so probe before trusting the tab choice. The
+  // pad can sit open long enough for that first answer to go stale — a sleeping server wakes, a
+  // hotspot returns — so ask again whenever the tab is looked at.
   useEffect(() => {
-    void syncEngine.probeReachability();
+    let lastProbe = 0;
+    const probe = () => {
+      const now = Date.now();
+      // Switching back to a tab fires focus and visibilitychange for the same visit.
+      if (now - lastProbe < 2_000) return;
+      lastProbe = now;
+      void syncEngine.probeReachability();
+    };
+    probe();
+    window.addEventListener('focus', probe);
+    document.addEventListener('visibilitychange', probe);
+    return () => {
+      window.removeEventListener('focus', probe);
+      document.removeEventListener('visibilitychange', probe);
+    };
   }, []);
 
   useEffect(() => {

@@ -9,6 +9,7 @@ import { useToast } from '../context/ToastContext';
 import { checkoutSale, createCustomer, db, logAudit, wholesalePrice } from '../db/dexie';
 import { amountDue, changeDue, computeTotals, round2, sumMoney } from '../lib/money';
 import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
+import { CART_SNAPSHOT_KEY, setPosCartCapturer } from '../lib/posSnapshot';
 import { riderDispatchFee } from '../lib/riders';
 import { ItemImage } from '../components/ItemImage';
 import { Modal } from '../components/Modal';
@@ -31,9 +32,6 @@ interface BrowseTab {
   total: number;
   in_stock: number;
 }
-
-// Old product name kept on purpose: renaming it discards a till's saved half-built cart.
-const CART_SNAPSHOT_KEY = 'capapos_pos_cart';
 
 interface PosSnapshot {
   cart: CartRow[];
@@ -131,31 +129,32 @@ export function PosPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Idle auto-lock: snapshot the cart so nothing is lost, then require a PIN to resume.
   const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride });
   latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride };
 
+  // Idle auto-lock and the Lock button both run through lock(), which calls this capturer first, so
+  // a half-built sale survives either hand-off. Nothing is stored when the till is already clean.
   useEffect(() => {
-    if (!user) return;
-    const minutes = settings.auto_lock_minutes ?? 15;
-    if (minutes <= 0) return;
-    let timer = window.setTimeout(autoLock, minutes * 60_000);
-    function autoLock() {
+    setPosCartCapturer(() => {
       const state = latestStateRef.current;
-      if (state.cart.length === 0 && state.tradeIns.length === 0 && state.payments.length === 0) {
-        lock();
-        return;
-      }
+      if (state.cart.length === 0 && state.tradeIns.length === 0 && state.payments.length === 0) return;
       try {
         sessionStorage.setItem(CART_SNAPSHOT_KEY, JSON.stringify(state));
       } catch {
         /* storage unavailable */
       }
-      lock();
-    }
+    });
+    return () => setPosCartCapturer(null);
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const minutes = settings.auto_lock_minutes ?? 15;
+    if (minutes <= 0) return;
+    let timer = window.setTimeout(lock, minutes * 60_000);
     const reset = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(autoLock, minutes * 60_000);
+      timer = window.setTimeout(lock, minutes * 60_000);
     };
     const activityEvents: Array<keyof WindowEventMap> = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel'];
     for (const eventName of activityEvents) window.addEventListener(eventName, reset, { passive: true });
