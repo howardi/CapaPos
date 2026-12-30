@@ -1,11 +1,8 @@
-import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   BadgeCheck,
-  Play,
   Star,
-  X,
   Zap,
 } from 'lucide-react';
 import { HIGHLIGHT_FEATURES, naira } from './content';
@@ -19,13 +16,6 @@ const EXPLORE_BLURBS: Record<string, string> = {
   '/offline-sync': 'What happens at the counter when the network does not.',
   '/resources': 'Onboarding, receipt verification and bringing your own data.',
 };
-
-const DEMO_STEPS = [
-  { at: '0:00', title: 'Ring up a sale', body: 'Scan the barcode or IMEI, drop it in the cart, take split cash and transfer payment.' },
-  { at: '0:35', title: 'Print or send the receipt', body: '80mm thermal, 58mm or A4 invoice — with your logo, bank details and a warranty QR.' },
-  { at: '1:05', title: 'Lose the internet', body: 'Keep selling. Every event queues locally with a claim-first id so nothing double-counts.' },
-  { at: '1:35', title: 'Close the day', body: 'Z-Report with true net profit — gross margin minus repair parts and expenses.' },
-];
 
 function Barcode({ className = '' }: { className?: string }) {
   const bars = [3, 1, 2, 1, 1, 3, 1, 2, 3, 1, 1, 2, 1, 3, 2, 1, 1, 3, 1, 2, 2, 1, 3, 1];
@@ -94,55 +84,7 @@ function HeroPanel() {
   );
 }
 
-function DemoModal({ onClose }: { onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} role="presentation" />
-      <div className="animate-sheet-up relative w-full max-w-lg overflow-hidden rounded-t-2xl border border-slate-800 bg-[#F8FAFC] shadow-2xl dark:bg-[#111A2E] sm:rounded-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800/70 px-5 py-3.5">
-          <h3 className="text-sm font-semibold text-slate-100">UchPOS in two minutes</h3>
-          <button
-            onClick={onClose}
-            className="rounded-lg px-2 py-1 text-slate-400 transition-colors hover:bg-navy-800 hover:text-slate-200"
-            aria-label="Close demo preview"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <ol className="space-y-3 px-5 py-4">
-          {DEMO_STEPS.map((step) => (
-            <li key={step.at} className="flex gap-3 rounded-xl border border-slate-800/70 bg-white p-3 dark:bg-[#0B1120]/60">
-              <span className="mt-0.5 shrink-0 rounded-md bg-emerald-500/15 px-2 py-1 font-mono text-[11px] text-emerald-600 dark:text-emerald-300">
-                {step.at}
-              </span>
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-slate-100">{step.title}</span>
-                <span className="block text-xs text-slate-400">{step.body}</span>
-              </span>
-            </li>
-          ))}
-        </ol>
-        <div className="border-t border-slate-800/70 px-5 py-4">
-          <Link to="/register" className="btn-primary w-full" onClick={onClose}>
-            Start 14-Day Free Trial <ArrowRight className="h-4 w-4" />
-          </Link>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function Homepage() {
-  const [demoOpen, setDemoOpen] = useState(false);
-
   return (
     <>
       <section className="relative">
@@ -166,9 +108,9 @@ export function Homepage() {
               <Link to="/register" className="btn-primary">
                 Start 14-Day Free Trial <ArrowRight className="h-4 w-4" />
               </Link>
-              <button onClick={() => setDemoOpen(true)} className="btn-secondary">
-                <Play className="h-4 w-4" /> Watch 2-Min Demo
-              </button>
+              <Link to="/features" className="btn-secondary">
+                Explore Features <ArrowRight className="h-4 w-4" />
+              </Link>
             </div>
             <p className="mt-3 text-xs text-slate-400">
               No card required — we provision your store and send your owner login.
@@ -248,8 +190,6 @@ export function Homepage() {
       </section>
 
       <PublicCta />
-
-      {demoOpen && <DemoModal onClose={() => setDemoOpen(false)} />}
     </>
   );
 }
