@@ -281,7 +281,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
 
   const itemRows = sale.items.map((item, index) => (
     <tr key={index} style={{ verticalAlign: 'top' }}>
-      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd' }}>
+      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', wordBreak: 'break-word' }}>
         <div style={{ fontWeight: 'bold' }}>{item.name}</div>
         {print.show_imei_and_serial && (
           <div style={{ fontSize: fontSize - 1 }}>
@@ -368,7 +368,15 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         <div style={{ fontWeight: 'bold', textAlign: 'center', marginTop: 8 }}>{template.top_notice}</div>
       )}
 
-      <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 10 }}>
+      {/* Fixed shares, not an auto table: one long item name otherwise pushes the Amount column off
+          the paper, which is what reads as a clipped right edge on A4. */}
+      <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', marginTop: 10 }}>
+        <colgroup>
+          <col style={{ width: '46%' }} />
+          <col style={{ width: '10%' }} />
+          <col style={{ width: '22%' }} />
+          <col style={{ width: '22%' }} />
+        </colgroup>
         <thead>
           <tr>
             <th style={{ textAlign: 'left', padding: '4px 6px', borderBottom: `2px solid ${accent}` }}>Item</th>
@@ -380,7 +388,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         <tbody>{itemRows}</tbody>
       </table>
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+      <div className="invoice-totals" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
         <div style={{ width: 260 }}>
           {line('Subtotal', formatCurrency(sale.subtotal, money))}
           {sale.discount_amount > 0 &&
@@ -408,7 +416,20 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         <p style={{ marginTop: 14, fontSize: fontSize - 1 }}>{warrantyText}</p>
       )}
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, marginTop: 'auto', paddingTop: 28 }}>
+      {/* Wraps rather than stretches: a wide bank column used to ride past the paper edge, which is
+          the clipping the cashier sees as "the Amount column is missing" on a printed invoice. */}
+      <div
+        className="invoice-foot"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'flex-end',
+          gap: 16,
+          marginTop: 'auto',
+          paddingTop: 28,
+        }}
+      >
         {showBank && (
           <div style={{ border: `1px solid ${accent}`, padding: '6px 8px', fontSize: fontSize - 1, minWidth: 190 }}>
             <div style={{ fontWeight: 'bold', borderBottom: `1px solid ${accent}`, marginBottom: 4, paddingBottom: 2 }}>

@@ -1268,7 +1268,7 @@ export function PosPage() {
     <div className="pb-24 lg:pb-0">
       <div className="lg:flex lg:items-start lg:gap-6">
         <div className="min-w-0 flex-1 space-y-4">
-        <div className="card sticky top-[57px] z-20 p-4 lg:static">
+        <div className="card sticky top-[var(--app-header-h)] z-20 p-4 lg:static">
           <div className="relative">
             <ScanBarcode className="pointer-events-none absolute left-3 top-3 h-5 w-5 text-emerald-400" />
             <input
@@ -1387,7 +1387,7 @@ export function PosPage() {
         {q.length < 2 && (
           <div className="card p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-200">
+              <h2 className="min-w-0 truncate text-sm font-semibold text-slate-200">
                 {browseCategory === 'Devices'
                   ? inStockOnly
                     ? 'Devices in stock'
@@ -1396,7 +1396,7 @@ export function PosPage() {
                     ? 'Browse products'
                     : browseCategory}
               </h2>
-              <span className="text-[11px] text-slate-500">
+              <span className="shrink-0 whitespace-nowrap text-[11px] text-slate-500">
                 {browseCells.products.length + browseCells.units.length} shown
               </span>
             </div>
@@ -1408,11 +1408,11 @@ export function PosPage() {
               </p>
             ) : (
               <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   {browseCells.units.map((unit) => (
-                    <div key={unit.id} className="card flex flex-col gap-2 border-navy-600 p-3">
+                    <div key={unit.id} className="card flex min-w-0 flex-col gap-2 border-navy-600 p-3">
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-slate-200">
+                        <div className="line-clamp-2 text-sm font-semibold text-slate-200">
                           {unit.brand} {unit.model}
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
@@ -1450,16 +1450,16 @@ export function PosPage() {
                     </div>
                   ))}
                   {browseCells.products.map((product) => (
-                    <div key={product.id} className="card flex flex-col gap-2 border-navy-600 p-3">
-                      <div className="flex items-start gap-2.5">
+                    <div key={product.id} className="card flex min-w-0 flex-col gap-2 border-navy-600 p-3">
+                      <div className="flex min-w-0 items-start gap-2.5">
                         <ItemImage
                           name={product.name}
                           category={product.category}
                           imageUrl={product.image_url}
-                          className="h-11 w-11"
+                          className="h-11 w-11 shrink-0"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-slate-200">{product.name}</div>
+                          <div className="line-clamp-2 text-sm font-semibold text-slate-200">{product.name}</div>
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             <span className="truncate font-mono text-[10px] text-sky-400">{product.sku}</span>
                             {product.quantity_on_hand > 0 ? (
@@ -1510,11 +1510,17 @@ export function PosPage() {
         )}
       </div>
 
-      <div className="sticky top-[65px] hidden max-h-[calc(100dvh-89px)] w-96 shrink-0 flex-col gap-2.5 overflow-y-auto lg:flex xl:w-[420px]">
-        {cartCardNode}
-        {paymentCardNode}
-        <div className="shrink-0">{completeButton}</div>
-        <div className="shrink-0">{tipsCardNode}</div>
+      {/* The till is a split pane: the cart/payment stack scrolls inside the column while Complete
+          Sale F8 and the shortcut strip stay pinned, so a long cart never pushes F8 off screen. */}
+      <div className="hidden w-96 shrink-0 lg:sticky lg:top-[calc(var(--app-header-h)_+_16px)] lg:flex lg:max-h-[calc(100dvh_-_var(--app-header-h)_-_28px)] lg:flex-col lg:self-start xl:w-[420px]">
+        <div className="thin-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto">
+          {cartCardNode}
+          {paymentCardNode}
+        </div>
+        <div className="shrink-0 space-y-2.5 pt-2.5">
+          {completeButton}
+          {tipsCardNode}
+        </div>
       </div>
     </div>
 

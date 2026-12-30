@@ -141,6 +141,7 @@ export function Layout() {
   // leaves the timer holding a stale token.
   const lockRef = useRef(lock);
   lockRef.current = lock;
+  const headerRef = useRef<HTMLElement>(null);
 
   // The idle countdown runs for the whole signed-in shell, not just `/pos`: an unattended till is a risk
   // on a report or the dashboard too.
@@ -161,6 +162,19 @@ export function Layout() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, settings.auto_lock_minutes]);
+
+  // Pinned panels (the POS checkout column) have to clear this bar, and its height moves with the
+  // theme, the branch name wrapping and the sidebar collapse — so it is measured, not guessed.
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const publish = () =>
+      document.documentElement.style.setProperty('--app-header-h', `${Math.round(header.offsetHeight)}px`);
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
 
   const sidebarContent = (
     <>
@@ -278,7 +292,7 @@ export function Layout() {
   );
 
   return (
-    <div className="flex min-h-screen overflow-x-hidden">
+    <div className="flex min-h-screen overflow-x-clip">
       <aside
         className={`fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-navy-700 bg-navy-950 lg:flex ${
           collapsed ? 'w-16' : 'w-56'
@@ -304,7 +318,10 @@ export function Layout() {
       </div>
 
       <div className={`flex min-h-screen min-w-0 flex-1 flex-col ${collapsed ? 'lg:ml-16' : 'lg:ml-56'}`}>
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-navy-700 bg-navy-900/95 px-4 py-3 backdrop-blur lg:px-6">
+        <header
+          ref={headerRef}
+          className="sticky top-0 z-30 flex items-center justify-between border-b border-navy-700 bg-navy-900/95 px-4 py-3 backdrop-blur lg:px-6"
+        >
           <div className="flex min-w-0 items-center gap-3">
             <button
               className="btn-ghost !px-2 lg:hidden"

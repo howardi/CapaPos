@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { MessageCircle, Printer, X } from 'lucide-react';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
@@ -114,18 +115,30 @@ export function ReceiptModal({ sale: saleProp, credit, onClose, autoPrint = fals
         </div>
 
         <div className="thin-scroll flex-1 overflow-auto bg-navy-800/40 p-5">
-          <div id="receipt-print-area" className="mx-auto space-y-4">
-            {Array.from({ length: printCopies }).map((_, index) => (
-              <ScaledPreview key={index} width={RECEIPT_WIDTH_PX[format]}>
-                <ReceiptView sale={sale} format={format} template={defaultTemplate} />
-              </ScaledPreview>
-            ))}
+          <div className="mx-auto">
+            <ScaledPreview width={RECEIPT_WIDTH_PX[format]}>
+              <ReceiptView sale={sale} format={format} template={defaultTemplate} />
+            </ScaledPreview>
           </div>
         </div>
         <div className="border-t border-navy-700 px-5 py-2 text-xs text-slate-500">
           For full printer preview, print from Chrome or Edge.
         </div>
       </div>
+
+      {/* The paper copy is portalled onto <body> instead of printed out of this modal: Chrome paginates
+          the document as laid out, so a receipt left inside the till printed the whole app behind it as
+          blank pages, and the fixed, width-capped, overflow-hidden modal cut its right edge off. */}
+      {createPortal(
+        <div id="receipt-print-area" className="hidden print:block">
+          {Array.from({ length: printCopies }).map((_, index) => (
+            <div key={index} className="receipt-page">
+              <ReceiptView sale={sale} format={format} template={defaultTemplate} />
+            </div>
+          ))}
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

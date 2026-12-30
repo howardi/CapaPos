@@ -123,6 +123,7 @@ export function StoreHeader({
 
   return (
     <div
+      className="receipt-header"
       style={{
         display: 'flex',
         justifyContent: alignment === 'center' ? 'center' : 'space-between',
@@ -139,7 +140,15 @@ export function StoreHeader({
         {brand}
       </div>
       {right && alignment !== 'center' && (
-        <div style={{ textAlign: 'right', fontSize: contactSize, flexShrink: 0 }}>
+        <div
+          style={{
+            textAlign: 'right',
+            fontSize: contactSize,
+            flexShrink: 0,
+            maxWidth: '46%',
+            wordBreak: 'break-word',
+          }}
+        >
           {isA4 && subheading && <div style={{ fontWeight: 'bold' }}>{subheading}</div>}
           {right}
         </div>

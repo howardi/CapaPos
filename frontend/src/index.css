@@ -138,9 +138,15 @@ html.dark {
 }
 
 @layer base {
+  /* `clip` instead of `hidden`: both stop the sideways rub, but `hidden` turns every box it sits on
+     into a scroll container, which silently disables the `position: sticky` checkout column. */
   html,
   body {
-    @apply overflow-x-hidden;
+    @apply overflow-x-clip;
+  }
+  /* Published by Layout from the real topbar height so pinned panels clear it at any font scale. */
+  :root {
+    --app-header-h: 64px;
   }
   body {
     @apply bg-navy-900 font-sans text-slate-200 antialiased;
@@ -373,6 +379,43 @@ html.dark {
     background: #fff;
     color: #000;
     box-shadow: none;
+  }
+  /* A receipt prints from a copy portalled straight onto <body> (ReceiptModal), so the till's own tree
+     is chrome and comes out of the layout entirely. `visibility: hidden` alone left it holding its
+     full height, which is how a one-line sale came out as four pages of blank paper — and the sheet
+     was still boxed inside a fixed, width-capped, overflow-hidden modal, which cut its right edge. */
+  body:has(> #receipt-print-area) > *:not(#receipt-print-area) {
+    display: none !important;
+  }
+  body > #receipt-print-area {
+    position: static;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 0;
+    background: #fff;
+    color: #000;
+    box-shadow: none;
+  }
+  /* Each copy of a multi-copy receipt starts on its own sheet. */
+  body > #receipt-print-area > .receipt-page + .receipt-page {
+    break-before: page;
+    page-break-before: always;
+  }
+  /* The invoice is paper-sized, so on paper it takes the page box instead of a hard 210mm the printer's
+     unprintable edge would clip, and it is not propped open to a full 297mm — a short invoice that
+     insists on being a page tall is what spills onto page two. Thermal keeps its own mm width. */
+  body > #receipt-print-area .receipt.invoice-a4 {
+    width: 100%;
+    max-width: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+  }
+  #receipt-print-area .receipt-header,
+  #receipt-print-area .invoice-totals,
+  #receipt-print-area .invoice-foot {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   /* A split item row or a header left alone at the foot of a page reads as a misprint, so rows stay
      whole and every repeated table header is bound to at least one row. */
