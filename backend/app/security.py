@@ -14,6 +14,8 @@ from .config import get_settings
 from .db import get_db
 
 ROLES = {"cashier", "store_manager", "owner_admin"}
+# Only these two may clear a manager override, so a cashier PIN can never approve its own sale.
+MANAGER_ROLES = ("store_manager", "owner_admin")
 PIN_RE = re.compile(r"^\d{4,6}$")
 
 # A till sits behind one office IP, so counting failures per IP + identifier stops online

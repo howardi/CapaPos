@@ -13,6 +13,7 @@ import type {
   Expense,
   ExpensePaymentMethod,
   InstallmentPlan,
+  ManagerApproval,
   OfflineUser,
   Payment,
   PriceTier,
@@ -30,6 +31,7 @@ import type {
   Sale,
   SaleItem,
   SerializedUnit,
+  ShiftTally,
   StockLedgerEntry,
   StoreSettings,
   Subscription,
@@ -51,6 +53,7 @@ import type {
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { amountDue, computeTotals, round2, sumMoney } from '../lib/money';
 import { builtInTemplates } from '../lib/receiptTemplates';
+import { returnRefund } from '../lib/profitLoss';
 import { defaultPosCustomerTypes } from '../lib/customerTypes';
 import {
   diffRecords,
@@ -104,6 +107,11 @@ export interface CheckoutInput {
   customerType?: CustomerType;
   priceTier?: PriceTier;
   delivery?: CheckoutDeliveryInput;
+  /** The drawer this receipt was rung up on, resolved by the caller from the cashier's open shift. */
+  shiftId?: string;
+  /** Who cleared an override the cashier could not, if any. Written onto the receipt and the audit row. */
+  approval?: ManagerApproval;
+  overrideReason?: string;
 }
 
 /**
@@ -268,6 +276,13 @@ export class UchPosDB extends Dexie {
     this.version(15).stores({
       riders: 'id, name, phone, active, updated_at',
     });
+
+    // v16: shift reconciliation. Every receipt carries the drawer it was rung up on, so a closed
+    // shift can be counted without assuming the cashier only ever worked one till that day.
+    this.version(16).stores({
+      sales: 'id, receipt_no, status, created_at, updated_at, shift_id',
+      cash_drawer_shifts: 'id, branch_id, staff_id, status, opened_at, updated_at',
+    });
   }
 }
 
@@ -322,7 +337,11 @@ export async function ensureSettings(): Promise<StoreSettings> {
       theme: 'dark',
       auto_lock_minutes: 15,
       allow_negative_stock: false,
-      max_cashier_discount_pct: null,
+      // 5 is a starting point an owner is expected to confirm, not a rule to impose on a store that
+      // has already answered: existing tenants keep whatever value their settings document carries.
+      max_cashier_discount_pct: 5,
+      // Null means a variance only needs a written note; owners set an amount to also demand a PIN.
+      shift_variance_pin_threshold: null,
       min_model_stock: 2,
       model_stock_thresholds: {},
       customer_types: defaultPosCustomerTypes(),
@@ -841,6 +860,10 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
   }));
 
   const creditAccountId = credit ? uuid() : undefined;
+  // The receipt belongs to whichever drawer was open when it was rung up. Resolved here instead of
+  // at the call sites so no checkout path can produce an unreconcilable sale; an explicit id lets a
+  // caller pin the row to a shift that has since been reopened.
+  const shiftId = input.shiftId ?? (await currentOpenShift(input.soldBy))?.id;
   // A delivery is only stamped when the cashier actually picked a rider or typed an address —
   // otherwise every counter sale would grow a "pending dispatch" row nobody meant to create.
   const delivery = input.delivery;
@@ -896,6 +919,14 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     sold_by_name: input.soldByName,
     branch_id: input.branchId,
     status: 'completed',
+    ...(shiftId ? { shift_id: shiftId } : {}),
+    ...(input.approval
+      ? {
+          approved_by: input.approval.managerId,
+          approved_by_name: input.approval.managerName,
+          ...(input.overrideReason?.trim() ? { override_reason: input.overrideReason.trim() } : {}),
+        }
+      : {}),
     trade_ins: tradeIns.length > 0 ? tradeIns : undefined,
     ...(creditAccountId ? { credit_account_id: creditAccountId } : {}),
     currency_code: settings.currency_code ?? 'NGN',
@@ -1089,12 +1120,22 @@ export interface RestockSpec {
   new_status: 'in_stock' | 'returned' | 'damaged';
 }
 
+export interface ReturnContext {
+  /** Who keyed the PIN when the actor could not authorise a refund alone. */
+  approval?: ManagerApproval;
+  reason?: string;
+  actorName?: string;
+  /** Set by `voidSale`: marks the receipt cancelled, not merely partly returned. */
+  voidReceipt?: boolean;
+}
+
 export async function returnSale(
   saleId: string,
   returnedItems: ReturnedItem[],
   restockTargets: RestockSpec[],
   actorId: string,
   branchId: string,
+  context: ReturnContext = {},
 ): Promise<void> {
   const ts = nowIso();
   await db.transaction(
@@ -1148,6 +1189,22 @@ export async function returnSale(
         returned_items: returnedItems,
         returned_at: ts,
         returned_by: actorId,
+        ...(context.approval
+          ? {
+              approved_by: context.approval.managerId,
+              approved_by_name: context.approval.managerName,
+            }
+          : {}),
+        ...(context.reason?.trim() ? { override_reason: context.reason.trim() } : {}),
+        ...(context.voidReceipt
+          ? {
+              voided: true,
+              voided_at: ts,
+              voided_by: actorId,
+              voided_by_name: context.actorName ?? '',
+              void_reason: context.reason?.trim() ?? '',
+            }
+          : {}),
         updated_at: ts,
       };
       await db.sales.put(updatedSale);
@@ -1169,6 +1226,49 @@ export async function returnSale(
       });
     },
   );
+}
+
+/**
+ * Cancels a receipt outright: every line comes back at full quantity and the goods restock.
+ *
+ * This deliberately reuses the returns path instead of adding a `voided` value to `Sale['status']`.
+ * Every revenue query in the app deducts only `status === 'returned'`, so a fifth status would keep
+ * a cancelled sale inside takings while the drawer still shows the refund.
+ */
+export async function voidSale(
+  saleId: string,
+  input: {
+    actorId: string;
+    actorName?: string;
+    branchId: string;
+    reason?: string;
+    approval?: ManagerApproval;
+  },
+): Promise<number> {
+  const sale = await db.sales.get(saleId);
+  if (!sale) throw new UchPosError('Sale not found');
+  if (sale.status === 'returned') throw new UchPosError('Sale was already returned or voided');
+  const lines = sale.items.map((item) => ({ entity_id: item.entity_id, qty: item.qty, restocked: true }));
+  const { refund } = returnRefund(sale, lines);
+  const returnedItems: ReturnedItem[] = sale.items.map((item) => ({
+    entity_id: item.entity_id,
+    type: item.type,
+    name: item.name,
+    serial_or_sku: item.serial_or_sku,
+    qty: item.qty,
+    refund_amount: refund,
+    restocked: true,
+  }));
+  const restockTargets: RestockSpec[] = sale.items
+    .filter((item) => item.type === 'serialized')
+    .map((item) => ({ unit_id: item.entity_id, new_status: 'in_stock' as const }));
+  await returnSale(saleId, returnedItems, restockTargets, input.actorId, input.branchId, {
+    approval: input.approval,
+    reason: input.reason,
+    actorName: input.actorName,
+    voidReceipt: true,
+  });
+  return refund;
 }
 
 /* ---------------------------------- credit / installments ---------------------------------- */
@@ -2963,6 +3063,19 @@ export async function listCreditorPayments(orderId: string): Promise<CreditorPay
 
 /* ---------------------------------- audit trail (append-only) ---------------------------------- */
 
+export interface OverrideAudit {
+  /** Who needed permission they could not grant themselves. */
+  requestedBy: string;
+  requestedByName?: string;
+  /** Whose PIN cleared it. Recorded even when the approval came from the offline cache. */
+  approvedBy: string;
+  approvedByName?: string;
+  /** Sale, line item or shift the decision was about. */
+  referenceId?: string;
+  /** Signed money the override moved, so an audit reader never has to re-derive it. */
+  amountDelta?: number;
+}
+
 export interface AuditInput {
   action: string;
   entity_type: string;
@@ -2972,9 +3085,11 @@ export interface AuditInput {
   reason?: string;
   actorId: string;
   actorName: string;
+  override?: OverrideAudit;
 }
 
 export async function logAudit(entry: AuditInput): Promise<void> {
+  const override = entry.override;
   const doc: AuditLogEntry = {
     id: uuid(),
     actor_id: entry.actorId,
@@ -2986,6 +3101,12 @@ export async function logAudit(entry: AuditInput): Promise<void> {
     after: entry.after,
     reason: entry.reason ?? '',
     created_at: nowIso(),
+    requested_by: override?.requestedBy,
+    requested_by_name: override?.requestedByName ?? '',
+    approved_by: override?.approvedBy,
+    approved_by_name: override?.approvedByName ?? '',
+    reference_id: override?.referenceId ?? entry.entity_id ?? '',
+    amount_delta: override?.amountDelta,
   };
   await db.transaction('rw', [db.audit_logs, db.sync_queue], async () => {
     await db.audit_logs.put(doc);
@@ -3078,8 +3199,10 @@ export async function openCashDrawerShift(input: {
   staffId: string;
   staffName: string;
   openingFloat: number;
+  tillLabel?: string;
 }): Promise<CashDrawerShift> {
   const ts = nowIso();
+  const till = input.tillLabel?.trim();
   const shift: CashDrawerShift = {
     id: uuid(),
     branch_id: input.branchId,
@@ -3091,6 +3214,7 @@ export async function openCashDrawerShift(input: {
     counted_cash: round2(input.openingFloat),
     variance: 0,
     status: 'open',
+    ...(till ? { till_label: till } : {}),
     created_at: ts,
     updated_at: ts,
   };
@@ -3101,9 +3225,22 @@ export async function openCashDrawerShift(input: {
   return shift;
 }
 
+/**
+ * Signs off a cash count. The result is frozen: `expected_cash`, the recomputed `variance` and the
+ * `tally` snapshot are what the Z-report will always print for this shift, even if the underlying
+ * receipts are edited later. Re-closing is refused here and on the server, so a closed drawer
+ * cannot be re-counted into a different figure.
+ */
 export async function closeCashDrawerShift(
   shiftId: string,
-  input: { expectedCash: number; countedCash: number; notes?: string },
+  input: {
+    expectedCash: number;
+    countedCash: number;
+    countedPos?: number;
+    notes?: string;
+    approval?: ManagerApproval;
+    tally?: ShiftTally;
+  },
 ): Promise<CashDrawerShift> {
   let closed!: CashDrawerShift;
   await db.transaction('rw', [db.cash_drawer_shifts, db.sync_queue], async () => {
@@ -3121,6 +3258,11 @@ export async function closeCashDrawerShift(
       status: 'closed',
       closed_at: ts,
       notes: input.notes?.trim() ?? '',
+      ...(input.countedPos !== undefined ? { counted_pos: round2(input.countedPos) } : {}),
+      ...(input.approval
+        ? { approved_by: input.approval.managerId, approved_by_name: input.approval.managerName }
+        : {}),
+      ...(input.tally ? { tally: input.tally } : {}),
       updated_at: ts,
     };
     await db.cash_drawer_shifts.put(closed);

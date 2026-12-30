@@ -3,15 +3,23 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import { FileDown, Lock, Search } from 'lucide-react';
 import { db } from '../db/dexie';
+import { useAuth } from '../context/AuthContext';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import type { AuditLogEntry } from '../lib/types';
 import { formatDateTime, localDateKey } from '../lib/utils';
+import { formatCurrency } from '../utils/currency';
 
 const ACTION_STYLES: Record<string, string> = {
   price_override: 'bg-amber-500/15 text-amber-300',
   manual_discount: 'bg-amber-500/15 text-amber-300',
+  refund_override: 'bg-amber-500/15 text-amber-300',
+  void_override: 'bg-red-500/15 text-red-300',
+  manager_override_approved: 'bg-amber-500/15 text-amber-300',
+  shift_opened: 'bg-emerald-500/15 text-emerald-300',
+  shift_closed: 'bg-sky-500/15 text-sky-300',
   credit_waived: 'bg-red-500/15 text-red-300',
   sale_returned: 'bg-sky-500/15 text-sky-300',
+  sale_voided: 'bg-red-500/15 text-red-300',
   stock_adjusted: 'bg-purple-500/15 text-purple-300',
   user_created: 'bg-emerald-500/15 text-emerald-300',
   user_updated: 'bg-emerald-500/15 text-emerald-300',
@@ -22,6 +30,7 @@ const ACTION_STYLES: Record<string, string> = {
 };
 
 export function AuditPage() {
+  const { settings } = useAuth();
   const [query, setQuery] = useState('');
   const [entityType, setEntityType] = useState('');
   const [fromDate, setFromDate] = useState('');
@@ -39,7 +48,7 @@ export function AuditPage() {
     const q = query.trim().toLowerCase();
     return (entries ?? []).filter((entry) => {
       if (q) {
-        const haystack = `${entry.actor_name} ${entry.action} ${entry.entity_type} ${entry.entity_id} ${entry.reason}`.toLowerCase();
+        const haystack = `${entry.actor_name} ${entry.action} ${entry.entity_type} ${entry.entity_id} ${entry.reason} ${entry.requested_by_name ?? ''} ${entry.approved_by_name ?? ''}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       if (entityType && entry.entity_type !== entityType) return false;
@@ -57,6 +66,9 @@ export function AuditPage() {
       'Date / Time': formatDateTime(entry.created_at),
       Actor: entry.actor_name,
       Action: entry.action,
+      'Requested By': entry.requested_by_name ?? '',
+      'Approved By': entry.approved_by_name ?? '',
+      'Amount Delta': entry.amount_delta ?? '',
       Entity: entry.entity_type,
       'Entity ID': entry.entity_id,
       Reason: entry.reason,
@@ -71,6 +83,24 @@ export function AuditPage() {
   const columns: Column<AuditLogEntry>[] = [
     { key: 'date', header: 'Date / Time', nowrap: true, render: (entry) => <span className="text-xs">{formatDateTime(entry.created_at)}</span> },
     { key: 'actor', header: 'Actor', nowrap: true, render: (entry) => <span className="text-xs font-medium text-slate-200">{entry.actor_name}</span> },
+    {
+      key: 'override',
+      header: 'Override',
+      nowrap: true,
+      render: (entry) =>
+        entry.approved_by ? (
+          <div className="text-xs">
+            <div className="text-amber-300">{entry.approved_by_name || 'Manager'}</div>
+            {typeof entry.amount_delta === 'number' && entry.amount_delta !== 0 && (
+              <div className="font-mono text-[10px] text-slate-500">
+                {formatCurrency(entry.amount_delta, settings)}
+              </div>
+            )}
+          </div>
+        ) : (
+          <span className="text-xs text-slate-600">—</span>
+        ),
+    },
     {
       key: 'action',
       header: 'Action',
@@ -167,7 +197,7 @@ export function AuditPage() {
           data={filtered}
           columns={columns}
           rowKey={(entry) => entry.id}
-          minWidth="860px"
+          minWidth="980px"
           emptyState={<p className="px-3 py-10 text-center text-xs text-slate-500">No audit entries match the current filters.</p>}
           mobileCard={(entry) => (
             <div className="space-y-3">
@@ -184,6 +214,19 @@ export function AuditPage() {
                   <div className="text-[10px] text-slate-500">Entity</div>
                   <div className="text-xs text-slate-400">{entry.entity_type}</div>
                 </div>
+                {entry.approved_by && (
+                  <div>
+                    <div className="text-[10px] text-slate-500">Approved By</div>
+                    <div className="text-xs text-amber-300">
+                      {entry.approved_by_name || 'Manager'}
+                      {typeof entry.amount_delta === 'number' && entry.amount_delta !== 0 && (
+                        <span className="ml-1 font-mono text-[10px] text-slate-500">
+                          {formatCurrency(entry.amount_delta, settings)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="col-span-2">
                   <div className="text-[10px] text-slate-500">Entity ID</div>
                   <div className="break-all font-mono text-[11px] text-slate-500">{entry.entity_id || '—'}</div>

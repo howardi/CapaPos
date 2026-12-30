@@ -549,9 +549,21 @@ async def _apply_sale_update(
         )
 
     await log_audit(
-        db, user, "sale_returned", "sale", sale_id,
+        db, user,
+        # A void is a full return, so it travels the same handler; the flag is what keeps the two
+        # distinguishable in the audit trail.
+        "sale_voided" if sale_doc.get("voided") else "sale_returned",
+        "sale", sale_id,
         before={"status": existing.get("status")},
         after={"status": sale_doc.get("status"), "restock_units": len(restock_units)},
+        reason=sale.get("void_reason") or sale.get("override_reason") or "",
+        override={
+            "requested_by": user.get("id", ""),
+            "requested_by_name": user.get("display_name") or user.get("username", ""),
+            "approved_by": sale.get("approved_by") or "",
+            "approved_by_name": sale.get("approved_by_name") or "",
+            "reference_id": sale_id,
+        },
     )
     return SyncPushResult(client_event_id=event.client_event_id, status="applied")
 
@@ -1221,6 +1233,18 @@ async def _apply_cash_drawer_shift(
         return SyncPushResult(client_event_id=event.client_event_id, status="duplicate", message=staleness_message)
     if verdict == "stale":
         return _conflict(event.client_event_id, staleness_message, existing)
+    # A closed shift is a signed-off cash count, so it may be replayed but never rewritten.
+    # Without this guard, an 'open' event still queued when the drawer got closed lands
+    # afterwards and replaces the document — wiping counted cash, variance and notes.
+    if existing is not None and existing.get("status") == "closed":
+        # 'variance' is derived from counted_cash minus expected_cash, and both of those are
+        # compared anyway, so it leaves the comparison: a till replaying its own close with its
+        # own arithmetic would otherwise read as an edit of a signed-off document.
+        if not _changed_fields(existing, {k: v for k, v in payload.items() if k != "variance"}):
+            return SyncPushResult(
+                client_event_id=event.client_event_id, status="duplicate", message=NO_OP_MESSAGE
+            )
+        return _conflict(event.client_event_id, "Refused: that shift is closed and locked", existing)
 
     # Money numbers are recomputed server-side; the client-supplied variance is ignored.
     opening_float = round(float(payload.get("opening_float") or 0), 2)
@@ -1242,6 +1266,11 @@ async def _apply_cash_drawer_shift(
         "variance": round(counted_cash - expected_cash, 2),
         "updated_at": incoming_updated or now_iso(),
     }
+    if "counted_pos" in payload:
+        counted_pos = round(float(payload.get("counted_pos") or 0), 2)
+        if counted_pos < 0:
+            return _conflict(event.client_event_id, "Shift amounts cannot be negative")
+        doc["counted_pos"] = counted_pos
     await db.cash_drawer_shifts.replace_one({"_id": shift_id}, doc, upsert=True)
 
     if status_ == "closed":
@@ -1249,8 +1278,21 @@ async def _apply_cash_drawer_shift(
             await log_audit(
                 db, user, "shift_closed", "cash_drawer_shift", shift_id,
                 before={"staff_name": payload.get("staff_name") or "", "expected_cash": expected_cash},
-                after={"counted_cash": counted_cash, "variance": round(counted_cash - expected_cash, 2)},
+                after={
+                    "counted_cash": counted_cash,
+                    "variance": round(counted_cash - expected_cash, 2),
+                    "counted_pos": doc.get("counted_pos"),
+                },
                 reason=payload.get("notes") or "",
+                # The variance is the money the PIN was keyed over, so it belongs in its own column.
+                override={
+                    "requested_by": user.get("id", ""),
+                    "requested_by_name": user.get("display_name") or user.get("username", ""),
+                    "approved_by": payload.get("approved_by") or "",
+                    "approved_by_name": payload.get("approved_by_name") or "",
+                    "reference_id": shift_id,
+                    "amount_delta": round(counted_cash - expected_cash, 2),
+                },
             )
         except Exception:  # noqa: BLE001 - audit must never block the drawer close
             logger.exception("Failed to write shift_closed audit for %s", shift_id)
@@ -1618,9 +1660,11 @@ async def sync_pull(
         # Cashiers never see spare-part or supplier unit costs.
         repair_tickets = [_strip_repair_costs(t) for t in repair_tickets]
         purchase_orders = [_strip_po_costs(p) for p in purchase_orders]
-        # Expense totals and other staff's drawer counts stay manager+ only.
+        # Expense totals stay manager+ only. Drawer shifts narrow rather than vanish: a cashier needs
+        # their own open count so a second till, or one that re-synced after a wipe, can still finish
+        # the drawer it started instead of opening a duplicate.
         expenses = []
-        cash_drawer_shifts = []
+        cash_drawer_shifts = [s for s in cash_drawer_shifts if s.get("staff_id") == user.get("id")]
     else:
         raw_users, audit_out = await asyncio.gather(_fetch("users"), _fetch("audit_logs"))
         users_out = [

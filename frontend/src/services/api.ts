@@ -227,6 +227,21 @@ export const api = {
     return request('/api/auth/users');
   },
 
+  /**
+   * Asks the server to confirm a named manager keyed their PIN for an override.
+   *
+   * Sent as a credential call so a rejection stays an answer about the PIN: the endpoint itself
+   * replies 403 for a wrong PIN and 429 when throttled, but an expired access token would still be
+   * a 401, and letting the refresh path swallow that would log a till out mid-sale.
+   */
+  verifyManagerPin(input: {
+    manager_id: string;
+    pin: string;
+    reason?: string;
+  }): Promise<{ valid: boolean; manager_id: string; manager_name: string; manager_role: string }> {
+    return credentialRequest('/api/auth/verify-manager-pin', { method: 'POST', body: JSON.stringify(input) });
+  },
+
   googleSheetsStatus(): Promise<{
     configured: boolean;
     authorized: boolean;

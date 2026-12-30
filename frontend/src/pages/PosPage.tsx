@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Minus, Plus, Repeat, ScanBarcode, Trash2, User as UserIcon, X, CreditCard, ChevronUp, Package, Truck, Building2, Bike, Banknote } from 'lucide-react';
-import type { CreditAccount, Customer, CustomerType, InstallmentPlan, Payment, PaymentMethod, PriceTier, Product, Rider, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
-import { localDateKey, pinHashMatches, uuid } from '../lib/utils';
+import type { CreditAccount, Customer, CustomerType, InstallmentPlan, ManagerApproval, Payment, PaymentMethod, PriceTier, Product, Rider, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
+import { localDateKey, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -12,6 +12,7 @@ import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVis
 import { CART_SNAPSHOT_KEY, setPosCartCapturer } from '../lib/posSnapshot';
 import { riderDispatchFee } from '../lib/riders';
 import { ItemImage } from '../components/ItemImage';
+import { ManagerOverrideModal } from '../components/ManagerOverrideModal';
 import { Modal } from '../components/Modal';
 import { RiderFormModal } from '../components/RiderModal';
 import { ReceiptModal } from '../components/ReceiptModal';
@@ -72,11 +73,6 @@ function defaultDueDate(): string {
   return localDateKey(date);
 }
 
-interface ManagerApproval {
-  managerId: string;
-  managerName: string;
-}
-
 export function PosPage() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
@@ -106,6 +102,7 @@ export function PosPage() {
   const [dueDate, setDueDate] = useState(() => restored?.dueDate ?? defaultDueDate());
   const [customerPhone, setCustomerPhone] = useState(() => restored?.customerPhone ?? '');
   const [overrideReason, setOverrideReason] = useState<string | null>(null);
+  const [overrideNote, setOverrideNote] = useState('');
   const [browseCategory, setBrowseCategory] = useState('All');
   const [inStockOnly, setInStockOnly] = useState(true);
   const [dispatchFee, setDispatchFee] = useState(() => restored?.dispatchFee ?? '');
@@ -509,7 +506,7 @@ export function PosPage() {
     setPaymentAmount('');
   }
 
-  async function completeSale(approval?: ManagerApproval) {
+  async function completeSale(approval?: ManagerApproval, note = '', trigger = overrideReason ?? '') {
     if (cart.length === 0) return;
     if (creditMode) {
       if (!customerName.trim() || !customerPhone.trim()) {
@@ -538,7 +535,10 @@ export function PosPage() {
             ? (discountAmount / subtotal) * 100
             : 0;
       const limit = settings.max_cashier_discount_pct;
-      const belowCost = cart.filter((item) => item.unit_price < item.cost_price);
+      // A cashier's pulled stock rows arrive with cost_price stripped so margins stay private, which
+      // also means this check can only fire on a till that still holds the cost locally. An absent
+      // cost is skipped rather than treated as zero, which would silence the gate store-wide.
+      const belowCost = cart.filter((item) => item.cost_price !== undefined && item.unit_price < item.cost_price);
       const reasons: string[] = [];
       if (limit !== null && limit !== undefined && discountPct > limit) {
         reasons.push(`discount of ${round2(discountPct)}% exceeds the ${limit}% cashier limit`);
@@ -548,6 +548,7 @@ export function PosPage() {
       }
       if (reasons.length > 0) {
         if (user!.role === 'cashier') {
+          setOverrideNote('');
           setOverrideReason(reasons.join(' and '));
           return;
         }
@@ -592,6 +593,8 @@ export function PosPage() {
             }
           : {}),
         ...(creditMode ? { credit: { installmentPlan, dueDate } } : {}),
+        ...(approval ? { approval } : {}),
+        ...(note ? { overrideReason: note } : {}),
       });
       setReceiptSale(sale);
       setReceiptCredit(creditMode && sale.credit_account_id ? await db.credit_accounts.get(sale.credit_account_id) : undefined);
@@ -599,6 +602,17 @@ export function PosPage() {
       const overridden = cart.filter(
         (item) => Math.abs(item.unit_price - item.catalog_price) > 0.004,
       );
+      const overrideBase = approval
+        ? {
+            requestedBy: user!.id,
+            requestedByName: user!.display_name,
+            approvedBy: approval.managerId,
+            approvedByName: approval.managerName,
+          }
+        : undefined;
+      // What tripped the gate, plus whatever the approver typed. Kept in the audit row's own reason
+      // column so a reader never has to open the `after` blob to know why a PIN was keyed.
+      const overrideText = [trigger, note].filter(Boolean).join(' — ');
       for (const item of overridden) {
         await logAudit({
           action: 'price_override',
@@ -609,12 +623,15 @@ export function PosPage() {
             serial_or_sku: item.serial_or_sku,
             catalog_price: item.catalog_price,
             charged_price: item.unit_price,
-            ...(approval
-              ? { approved_by: approval.managerName, approved_by_id: approval.managerId }
-              : {}),
           },
+          reason: overrideText || undefined,
           actorId: user!.id,
           actorName: user!.display_name,
+          override: overrideBase && {
+            ...overrideBase,
+            referenceId: item.entity_id,
+            amountDelta: round2((item.catalog_price - item.unit_price) * item.qty),
+          },
         });
       }
       if (discountAmount > 0) {
@@ -626,12 +643,15 @@ export function PosPage() {
             discount_type: discountType,
             discount_value: Number(discountValue) || 0,
             discount_amount: discountAmount,
-            ...(approval
-              ? { approved_by: approval.managerName, approved_by_id: approval.managerId }
-              : {}),
           },
+          reason: overrideText || undefined,
           actorId: user!.id,
           actorName: user!.display_name,
+          override: overrideBase && {
+            ...overrideBase,
+            referenceId: sale.id,
+            amountDelta: round2(-discountAmount),
+          },
         });
       }
       if (creditMode) {
@@ -1561,13 +1581,16 @@ export function PosPage() {
         onSaved={(rider) => setRiderId(rider.id)}
       />
 
-      <ManagerPinModal
+      <ManagerOverrideModal
         open={overrideReason !== null}
         reason={overrideReason ?? ''}
+        noteLabel="Reason for approving (optional)"
+        onNoteChange={setOverrideNote}
         onCancel={() => setOverrideReason(null)}
         onApproved={(approval) => {
+          const note = overrideNote.trim();
           setOverrideReason(null);
-          void completeSale(approval);
+          void completeSale(approval, note);
         }}
       />
 
@@ -1752,110 +1775,6 @@ function Kbd({ children, className = '' }: { children: React.ReactNode; classNam
     >
       {children}
     </kbd>
-  );
-}
-
-function ManagerPinModal({
-  open,
-  reason,
-  onCancel,
-  onApproved,
-}: {
-  open: boolean;
-  reason: string;
-  onCancel: () => void;
-  onApproved: (approval: ManagerApproval) => void;
-}) {
-  const managers = useLiveQuery(
-    () => db.users_offline.where('role').anyOf('owner_admin', 'store_manager').toArray(),
-    [],
-    [],
-  );
-  const [userId, setUserId] = useState('');
-  const [pin, setPin] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (open) {
-      setPin('');
-      setError('');
-      setBusy(false);
-    }
-  }, [open]);
-
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    const manager = managers?.find((m) => m.id === userId);
-    if (!manager) {
-      setError('Select a manager or admin');
-      return;
-    }
-    if (!manager.pin_hash) {
-      setError('This manager has no offline PIN profile — they must log in online once.');
-      return;
-    }
-    setBusy(true);
-    try {
-      if (await pinHashMatches(pin, manager.pin_salt, manager.pin_hash)) {
-        onApproved({ managerId: manager.id, managerName: manager.display_name || manager.username });
-      } else {
-        setError('Incorrect PIN');
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      open={open}
-      onClose={onCancel}
-      title="Manager approval required"
-      footer={
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={onCancel}>
-            Cancel
-          </button>
-          <button type="submit" form="manager-pin-form" className="btn-primary" disabled={busy || !userId || pin.length === 0}>
-            {busy ? 'Checking…' : 'Approve Sale'}
-          </button>
-        </div>
-      }
-    >
-      <form id="manager-pin-form" onSubmit={submit}>
-        <p className="text-sm text-slate-300">
-          This sale needs manager approval: <span className="font-semibold text-amber-300">{reason}</span>. The
-          override is recorded in the audit trail with the approving manager&apos;s name.
-        </p>
-        <div className="mt-4 space-y-3">
-          <div>
-            <label className="label">Manager / Admin</label>
-            <select className="input" value={userId} onChange={(e) => setUserId(e.target.value)}>
-              <option value="">Select…</option>
-              {(managers ?? []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.display_name || m.username} ({m.role.replace('_', ' ')})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="label">PIN</label>
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={6}
-              className="input font-mono"
-              value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              autoFocus
-            />
-          </div>
-          {error && <p className="text-xs text-red-300">{error}</p>}
-        </div>
-      </form>
-    </Modal>
   );
 }
 

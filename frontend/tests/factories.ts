@@ -1,5 +1,16 @@
 import { computeTotals } from '../src/lib/money';
-import type { CreditPayment, Expense, Payment, ReturnedItem, Sale, SaleItem, TradeInDetail } from '../src/lib/types';
+import type {
+  CashDrawerShift,
+  CreditPayment,
+  Expense,
+  Payment,
+  RepairTicket,
+  ReturnedItem,
+  Sale,
+  SaleItem,
+  TradeInDetail,
+} from '../src/lib/types';
+import type { ShiftRows } from '../src/lib/shiftReport';
 
 /**
  * Builders for the money specs. A sale is assembled the way checkoutSale assembles it — the line
@@ -95,13 +106,68 @@ export function expense(date: string, amount: number, category = 'Rent', overrid
   } as Expense;
 }
 
-export function creditPayment(created_at: string, amount: number, method = 'Cash'): CreditPayment {
+export function creditPayment(
+  created_at: string,
+  amount: number,
+  method = 'Cash',
+  overrides: Partial<CreditPayment> = {},
+): CreditPayment {
   return {
     id: `cp-${created_at}-${amount}`,
     account_id: 'acct-1',
     amount,
     method,
+    received_by: 'staff-1',
+    branch_id: 'branch-1',
     created_at,
     updated_at: created_at,
+    ...overrides,
   } as CreditPayment;
+}
+
+export function repair(overrides: Partial<RepairTicket> = {}): RepairTicket {
+  seq += 1;
+  return {
+    id: `repair-${seq}`,
+    ticket_number: `RP-${seq}`,
+    status: 'completed',
+    date_received: '2026-01-15T09:00:00.000Z',
+    payments: [],
+    ...overrides,
+  } as RepairTicket;
+}
+
+export function repairPayment(
+  method: string,
+  amount: number,
+  created_at: string,
+  recorded_by = 'staff-1',
+): RepairTicket['payments'][number] {
+  return { method, amount, recorded_by, created_at } as RepairTicket['payments'][number];
+}
+
+/** A drawer, open by default, with the float the till started the day on. */
+export function shift(overrides: Partial<CashDrawerShift> = {}): CashDrawerShift {
+  seq += 1;
+  const opened_at = overrides.opened_at ?? '2026-01-15T08:00:00.000Z';
+  return {
+    id: `shift-${seq}`,
+    branch_id: 'branch-1',
+    staff_id: 'staff-1',
+    staff_name: 'Ada',
+    opened_at,
+    opening_float: 0,
+    expected_cash: 0,
+    counted_cash: 0,
+    variance: 0,
+    status: 'open',
+    created_at: opened_at,
+    updated_at: opened_at,
+    ...overrides,
+  };
+}
+
+/** The four tables a drawer answers for, so a test only lists what it means to count. */
+export function shiftRows(overrides: Partial<ShiftRows> = {}): ShiftRows {
+  return { sales: [], repairs: [], creditPayments: [], expenses: [], ...overrides };
 }

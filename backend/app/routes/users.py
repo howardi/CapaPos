@@ -5,8 +5,9 @@ from pymongo.errors import DuplicateKeyError
 
 from ..audit import log_audit
 from ..db import get_db
-from ..models import UserCreate, UserUpdate
+from ..models import ManagerPinVerifyIn, UserCreate, UserUpdate
 from ..security import (
+    MANAGER_ROLES,
     ROLES,
     clear_failed_attempts,
     client_ip,
@@ -161,3 +162,57 @@ async def verify_pin_endpoint(
         raise HTTPException(status_code=401, detail="Incorrect PIN")
     await clear_failed_attempts(db, attempt_key)
     return {"valid": True}
+
+
+@router.post("/verify-manager-pin")
+async def verify_manager_pin(
+    body: ManagerPinVerifyIn, request: Request, user: dict = Depends(current_user)
+) -> dict[str, Any]:
+    """Confirm a named manager approved an override on the caller's till.
+
+    A cashier stays signed in and keeps the cart while a manager stands at the same
+    terminal, so the approval is a separate assertion about someone else's PIN rather than
+    a login. Like /verify-pin it is a PIN oracle and gets the same per-caller ceiling.
+    """
+    db = get_db()
+    attempt_key = f"verify-manager-pin:{client_ip(request)}:{user['id']}"
+    await refuse_locked_out(db, attempt_key)
+    tenant_id = await resolve_tenant_id(db, user)
+    manager = await db.users.find_one({"_id": body.manager_id, "tenant_id": tenant_id})
+    approvable = (
+        manager is not None
+        and manager.get("active", True)
+        and manager.get("role") in MANAGER_ROLES
+        and bool(manager.get("pin_hash"))
+        and verify_pin(body.pin, manager.get("pin_salt", ""), manager.get("pin_hash", ""))
+    )
+    # One answer for every failure. Distinguishing an unknown id, another tenant's manager,
+    # a cashier and a wrong PIN would turn this endpoint into a cross-tenant user oracle.
+    if not approvable:
+        await record_failed_attempt(db, attempt_key)
+        # 403, not 401: the cashier's own session is fine. Only the approval assertion failed,
+        # and a till that reads 401 would be entitled to log the operator out mid-sale.
+        raise HTTPException(status_code=403, detail="Manager PIN not accepted")
+    await clear_failed_attempts(db, attempt_key)
+    await log_audit(
+        db,
+        user,
+        "manager_override_approved",
+        "user",
+        manager["id"],
+        reason=body.reason,
+        tenant_id=tenant_id,
+        override={
+            "requested_by": user["id"],
+            "requested_by_name": user.get("display_name") or user.get("username", ""),
+            "approved_by": manager["id"],
+            "approved_by_name": manager.get("display_name") or manager.get("username", ""),
+            "approved_by_role": manager.get("role", ""),
+        },
+    )
+    return {
+        "valid": True,
+        "manager_id": manager["id"],
+        "manager_name": manager.get("display_name") or manager.get("username", ""),
+        "manager_role": manager.get("role", ""),
+    }

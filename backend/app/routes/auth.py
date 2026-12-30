@@ -116,6 +116,10 @@ def _new_store_settings(tenant_id: str, store_name: str, currency_code: str) -> 
         "receipt_footer": "Thank you for shopping with us!",
         "warranty_terms": "Warranty covers manufacturer defects only.",
         "google_sheet_id": "",
+        # Enterprise defaults for a brand-new store: a cashier discount above 5% needs a manager's
+        # PIN, and a drawer variance needs a written note (null threshold = no PIN demanded).
+        "max_cashier_discount_pct": 5,
+        "shift_variance_pin_threshold": None,
         "onboarding_completed": False,
         "created_at": ts,
         "updated_at": ts,

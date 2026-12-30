@@ -132,6 +132,12 @@ _INDEXES: list[tuple[str, Any, dict[str, Any]]] = [
     ("cash_drawer_shifts", "staff_id", {}),
     ("cash_drawer_shifts", "status", {}),
     ("cash_drawer_shifts", "created_at", {}),
+    # A cashier may only list their own drawer while a manager lists the whole tenant's, so both
+    # shift queries lead with tenant_id. The bare indexes above predate tenant stamping.
+    ("cash_drawer_shifts", [("tenant_id", 1), ("staff_id", 1), ("status", 1)], {}),
+    ("cash_drawer_shifts", [("tenant_id", 1), ("opened_at", 1)], {}),
+    # Closing a drawer re-reads exactly the receipts stamped with its shift_id.
+    ("sales", [("tenant_id", 1), ("shift_id", 1)], {}),
     # Login throttling rows are only useful for a few minutes; the TTL reaper keeps a
     # guessing run from leaving permanent residue in the cluster.
     ("login_attempts", "expires_at", {"expireAfterSeconds": 0}),

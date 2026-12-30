@@ -167,6 +167,14 @@ class UserUpdate(BaseModel):
     active: bool | None = None
 
 
+class ManagerPinVerifyIn(BaseModel):
+    """A till asking the server to confirm that a named manager approved an override."""
+
+    manager_id: str = Field(min_length=1, max_length=64)
+    pin: str = Field(min_length=4, max_length=6)
+    reason: str = Field(default="", max_length=300)
+
+
 class ProfileUpdate(BaseModel):
     """Self-service edits to the signed-in account. Omitting a key leaves it untouched."""
 

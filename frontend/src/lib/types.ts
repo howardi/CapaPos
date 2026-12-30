@@ -166,6 +166,22 @@ export interface Sale {
   returned_items?: ReturnedItem[];
   returned_at?: string;
   returned_by?: string;
+  /**
+   * A void is a full return the shop is declaring was never meant to stand. It reuses the return
+   * machinery — and therefore its money maths — and keeps these extra fields so the receipt reads
+   * VOID, with the manager who cleared it, instead of looking like a customer walk-in refund.
+   */
+  voided?: boolean;
+  voided_at?: string;
+  voided_by?: string;
+  voided_by_name?: string;
+  void_reason?: string;
+  /** Manager PIN that cleared the override, when the operator's own role could not. */
+  approved_by?: string;
+  approved_by_name?: string;
+  override_reason?: string;
+  /** Drawer this receipt was rung up on, so a Z-report can tie money back to one person's shift. */
+  shift_id?: string;
   trade_ins?: TradeInDetail[];
   credit_account_id?: string;
   customer_type?: CustomerType;
@@ -636,6 +652,36 @@ export interface Expense {
   updated_at: string;
 }
 
+/**
+ * A manager or owner who keyed their PIN to clear an override on someone else's till.
+ * `source` records which way the PIN was checked, so an audit read can tell a server-confirmed
+ * approval from one accepted offline against the cached hash.
+ */
+export interface ManagerApproval {
+  managerId: string;
+  managerName: string;
+  managerRole?: Role;
+  source?: 'online' | 'offline';
+}
+
+/** Everything a closed drawer is signed off on, frozen at close so the printed Z never drifts. */
+export interface ShiftTally {
+  sales_count: number;
+  items_sold: number;
+  gross_sales: number;
+  discounts: number;
+  refunds: number;
+  repair_count: number;
+  repair_revenue: number;
+  credit_collected: number;
+  expenses_paid: number;
+  cash_in: number;
+  cash_out: number;
+  opening_float: number;
+  expected_cash: number;
+  tender: Record<PaymentMethod, number>;
+}
+
 export interface CashDrawerShift {
   id: string;
   branch_id: string;
@@ -649,6 +695,15 @@ export interface CashDrawerShift {
   status: 'open' | 'closed';
   closed_at?: string;
   notes?: string;
+  /** Optional till identifier typed at open, so two counters in one shop stay tellable apart. */
+  till_label?: string;
+  /** Card slips counted at close, kept separate from cash because they bank on their own cycle. */
+  counted_pos?: number;
+  /** Manager who cleared an over-threshold variance, when the shop requires one. */
+  approved_by?: string;
+  approved_by_name?: string;
+  /** The figures the drawer was reconciled against, captured the moment it closed. */
+  tally?: ShiftTally;
   created_at: string;
   updated_at: string;
 }
@@ -715,6 +770,19 @@ export interface AuditLogEntry {
   before?: unknown;
   after?: unknown;
   reason: string;
+  /**
+   * Who asked for the override and who cleared it. The two are almost never the same person,
+   * so an approval trail that only names the actor cannot answer the question a manager asks
+   * when reading it back: whose sale was this, and who let it through?
+   */
+  requested_by?: string;
+  requested_by_name?: string;
+  approved_by?: string;
+  approved_by_name?: string;
+  /** The record the override touched — a sale id, a line id — so the entry points at real goods. */
+  reference_id?: string;
+  /** What the approval moved, in the store's currency. Negative for a refund or a markdown. */
+  amount_delta?: number;
   created_at: string;
 }
 
@@ -797,6 +865,11 @@ export interface StoreSettings {
   auto_lock_minutes?: number;
   allow_negative_stock?: boolean;
   max_cashier_discount_pct?: number | null;
+  /**
+   * Cash variance above which closing a drawer needs a manager PIN rather than a typed note.
+   * Left unset, the shop keeps the lighter rule: any variance just needs a reason.
+   */
+  shift_variance_pin_threshold?: number | null;
   min_model_stock?: number;
   model_stock_thresholds?: Record<string, number>;
   currency_code: string;

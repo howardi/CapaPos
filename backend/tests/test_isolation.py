@@ -1662,7 +1662,11 @@ async def run() -> int:
         )
         check("a cashier pulls no staff list", pull_cashier["users"] == [], str(pull_cashier["users"]))
         check("a cashier pulls no expenses", pull_cashier["expenses"] == [], str(pull_cashier["expenses"]))
-        check("a cashier pulls no drawer shifts", pull_cashier["cash_drawer_shifts"] == [], str(pull_cashier["cash_drawer_shifts"]))
+        check(
+            "a cashier pulls no drawer they never opened",
+            pull_cashier["cash_drawer_shifts"] == [],
+            str(pull_cashier["cash_drawer_shifts"]),
+        )
         check(
             "the cashiers' sales copy holds no cost prices",
             bool(pull_cashier["sales"]) and all("cost_price" not in str(s) for s in pull_cashier["sales"]),
@@ -1778,6 +1782,218 @@ async def run() -> int:
         check(
             "the refused webhook did not upgrade B",
             (await db.subscriptions.find_one({"_id": tenant_b})) == sub_b_before,
+        )
+
+        # ---------- manager override PIN: who may approve, and who is told ----------
+        mgr_resp = await client_a.post("/api/auth/users", json={
+            "username": f"iso-alpha-mgr-{uuid.uuid4().hex[:8]}",
+            "display_name": "Alpha Manager", "role": "store_manager",
+            "password": "StaffPass123", "pin": "4821",
+        })
+        check("the owner can hire a store manager", mgr_resp.status_code == 201, str(mgr_resp.status_code))
+        mgr_row = await db.users.find_one({"tenant_id": tenant_a, "role": "store_manager"})
+        mgr_id = mgr_row["_id"]
+        cashier_id = cashier_row["_id"]
+
+        ok_approval = await client_cashier2.post("/api/auth/verify-manager-pin", json={
+            "manager_id": mgr_id, "pin": "4821", "reason": "Void a mis-rung sale",
+        })
+        check(
+            "a manager PIN clears a cashier's override",
+            ok_approval.status_code == 200 and ok_approval.json()["valid"] is True,
+            str(ok_approval.text)[:160],
+        )
+        check(
+            "the answer names the approver and the role that cleared it",
+            ok_approval.json()["manager_role"] == "store_manager"
+            and ok_approval.json()["manager_name"] == "Alpha Manager",
+            str(ok_approval.json()),
+        )
+        approval_row = await db.audit_logs.find_one(
+            {"tenant_id": tenant_a, "action": "manager_override_approved"}
+        )
+        check("an approved override is auditable", approval_row is not None)
+        check(
+            "the audit entry separates the asker from the approver",
+            approval_row is not None
+            and approval_row["requested_by"] == cashier_id
+            and approval_row["approved_by"] == mgr_id,
+            str(approval_row and {k: approval_row.get(k) for k in ("requested_by", "approved_by")})[:200],
+        )
+
+        self_approval = await client_cashier2.post(
+            "/api/auth/verify-manager-pin", json={"manager_id": cashier_id, "pin": "1357"}
+        )
+        check(
+            "a cashier's own correct PIN cannot approve an override",
+            self_approval.status_code == 403,
+            str(self_approval.status_code),
+        )
+        bad_pin = await client_cashier2.post(
+            "/api/auth/verify-manager-pin", json={"manager_id": mgr_id, "pin": "0000"}
+        )
+        check("a wrong manager PIN is refused", bad_pin.status_code == 403, str(bad_pin.status_code))
+        still_in = await client_cashier2.get("/api/auth/me")
+        check(
+            "the refusal answers 403, so the cashier stays signed in with the cart intact",
+            still_in.status_code == 200,
+            str(still_in.status_code),
+        )
+        ghost = await client_cashier2.post(
+            "/api/auth/verify-manager-pin", json={"manager_id": uid("nobody"), "pin": "4821"}
+        )
+        check(
+            "an unknown approver gets the same answer as a wrong PIN",
+            ghost.status_code == 403 and ghost.json()["detail"] == bad_pin.json()["detail"],
+            str(ghost.text)[:160],
+        )
+        b_approval = await client_b.post(
+            "/api/auth/verify-manager-pin", json={"manager_id": mgr_id, "pin": "4821"}
+        )
+        check(
+            "another store cannot burn a manager PIN it does not own",
+            b_approval.status_code == 403,
+            str(b_approval.status_code),
+        )
+        check(
+            "the cross-tenant probe left no approval anywhere",
+            await db.audit_logs.count_documents({
+                "action": "manager_override_approved", "approved_by": mgr_id
+            }) == 1,
+        )
+        check(
+            "the same PIN still works for the store that owns it",
+            (await client_a.post("/api/auth/verify-manager-pin", json={
+                "manager_id": mgr_id, "pin": "4821", "reason": "",
+            })).status_code == 200,
+        )
+        throttled = None
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            throttled = await client_b.post(
+                "/api/auth/verify-manager-pin", json={"manager_id": mgr_id, "pin": "0000"}
+            )
+        check(
+            "the override oracle is capped like every other PIN oracle",
+            throttled is not None and throttled.status_code == 429,
+            str(throttled and throttled.status_code),
+        )
+
+        # ---------- the drawer opens, closes once and stays shut ----------
+        drawer = uid("shf")
+        opened = await push(client_cashier2, [event("cash_drawer_shift", "create", {
+            "id": drawer, "staff_id": cashier_id, "staff_name": "Alpha Cashier", "till_label": "TILL-2",
+            "status": "open", "opening_float": 5000, "expected_cash": 5000, "counted_cash": 0,
+            "variance": 0, "branch_id": "MAIN", "opened_at": ts(-7200), "created_at": ts(-7200),
+            "updated_at": ts(-7200),
+        })])
+        check(
+            "a cashier may open their own drawer",
+            list(opened.values())[0]["status"] == "applied",
+            str(list(opened.values())),
+        )
+        open_row = await db.cash_drawer_shifts.find_one({"_id": drawer})
+        check(
+            "the drawer keeps its tenant, till label and float",
+            open_row["tenant_id"] == tenant_a and open_row["till_label"] == "TILL-2"
+            and float(open_row["opening_float"]) == 5000,
+            str(open_row)[:200],
+        )
+        close_payload = {
+            "id": drawer, "staff_id": cashier_id, "staff_name": "Alpha Cashier", "till_label": "TILL-2",
+            "status": "closed", "opening_float": 5000, "expected_cash": 42000, "counted_cash": 41500,
+            "counted_pos": 3000, "variance": 999999, "notes": "Two notes torn at the edge",
+            "approved_by": mgr_id, "approved_by_name": "Alpha Manager", "branch_id": "MAIN",
+            "opened_at": ts(-7200), "closed_at": ts(), "created_at": ts(-7200), "updated_at": ts(60),
+        }
+        closed = await push(client_cashier2, [event("cash_drawer_shift", "update", close_payload)])
+        check(
+            "the count is written by the cashier who made it",
+            list(closed.values())[0]["status"] == "applied",
+            str(list(closed.values())),
+        )
+        closed_row = await db.cash_drawer_shifts.find_one({"_id": drawer})
+        check(
+            "the server recomputes the variance instead of trusting the client",
+            float(closed_row["variance"]) == -500.0 and closed_row["status"] == "closed",
+            str(closed_row["variance"]),
+        )
+        check("the counted POS slips ride along", float(closed_row["counted_pos"]) == 3000)
+        close_audit = await db.audit_logs.find_one(
+            {"tenant_id": tenant_a, "entity_id": drawer, "action": "shift_closed"}
+        )
+        check("closing a drawer is audited server-side", close_audit is not None)
+        check(
+            "the shift_closed entry carries the money the PIN was keyed over",
+            close_audit is not None
+            and float(close_audit["amount_delta"]) == -500.0
+            and close_audit["requested_by"] == cashier_id
+            and close_audit["approved_by"] == mgr_id,
+            str(close_audit and {k: close_audit.get(k) for k in ("requested_by", "approved_by", "amount_delta")})[:200],
+        )
+        replay = await push(client_cashier2, [event("cash_drawer_shift", "update", close_payload)])
+        check(
+            "the same close replays as a duplicate, never as a rewrite",
+            list(replay.values())[0]["status"] == "duplicate",
+            str(list(replay.values())),
+        )
+        reopen = await push(client_cashier2, [event("cash_drawer_shift", "update", {
+            **close_payload, "status": "open", "counted_cash": 0, "variance": 0, "updated_at": ts(3600),
+        })])
+        reopen_v = list(reopen.values())[0]
+        check(
+            "a closed drawer refuses to be reopened",
+            reopen_v["status"] == "conflict" and "closed and locked" in reopen_v["message"],
+            str(reopen_v)[:200],
+        )
+        check(
+            "the refusal hands the till back the locked count",
+            reopen_v.get("server_doc") is not None
+            and float(reopen_v["server_doc"]["counted_cash"]) == 41500,
+            str(reopen_v)[:200],
+        )
+        check(
+            "the signed-off count survived the attempt",
+            float((await db.cash_drawer_shifts.find_one({"_id": drawer}))["counted_cash"]) == 41500,
+        )
+        b_drawer = await push(client_b, [event("cash_drawer_shift", "update", {
+            **close_payload, "counted_cash": 1, "variance": 0, "updated_at": ts(7200),
+        })])
+        b_drawer_v = list(b_drawer.values())[0]
+        check(
+            "another store cannot rewrite a locked drawer by guessing its id",
+            b_drawer_v["status"] == "conflict" and "another store" in b_drawer_v["message"],
+            str(b_drawer_v)[:200],
+        )
+        negative = await push(client_cashier2, [event("cash_drawer_shift", "create", {
+            "id": uid("shf"), "staff_id": cashier_id, "staff_name": "Alpha Cashier", "status": "closed",
+            "opening_float": 0, "expected_cash": 1000, "counted_cash": -1000, "variance": 0,
+            "branch_id": "MAIN", "created_at": ts(), "updated_at": ts(),
+        })])
+        check(
+            "a drawer cannot be counted into negative cash",
+            list(negative.values())[0]["status"] == "conflict",
+            str(list(negative.values())),
+        )
+
+        # ---------- drawer visibility follows the role, not the tenant ----------
+        mgr_drawer = uid("shf")
+        await push(client_a, [event("cash_drawer_shift", "create", {
+            "id": mgr_drawer, "staff_id": mgr_id, "staff_name": "Alpha Manager", "status": "open",
+            "opening_float": 20000, "expected_cash": 20000, "counted_cash": 0, "variance": 0,
+            "branch_id": "MAIN", "created_at": ts(), "updated_at": ts(),
+        })])
+        cashier_drawers = (await pull(client_cashier2))["cash_drawer_shifts"]
+        check(
+            "a cashier is sent their own drawer and nobody else's",
+            any(s["id"] == drawer for s in cashier_drawers)
+            and not any(s["id"] == mgr_drawer for s in cashier_drawers),
+            str([s.get("id") for s in cashier_drawers]),
+        )
+        owner_drawers = (await pull(client_a))["cash_drawer_shifts"]
+        check(
+            "the owner sees every drawer in the store",
+            {drawer, mgr_drawer} <= {s["id"] for s in owner_drawers},
+            str([s.get("id") for s in owner_drawers]),
         )
 
         # ---------- transport hardening ----------

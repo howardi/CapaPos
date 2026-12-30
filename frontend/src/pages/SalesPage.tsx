@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Banknote, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Trash2, Truck, X } from 'lucide-react';
-import { db, deleteRider, returnSale, updateRider, updateSaleDelivery, type RestockSpec } from '../db/dexie';
+import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Trash2, Truck, X } from 'lucide-react';
+import { db, deleteRider, logAudit, returnSale, updateRider, updateSaleDelivery, voidSale, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
+import { round2 } from '../lib/money';
 import { canDeleteRider, sortRiders } from '../lib/riders';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -14,9 +15,11 @@ import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
 import { ReceiptModal } from '../components/ReceiptModal';
+import { ManagerOverrideModal } from '../components/ManagerOverrideModal';
+import { overrideTrail } from '../lib/managerOverride';
 import { SendSigningLinkButton } from '../components/SendSigningLinkButton';
 import { ItemImage } from '../components/ItemImage';
-import type { CustomerType, DeliveryStatus, Product, ReturnedItem, Rider, Sale, SaleItem } from '../lib/types';
+import type { CustomerType, DeliveryStatus, ManagerApproval, Product, ReturnedItem, Rider, Sale, SaleItem } from '../lib/types';
 import {
   buildItemizedRows,
   filterItemizedRows,
@@ -72,16 +75,111 @@ export function SalesPage() {
   );
 }
 
+/** A void is a full return, but a manager reading the list needs the two apart. */
+function saleStatus(sale: Sale): { text: string; tone: string } {
+  if (sale.status !== 'returned') return { text: 'Completed', tone: 'bg-emerald-500/15 text-emerald-300' };
+  return sale.voided
+    ? { text: 'Voided', tone: 'bg-slate-500/20 text-slate-300' }
+    : { text: 'Returned', tone: 'bg-red-500/15 text-red-300' };
+}
+
+type OverrideKind = 'refund' | 'void';
+
+/** A receipt back — one a cashier only reaches holding a manager's approval. */
+interface GatedAction {
+  sale: Sale;
+  approval: ManagerApproval | null;
+  note: string;
+}
+
 function ReceiptsTab() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
-  const canReturn = user!.role !== 'cashier';
-  
+  // Cashiers may still take a device back — they just cannot do it on their own say-so.
+  const isCashier = user!.role === 'cashier';
+
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'returned'>('all');
   const [typeFilter, setTypeFilter] = useState<CustomerType | 'all'>('all');
   const [viewing, setViewing] = useState<Sale | null>(null);
-  const [returning, setReturning] = useState<Sale | null>(null);
+  const [returning, setReturning] = useState<GatedAction | null>(null);
+  const [voiding, setVoiding] = useState<GatedAction | null>(null);
+  const [gating, setGating] = useState<{ sale: Sale; kind: OverrideKind } | null>(null);
+  const [gateNote, setGateNote] = useState('');
+
+  /**
+   * Gate first, then open the work. Asking for the PIN before the cashier picks any lines means
+   * a cancelled prompt leaves nothing half-entered behind, and the approval travels with the
+   * receipt rather than with whatever screen happened to be open when it was keyed.
+   */
+  function requestAction(sale: Sale, kind: OverrideKind) {
+    if (!isCashier) {
+      openAction(sale, kind, null, '');
+      return;
+    }
+    setGateNote('');
+    setGating({ sale, kind });
+  }
+
+  function openAction(sale: Sale, kind: OverrideKind, approval: ManagerApproval | null, note: string) {
+    const action = { sale, approval, note };
+    if (kind === 'void') setVoiding(action);
+    else setReturning(action);
+  }
+
+  /**
+   * The override gets its own audit row because the state change it unlocked is written by the
+   * server during sync. This one answers "who let this happen and what did it cost the till",
+   * which no amount of status-flipping history will ever show.
+   */
+  function overrideAudit(action: GatedAction, actionName: string, amountDelta: number, detail: string) {
+    const approval = action.approval;
+    if (!approval) return Promise.resolve();
+    return logAudit({
+      action: actionName,
+      entity_type: 'sale',
+      entity_id: action.sale.id,
+      before: { status: action.sale.status, total: action.sale.total },
+      after: { receipt_no: action.sale.receipt_no, approved_via: approval.source ?? 'online' },
+      reason: [action.note, detail].filter(Boolean).join(' — '),
+      actorId: user!.id,
+      actorName: user!.display_name,
+      override: overrideTrail({
+        requestedBy: user!,
+        approval,
+        referenceId: action.sale.id,
+        amountDelta,
+      }),
+    });
+  }
+
+  async function submitReturn(action: GatedAction, items: ReturnedItem[], restockTargets: RestockSpec[]) {
+    const sale = action.sale;
+    await returnSale(sale.id, items, restockTargets, user!.id, settings.branch_id, {
+      approval: action.approval ?? undefined,
+      reason: action.note,
+      actorName: user!.display_name,
+    });
+    const { refund } = returnRefund(
+      sale,
+      items.map((item) => ({ entity_id: item.entity_id, qty: item.qty })),
+    );
+    await overrideAudit(action, 'refund_override', round2(-refund), `Refund ${formatCurrency(refund, settings)}`);
+    toast('success', `Return recorded for ${sale.receipt_no}`);
+  }
+
+  async function submitVoid(action: GatedAction, reason: string) {
+    const sale = action.sale;
+    const refund = await voidSale(sale.id, {
+      actorId: user!.id,
+      actorName: user!.display_name,
+      branchId: settings.branch_id,
+      reason: [reason, action.note].filter(Boolean).join(' — '),
+      approval: action.approval ?? undefined,
+    });
+    await overrideAudit(action, 'void_override', round2(-refund), `Void of ${sale.receipt_no}`);
+    toast('success', `${sale.receipt_no} voided`);
+  }
 
   const sales = useLiveQuery(() => db.sales.orderBy('created_at').reverse().toArray(), [], []);
 
@@ -159,15 +257,10 @@ function ReceiptsTab() {
     {
       key: 'status',
       header: 'Status',
-      render: (sale) => (
-        <span
-          className={`badge ${
-            sale.status === 'returned' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
-          }`}
-        >
-          {sale.status === 'returned' ? 'Returned' : 'Completed'}
-        </span>
-      ),
+      render: (sale) => {
+        const status = saleStatus(sale);
+        return <span className={`badge ${status.tone}`}>{status.text}</span>;
+      },
     },
     {
       key: 'actions',
@@ -179,14 +272,23 @@ function ReceiptsTab() {
           <button className="btn-ghost !p-1" title="View receipt" onClick={() => setViewing(sale)}>
             <Eye className="h-4 w-4" />
           </button>
-          {canReturn && sale.status === 'completed' && (
-            <button
-              className="btn-ghost !p-1 text-amber-400 hover:text-amber-300"
-              title="Return / refund"
-              onClick={() => setReturning(sale)}
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
+          {sale.status === 'completed' && (
+            <>
+              <button
+                className="btn-ghost !p-1 text-amber-400 hover:text-amber-300"
+                title="Return / refund"
+                onClick={() => requestAction(sale, 'refund')}
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+              <button
+                className="btn-ghost !p-1 text-red-400 hover:text-red-300"
+                title="Void receipt"
+                onClick={() => requestAction(sale, 'void')}
+              >
+                <Ban className="h-4 w-4" />
+              </button>
+            </>
           )}
         </div>
       ),
@@ -241,13 +343,7 @@ function ReceiptsTab() {
                 <div className="font-mono text-sm font-semibold text-slate-100">{sale.receipt_no}</div>
                 <div className="mt-0.5 text-[11px] text-slate-500">{formatDateTime(sale.created_at)}</div>
               </div>
-              <span
-                className={`badge shrink-0 ${
-                  sale.status === 'returned' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
-                }`}
-              >
-                {sale.status === 'returned' ? 'Returned' : 'Completed'}
-              </span>
+              <span className={`badge shrink-0 ${saleStatus(sale).tone}`}>{saleStatus(sale).text}</span>
             </div>
             <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
               <span className="text-slate-500">Customer</span>
@@ -275,10 +371,21 @@ function ReceiptsTab() {
               <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setViewing(sale)}>
                 <Eye className="h-3.5 w-3.5" /> Receipt
               </button>
-              {canReturn && sale.status === 'completed' && (
-                <button className="btn-secondary !px-3 !py-1.5 text-xs !text-amber-400" onClick={() => setReturning(sale)}>
-                  <RotateCcw className="h-3.5 w-3.5" /> Return
-                </button>
+              {sale.status === 'completed' && (
+                <>
+                  <button
+                    className="btn-secondary !px-3 !py-1.5 text-xs !text-amber-400"
+                    onClick={() => requestAction(sale, 'refund')}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Return
+                  </button>
+                  <button
+                    className="btn-secondary !px-3 !py-1.5 text-xs !text-red-400"
+                    onClick={() => requestAction(sale, 'void')}
+                  >
+                    <Ban className="h-3.5 w-3.5" /> Void
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -288,14 +395,34 @@ function ReceiptsTab() {
       {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
       {returning && (
         <ReturnModal
-          sale={returning}
+          sale={returning.sale}
           onClose={() => setReturning(null)}
-          onReturned={async (items, restockTargets) => {
-            await returnSale(returning.id, items, restockTargets, user!.id, settings.branch_id);
-            toast('success', `Return recorded for ${returning.receipt_no}`);
-          }}
+          onReturned={(items, restockTargets) => submitReturn(returning, items, restockTargets)}
         />
       )}
+      {voiding && <VoidSaleModal sale={voiding.sale} onClose={() => setVoiding(null)} onVoid={(reason) => submitVoid(voiding, reason)} />}
+      <ManagerOverrideModal
+        open={gating !== null}
+        title={gating?.kind === 'void' ? 'Manager approval to void' : 'Manager approval to refund'}
+        confirmLabel={gating?.kind === 'void' ? 'Approve Void' : 'Approve Refund'}
+        reason={
+          gating
+            ? `${gating.kind === 'void' ? 'Voiding' : 'Refunding'} receipt ${gating.sale.receipt_no} (${formatCurrency(
+                gating.sale.total,
+                settings,
+              )})`
+            : ''
+        }
+        noteLabel="Reason for approving (optional)"
+        onNoteChange={setGateNote}
+        onCancel={() => setGating(null)}
+        onApproved={(approval) => {
+          const pending = gating!;
+          const note = gateNote.trim();
+          setGating(null);
+          openAction(pending.sale, pending.kind, approval, note);
+        }}
+      />
     </div>
   );
 }
@@ -1529,6 +1656,73 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
     </Modal>
       {receipt && <ReceiptModal sale={sale} credit={credit} onClose={() => setReceipt(false)} />}
     </>
+  );
+}
+
+/**
+ * The whole-receipt cancel: no line picking, because a void says the sale never stood. The reason
+ * is required — unlike a partial return, nothing about a void is self-explanatory from the data.
+ */
+function VoidSaleModal({
+  sale,
+  onClose,
+  onVoid,
+}: {
+  sale: Sale;
+  onClose: () => void;
+  onVoid: (reason: string) => Promise<void>;
+}) {
+  const { settings } = useAuth();
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const { refund } = useMemo(
+    () => returnRefund(sale, sale.items.map((item) => ({ entity_id: item.entity_id, qty: item.qty }))),
+    [sale],
+  );
+
+  async function submit() {
+    if (!reason.trim()) return;
+    setBusy(true);
+    try {
+      await onVoid(reason.trim());
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Void receipt — ${sale.receipt_no}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn-danger" disabled={busy || !reason.trim()} onClick={() => void submit()}>
+            <Ban className="h-4 w-4" />
+            {busy ? 'Voiding…' : `Void & refund ${formatCurrency(refund, settings)}`}
+          </button>
+        </div>
+      }
+    >
+      <p className="text-sm text-slate-300">
+        Every item goes back to stock and the receipt is cancelled for revenue and the drawer count. A voided
+        receipt stays visible in the sales list, so this is auditable rather than erased.
+      </p>
+      <div className="mt-4">
+        <label className="label">Reason for voiding</label>
+        <textarea
+          className="input min-h-[72px]"
+          maxLength={200}
+          placeholder="Customer changed their mind, duplicate receipt, wrong till…"
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </div>
+    </Modal>
   );
 }
 

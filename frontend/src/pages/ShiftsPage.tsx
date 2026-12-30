@@ -9,110 +9,54 @@ import {
   Clock,
   Download,
   Percent,
+  Printer,
+  ReceiptText,
   Settings2,
   Wallet,
 } from 'lucide-react';
 import { closeCashDrawerShift, db, logAudit, openCashDrawerShift } from '../db/dexie';
 import { round2 } from '../lib/money';
+import {
+  eventsForShift,
+  expectedCashFor,
+  moneyEventsOf,
+  needsManagerApproval,
+  shiftTally,
+  TENDERS,
+  zReportTally,
+  type ShiftRows,
+} from '../lib/shiftReport';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
+import { ManagerOverrideModal } from '../components/ManagerOverrideModal';
+import { overrideTrail } from '../lib/managerOverride';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import { StoreHeader } from '../components/StoreHeader';
 import { formatCurrency } from '../utils/currency';
 import { formatDateTime, localDateKey } from '../lib/utils';
-import type { CashDrawerShift } from '../lib/types';
-
-interface CashEvent {
-  at: string;
-  staff_id: string;
-  amount: number;
-  label: string;
-}
+import { DEFAULT_PRINT_SETTINGS, type CashDrawerShift, type ManagerApproval, type ShiftTally } from '../lib/types';
 
 /** Calendar month (YYYY-MM) in the till's own timezone; stored timestamps are UTC. */
 function monthOf(iso?: string | null): string {
   return iso ? localDateKey(new Date(iso)).slice(0, 7) : '';
 }
 
-function lookbackIso(days = 60): string {
-  const date = new Date();
-  date.setDate(date.getDate() - days);
-  return date.toISOString();
-}
-
-/** Every cash movement that lands in (or leaves) a staff member's drawer. */
-function useCashEvents(): CashEvent[] {
-  const lookback = useMemo(() => lookbackIso(), []);
-  return useLiveQuery(async () => {
-    const [sales, tickets, creditPayments, expenses] = await Promise.all([
-      db.sales.toArray(),
-      db.repair_tickets.toArray(),
-      db.credit_payments.toArray(),
-      db.expenses.toArray(),
-    ]);
-    const events: CashEvent[] = [];
-    for (const sale of sales) {
-      const cashIn = sale.payments
-        .filter((payment) => payment.method === 'Cash')
-        .reduce((sum, payment) => sum + payment.amount, 0);
-      if (cashIn > 0 && sale.created_at >= lookback) {
-        events.push({ at: sale.created_at, staff_id: sale.sold_by, amount: cashIn, label: `Sale ${sale.receipt_no}` });
-      }
-      const refund = (sale.returned_items ?? []).reduce((sum, item) => sum + item.refund_amount, 0);
-      const returnedAt = sale.returned_at ?? '';
-      if (refund > 0 && cashIn > 0 && returnedAt >= lookback) {
-        events.push({
-          at: returnedAt,
-          staff_id: sale.returned_by ?? sale.sold_by,
-          amount: -refund,
-          label: `Refund ${sale.receipt_no}`,
-        });
-      }
-    }
-    for (const ticket of tickets) {
-      for (const payment of ticket.payments ?? []) {
-        if (payment.method !== 'Cash' || payment.created_at < lookback) continue;
-        events.push({
-          at: payment.created_at,
-          staff_id: payment.recorded_by,
-          amount: payment.amount,
-          label: `Repair ${ticket.ticket_number}`,
-        });
-      }
-    }
-    for (const payment of creditPayments) {
-      if (payment.method !== 'Cash' || payment.created_at < lookback) continue;
-      events.push({
-        at: payment.created_at,
-        staff_id: payment.received_by,
-        amount: payment.amount,
-        label: 'Credit repayment',
-      });
-    }
-    for (const expense of expenses) {
-      if (expense.deleted || !expense.created_by || expense.created_at < lookback) continue;
-      events.push({
-        at: expense.created_at,
-        staff_id: expense.created_by,
-        amount: -expense.amount,
-        label: `Expense · ${expense.category}`,
-      });
-    }
-    return events.sort((a, b) => (a.at < b.at ? 1 : -1));
-  }, [lookback], [] as CashEvent[]);
-}
-
-function expectedForShift(shift: CashDrawerShift, events: CashEvent[]): number {
-  const net = events
-    .filter(
-      (event) =>
-        event.staff_id === shift.staff_id &&
-        event.at >= shift.opened_at &&
-        (!shift.closed_at || event.at <= shift.closed_at),
-    )
-    .reduce((sum, event) => sum + event.amount, 0);
-  return round2(shift.opening_float + net);
+/** The four tables a drawer has to answer for, live — the same rows `shiftReport` counts. */function useShiftRows(): ShiftRows {
+  return useLiveQuery(
+    async () => {
+      const [sales, repairs, creditPayments, expenses] = await Promise.all([
+        db.sales.toArray(),
+        db.repair_tickets.toArray(),
+        db.credit_payments.toArray(),
+        db.expenses.toArray(),
+      ]);
+      return { sales, repairs, creditPayments, expenses };
+    },
+    [],
+    { sales: [], repairs: [], creditPayments: [], expenses: [] },
+  );
 }
 
 export function ShiftsPage() {
@@ -146,16 +90,34 @@ export function ShiftsPage() {
   );
 }
 
+/**
+ * What the cashier signs off when the drawer closes. The tally travels with it so the figures
+ * frozen into the shift are the ones on screen at close, not whatever the tables say afterwards.
+ */
+interface CloseInput {
+  expected: number;
+  counted: number;
+  countedPos: number | null;
+  notes: string;
+  variance: number;
+  tally: ShiftTally;
+}
+
 function DrawerPanel() {
   const { user, settings } = useAuth();
   const { toast } = useToast();
   const isManager = user!.role !== 'cashier';
   const month = localDateKey().slice(0, 7);
-  const events = useCashEvents();
+  const rows = useShiftRows();
+  const events = useMemo(() => moneyEventsOf(rows), [rows]);
   const [floatInput, setFloatInput] = useState('');
+  const [tillInput, setTillInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [closing, setClosing] = useState<CashDrawerShift | null>(null);
+  const [reporting, setReporting] = useState<CashDrawerShift | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
+  // A drawer whose variance clears the shop's limit waits here until a manager keys a PIN.
+  const [pending, setPending] = useState<{ shift: CashDrawerShift; input: CloseInput } | null>(null);
 
   const shifts = useLiveQuery(async () => {
     const all = await db.cash_drawer_shifts.orderBy('opened_at').reverse().toArray();
@@ -173,15 +135,10 @@ function DrawerPanel() {
     [shifts, month],
   );
   const monthVariance = closedThisMonth.reduce((sum, shift) => sum + shift.variance, 0);
-  const cashAtStake = openShifts.reduce((sum, shift) => sum + expectedForShift(shift, events), 0);
+  const cashAtStake = openShifts.reduce((sum, shift) => sum + expectedCashFor(shift, events), 0);
 
   const myEvents = useMemo(
-    () =>
-      myOpen
-        ? events.filter(
-            (event) => event.staff_id === myOpen.staff_id && event.at >= myOpen.opened_at && !myOpen.closed_at,
-          )
-        : [],
+    () => (myOpen ? eventsForShift(myOpen, events).filter((event) => event.tender === 'Cash') : []),
     [events, myOpen],
   );
   const myCashIn = myEvents.filter((e) => e.amount > 0).reduce((sum, e) => sum + e.amount, 0);
@@ -200,22 +157,25 @@ function DrawerPanel() {
     }
     setBusy(true);
     try {
+      const tillLabel = tillInput.trim();
       const shift = await openCashDrawerShift({
         branchId: settings.branch_id,
         staffId: user!.id,
         staffName: user!.display_name,
         openingFloat,
+        tillLabel,
       });
       await logAudit({
         action: 'shift_opened',
         entity_type: 'cash_drawer_shift',
         entity_id: shift.id,
-        after: { opening_float: openingFloat, staff: user!.display_name },
+        after: { opening_float: openingFloat, staff: user!.display_name, till_label: tillLabel },
         actorId: user!.id,
         actorName: user!.display_name,
       });
       toast('success', `Drawer opened with ${formatCurrency(openingFloat, settings)} float`);
       setFloatInput('');
+      setTillInput('');
     } catch (error) {
       toast('error', error instanceof Error ? error.message : 'Could not open the drawer');
     } finally {
@@ -223,19 +183,45 @@ function DrawerPanel() {
     }
   }
 
-  async function closeShift(shift: CashDrawerShift, expectedCash: number, countedCash: number, notes: string) {
+  async function closeShift(shift: CashDrawerShift, input: CloseInput, approval: ManagerApproval | null) {
     setBusy(true);
     try {
-      const closed = await closeCashDrawerShift(shift.id, { expectedCash, countedCash, notes });
+      const closed = await closeCashDrawerShift(shift.id, {
+        expectedCash: input.expected,
+        countedCash: input.counted,
+        ...(input.countedPos !== null ? { countedPos: input.countedPos } : {}),
+        notes: input.notes,
+        approval: approval ?? undefined,
+        tally: input.tally,
+      });
       await logAudit({
         action: 'shift_closed',
         entity_type: 'cash_drawer_shift',
         entity_id: closed.id,
-        before: { expected_cash: expectedCash },
-        after: { counted_cash: countedCash, variance: closed.variance, notes },
-        reason: closed.variance === 0 ? undefined : `Over/short ${formatCurrency(closed.variance, settings)}`,
+        before: { expected_cash: input.expected, status: 'open' },
+        after: {
+          counted_cash: closed.counted_cash,
+          counted_pos: closed.counted_pos ?? 0,
+          variance: closed.variance,
+          notes: input.notes,
+          approved_via: approval?.source ?? 'none',
+        },
+        reason:
+          closed.variance === 0
+            ? undefined
+            : `Over/short ${formatCurrency(closed.variance, settings)}${approval ? ` — approved by ${approval.managerName}` : ''}`,
         actorId: user!.id,
         actorName: user!.display_name,
+        ...(approval
+          ? {
+              override: overrideTrail({
+                requestedBy: user!,
+                approval,
+                referenceId: closed.id,
+                amountDelta: closed.variance,
+              }),
+            }
+          : {}),
       });
       toast(
         closed.variance === 0 ? 'success' : 'info',
@@ -244,6 +230,8 @@ function DrawerPanel() {
           : `Drawer closed ${closed.variance > 0 ? 'over' : 'short'} by ${formatCurrency(Math.abs(closed.variance), settings)}`,
       );
       setClosing(null);
+      // A till closing its drawer is about to be asked for the Z, so hand it over on the spot.
+      setReporting(closed);
     } catch (error) {
       toast('error', error instanceof Error ? error.message : 'Could not close the drawer');
     } finally {
@@ -251,14 +239,26 @@ function DrawerPanel() {
     }
   }
 
+  function requestClose(shift: CashDrawerShift, input: CloseInput) {
+    if (needsManagerApproval(input.variance, settings.shift_variance_pin_threshold)) {
+      setPending({ shift, input });
+      return;
+    }
+    void closeShift(shift, input, null);
+  }
+
   const staffName = (shift: CashDrawerShift) =>
     shift.staff_id === user!.id ? `${shift.staff_name} (you)` : shift.staff_name;
-
   const columns: Column<CashDrawerShift>[] = [
     {
       key: 'staff',
       header: 'Staff',
-      render: (shift) => <span className="text-xs font-medium text-slate-200">{staffName(shift)}</span>,
+      render: (shift) => (
+        <div>
+          <span className="text-xs font-medium text-slate-200">{staffName(shift)}</span>
+          {shift.till_label && <div className="text-[10px] text-slate-500">{shift.till_label}</div>}
+        </div>
+      ),
     },
     {
       key: 'opened',
@@ -288,7 +288,7 @@ function DrawerPanel() {
       nowrap: true,
       render: (shift) => (
         <span className="text-xs text-slate-300">
-          {formatCurrency(shift.status === 'closed' ? shift.expected_cash : expectedForShift(shift, events), settings)}
+          {formatCurrency(shift.status === 'closed' ? shift.expected_cash : expectedCashFor(shift, events), settings)}
         </span>
       ),
     },
@@ -340,9 +340,18 @@ function DrawerPanel() {
           <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => setClosing(shift)}>
             Close
           </button>
-        ) : shift.notes ? (
-          <span className="text-[10px] text-slate-500">{shift.notes.slice(0, 24)}</span>
-        ) : null,
+        ) : (
+          <div className="flex items-center justify-end gap-2">
+            {shift.variance !== 0 && shift.notes && (
+              <span className="hidden max-w-36 truncate text-[10px] text-slate-500 xl:inline" title={shift.notes}>
+                {shift.notes}
+              </span>
+            )}
+            <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => setReporting(shift)}>
+              <ReceiptText className="h-3.5 w-3.5" /> Z-Report
+            </button>
+          </div>
+        ),
     },
   ];
 
@@ -379,7 +388,10 @@ function DrawerPanel() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-200">My Drawer</h2>
-              <p className="mt-0.5 text-xs text-slate-500">Open since {formatDateTime(myOpen.opened_at)}</p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Open since {formatDateTime(myOpen.opened_at)}
+                {myOpen.till_label ? ` · ${myOpen.till_label}` : ''}
+              </p>
             </div>
             <button className="btn-primary !py-1.5 text-xs" onClick={() => setClosing(myOpen)}>
               <CheckCircle2 className="h-4 w-4" /> Close &amp; Reconcile
@@ -405,7 +417,7 @@ function DrawerPanel() {
             <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 p-3">
               <div className="text-[10px] uppercase tracking-wide text-emerald-400/80">Expected In Drawer</div>
               <div className="mt-1 text-sm font-bold text-emerald-200">
-                {formatCurrency(expectedForShift(myOpen, events), settings)}
+                {formatCurrency(expectedCashFor(myOpen, events), settings)}
               </div>
             </div>
           </div>
@@ -436,7 +448,7 @@ function DrawerPanel() {
         </div>
       ) : (
         <div className="card flex flex-col gap-3 p-5 sm:flex-row sm:items-end">
-          <div className="sm:w-56">
+          <div className="sm:w-44">
             <label className="label">Opening float in drawer</label>
             <input
               className="input"
@@ -444,6 +456,16 @@ function DrawerPanel() {
               placeholder="0"
               value={floatInput}
               onChange={(event) => setFloatInput(event.target.value)}
+            />
+          </div>
+          <div className="sm:w-40">
+            <label className="label">Till / counter (optional)</label>
+            <input
+              className="input"
+              maxLength={24}
+              placeholder="e.g. Till 1"
+              value={tillInput}
+              onChange={(event) => setTillInput(event.target.value)}
             />
           </div>
           <button className="btn-primary" onClick={() => void openDrawer()} disabled={busy}>
@@ -509,7 +531,7 @@ function DrawerPanel() {
                     <div className="text-slate-500">Expected</div>
                     <div className="text-slate-200">
                       {formatCurrency(
-                        shift.status === 'closed' ? shift.expected_cash : expectedForShift(shift, events),
+                        shift.status === 'closed' ? shift.expected_cash : expectedCashFor(shift, events),
                         settings,
                       )}
                     </div>
@@ -533,10 +555,17 @@ function DrawerPanel() {
                     </div>
                   </div>
                 </div>
-                {shift.status === 'open' && (
+                {shift.status === 'open' ? (
                   <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setClosing(shift)}>
                     Close &amp; Reconcile
                   </button>
+                ) : (
+                  <div className="space-y-2">
+                    {shift.notes && <p className="text-[11px] text-slate-500">{shift.notes}</p>}
+                    <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setReporting(shift)}>
+                      <ReceiptText className="h-3.5 w-3.5" /> Z-Report
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -547,47 +576,97 @@ function DrawerPanel() {
       <CloseShiftModal
         key={closing?.id ?? 'none'}
         shift={closing}
-        systemExpected={closing ? expectedForShift(closing, events) : 0}
+        rows={rows}
         busy={busy}
-        onClose={() => setClosing(null)}
-        onSubmit={(expected, counted, notes) => void (closing && closeShift(closing, expected, counted, notes))}
+        onClose={() => {
+          // Esc belongs to whichever layer is on top, so the reconciliation form survives a cancelled PIN.
+          if (pending) return;
+          setClosing(null);
+        }}
+        onSubmit={(input) => {
+          if (closing) requestClose(closing, input);
+        }}
       />
+
+      <ManagerOverrideModal
+        open={pending !== null}
+        title="Manager approval to close"
+        confirmLabel="Approve Close"
+        reason={
+          pending
+            ? `drawer counted ${pending.input.variance > 0 ? 'over' : 'short'} by ${formatCurrency(
+                Math.abs(pending.input.variance),
+                settings,
+              )}`
+            : ''
+        }
+        onCancel={() => setPending(null)}
+        onApproved={(approval) => {
+          const gate = pending;
+          setPending(null);
+          if (gate) void closeShift(gate.shift, gate.input, approval);
+        }}
+      />
+
+      <ShiftZReportModal shift={reporting} rows={rows} onClose={() => setReporting(null)} />
     </div>
   );
 }
 
 function CloseShiftModal({
   shift,
-  systemExpected,
+  rows,
   busy,
   onClose,
   onSubmit,
 }: {
   shift: CashDrawerShift | null;
-  systemExpected: number;
+  rows: ShiftRows;
   busy: boolean;
   onClose: () => void;
-  onSubmit: (expected: number, counted: number, notes: string) => void;
+  onSubmit: (input: CloseInput) => void;
 }) {
   const { settings } = useAuth();
-  const [expected, setExpected] = useState(() => String(systemExpected));
+  const tally = useMemo(() => (shift ? shiftTally(shift, rows) : null), [shift, rows]);
+  // Null until the cashier actually types in this field: until then it tracks the live system figure,
+  // so a sale rung up while the notes are being counted cannot read as unexplained cash.
+  const [expectedOverride, setExpectedOverride] = useState<string | null>(null);
   const [counted, setCounted] = useState('');
+  const [countedPos, setCountedPos] = useState('');
   const [notes, setNotes] = useState('');
 
-  const expectedNum = Number(expected || 0);
+  const expectedText = expectedOverride ?? (tally ? String(tally.expected_cash) : '');
+  const expectedNum = Number(expectedText || 0);
   const countedNum = Number(counted || 0);
+  const posNum = countedPos.trim() === '' ? null : Number(countedPos);
   const variance = round2(countedNum - expectedNum);
   const needsNote = variance !== 0;
+  const needsPin = needsManagerApproval(variance, settings.shift_variance_pin_threshold);
+  const ready =
+    tally !== null &&
+    Number.isFinite(expectedNum) &&
+    expectedNum >= 0 &&
+    counted.trim() !== '' &&
+    Number.isFinite(countedNum) &&
+    countedNum >= 0 &&
+    (posNum === null || (Number.isFinite(posNum) && posNum >= 0)) &&
+    (!needsNote || notes.trim() !== '');
 
   function submit() {
-    if (!Number.isFinite(expectedNum) || expectedNum < 0) return;
-    if (counted === '' || !Number.isFinite(countedNum) || countedNum < 0) return;
-    if (needsNote && notes.trim() === '') return;
-    onSubmit(expectedNum, countedNum, notes.trim());
+    if (!tally || !ready || busy) return;
+    onSubmit({
+      expected: expectedNum,
+      counted: countedNum,
+      countedPos: posNum,
+      notes: notes.trim(),
+      variance,
+      tally,
+    });
   }
 
   return (
     <Modal
+      wide
       open={shift !== null}
       onClose={onClose}
       title="Reconcile & close drawer"
@@ -596,30 +675,50 @@ function CloseShiftModal({
           <button className="btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn-primary" onClick={submit} disabled={busy}>
-            Close Drawer
+          <button className="btn-primary" onClick={submit} disabled={!ready || busy}>
+            {busy ? 'Closing…' : 'Close Drawer'}
           </button>
         </div>
       }
     >
-      {!shift ? null : (
+      {!shift || !tally ? null : (
         <div className="space-y-4">
           <div className="rounded-lg bg-navy-800/60 p-3 text-xs text-slate-400">
-            <span className="font-semibold text-slate-200">{shift.staff_name}</span> · opened{' '}
-            {formatDateTime(shift.opened_at)} · float {formatCurrency(shift.opening_float, settings)}
+            <span className="font-semibold text-slate-200">{shift.staff_name}</span>
+            {shift.till_label ? ` · ${shift.till_label}` : ''} · opened {formatDateTime(shift.opened_at)} · float{' '}
+            {formatCurrency(shift.opening_float, settings)}
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="rounded-lg bg-navy-800/60 p-2.5">
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">Sales</div>
+              <div className="text-sm font-semibold text-slate-100">{tally.sales_count}</div>
+            </div>
+            <div className="rounded-lg bg-navy-800/60 p-2.5">
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">Gross Sales</div>
+              <div className="text-sm font-semibold text-slate-100">{formatCurrency(tally.gross_sales, settings)}</div>
+            </div>
+            <div className="rounded-lg bg-navy-800/60 p-2.5">
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">Cash In</div>
+              <div className="text-sm font-semibold text-emerald-300">{formatCurrency(tally.cash_in, settings)}</div>
+            </div>
+            <div className="rounded-lg bg-navy-800/60 p-2.5">
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">Cash Out</div>
+              <div className="text-sm font-semibold text-red-300">{formatCurrency(tally.cash_out, settings)}</div>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
             <div>
               <label className="label">Expected cash</label>
               <input
                 className="input"
                 inputMode="decimal"
-                value={expected}
-                onChange={(event) => setExpected(event.target.value)}
+                value={expectedText}
+                onChange={(event) => setExpectedOverride(event.target.value)}
               />
               <p className="mt-1 text-[10px] text-slate-500">
-                System estimate from cash sales, repairs, repayments and payouts:{' '}
-                {formatCurrency(systemExpected, settings)}
+                Float plus cash sales, repairs and repayments, less refunds and payouts.
               </p>
             </div>
             <div>
@@ -628,11 +727,23 @@ function CloseShiftModal({
                 className="input"
                 inputMode="decimal"
                 placeholder="0"
+                autoFocus
                 value={counted}
                 onChange={(event) => setCounted(event.target.value)}
               />
             </div>
+            <div>
+              <label className="label">Counted POS slips</label>
+              <input
+                className="input"
+                inputMode="decimal"
+                placeholder="optional"
+                value={countedPos}
+                onChange={(event) => setCountedPos(event.target.value)}
+              />
+            </div>
           </div>
+
           <div
             className={`rounded-lg p-3 text-sm font-semibold ${
               variance === 0
@@ -645,7 +756,13 @@ function CloseShiftModal({
             {variance === 0
               ? 'Balanced — counted cash matches expected.'
               : `${variance > 0 ? 'Over' : 'Short'} by ${formatCurrency(Math.abs(variance), settings)}`}
+            {needsPin && (
+              <span className="mt-1 block text-[11px] font-normal text-amber-300">
+                A manager or owner must approve a difference of this size with their PIN.
+              </span>
+            )}
           </div>
+
           {needsNote && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-950/30 p-3">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
@@ -653,6 +770,7 @@ function CloseShiftModal({
                 <label className="label">Reason for the difference *</label>
                 <input
                   className="input"
+                  maxLength={200}
                   placeholder="e.g. float handed to manager, change given to regulars"
                   value={notes}
                   onChange={(event) => setNotes(event.target.value)}
@@ -661,8 +779,243 @@ function CloseShiftModal({
               </div>
             </div>
           )}
+
+          <p className="text-[10px] text-slate-500">
+            Once closed, the drawer and its Z-report are locked: the counted figures cannot be changed or
+            re-counted, locally or on the server.
+          </p>
         </div>
       )}
+    </Modal>
+  );
+}
+
+/**
+ * The Z for a single closed drawer, printed in the same 80mm / A4 styles as every other UchPOS
+ * document and downloadable as CSV for the owner's book. It reads the tally frozen at close, so the
+ * paper always shows what was signed off rather than what the tables say today.
+ */
+function ShiftZReportModal({
+  shift,
+  rows,
+  onClose,
+}: {
+  shift: CashDrawerShift | null;
+  rows: ShiftRows;
+  onClose: () => void;
+}) {
+  const { settings } = useAuth();
+  const print = { ...DEFAULT_PRINT_SETTINGS, ...(settings.print ?? {}) };
+  const [thermal, setThermal] = useState(true);
+  const tally = useMemo(() => (shift ? zReportTally(shift, rows) : null), [shift, rows]);
+
+  if (!shift || !tally) return null;
+
+  const span = `${formatDateTime(shift.opened_at)} → ${
+    shift.closed_at ? formatDateTime(shift.closed_at) : 'open'
+  }`;
+  const who = `${shift.staff_name}${shift.till_label ? ` · ${shift.till_label}` : ''}`;
+  const countedPos = shift.counted_pos ?? 0;
+
+  function exportCsv() {
+    const lines: string[][] = [
+      ['Shift Z-Report', who],
+      ['Opened', formatDateTime(shift!.opened_at)],
+      ['Closed', shift!.closed_at ? formatDateTime(shift!.closed_at) : ''],
+      [],
+      ['Metric', 'Amount'],
+      ['Sales count', String(tally!.sales_count)],
+      ['Items sold', String(tally!.items_sold)],
+      ['Gross sales', tally!.gross_sales.toFixed(2)],
+      ['Discounts', tally!.discounts.toFixed(2)],
+      ['Refunds', (-tally!.refunds).toFixed(2)],
+      ['Repair revenue', tally!.repair_revenue.toFixed(2)],
+      ['Credit collected', tally!.credit_collected.toFixed(2)],
+      ['Expenses paid', (-tally!.expenses_paid).toFixed(2)],
+    ];
+    for (const method of TENDERS) lines.push([`Tender · ${method}`, tally!.tender[method].toFixed(2)]);
+    lines.push(
+      [],
+      ['Reconciliation', 'Amount'],
+      ['Opening float', tally!.opening_float.toFixed(2)],
+      ['Expected cash', shift!.expected_cash.toFixed(2)],
+      ['Counted cash', shift!.counted_cash.toFixed(2)],
+      ['Counted POS slips', countedPos.toFixed(2)],
+      ['Variance', shift!.variance.toFixed(2)],
+      [],
+      ['Approved by', shift!.approved_by_name ?? ''],
+      ['Discrepancy note', shift!.notes ?? ''],
+    );
+    const csv = lines
+      .map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .join('\r\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `shift-zreport-${localDateKey(new Date(shift!.closed_at ?? shift!.opened_at))}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const line = (label: string, value: number, opts?: { out?: boolean; bold?: boolean }) => (
+    <tr>
+      <td className={`py-1 ${opts?.bold ? 'font-semibold text-slate-900' : ''}`}>{label}</td>
+      <td className={`py-1 text-right font-semibold ${opts?.out ? 'text-red-700' : ''}`}>
+        {opts?.out ? '-' : ''}
+        {formatCurrency(Math.abs(value), settings)}
+      </td>
+    </tr>
+  );
+
+  return (
+    <Modal
+      wide
+      open
+      onClose={onClose}
+      title="Shift Z-Report"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex rounded-lg bg-navy-800 p-0.5">
+            <button
+              onClick={() => setThermal(true)}
+              className={`rounded-md px-2.5 py-1 text-xs ${thermal ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'}`}
+            >
+              80mm
+            </button>
+            <button
+              onClick={() => setThermal(false)}
+              className={`rounded-md px-2.5 py-1 text-xs ${!thermal ? 'bg-navy-600 font-semibold text-emerald-300' : 'text-slate-400'}`}
+            >
+              A4
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button className="btn-secondary" onClick={exportCsv}>
+              <Download className="h-4 w-4" /> CSV
+            </button>
+            <button className="btn-primary" onClick={() => window.print()}>
+              <Printer className="h-4 w-4" /> Print Z-Report
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <div className="card bg-white p-5 text-slate-900">
+        <div id="zreport-print-area" className={`bg-white text-slate-900 ${thermal ? 'zreport-80 mx-auto' : ''}`}>
+          {thermal ? (
+            <div className="border-b-2 border-slate-900 pb-3 text-center">
+              <StoreHeader store={settings} print={print} format="thermal_80mm" fontSize={12} />
+              <p className="mt-2 text-sm font-bold uppercase tracking-widest">Shift Z-Report</p>
+              <p className="text-xs">{who}</p>
+              <p className="text-[10px] text-slate-500">{span}</p>
+            </div>
+          ) : (
+            <StoreHeader
+              store={settings}
+              print={print}
+              format="invoice_a4"
+              fontSize={12.5}
+              subheading="Shift Z-Report"
+              right={
+                <>
+                  <p className="text-xs">{who}</p>
+                  <p className="text-[10px] text-slate-500">{span}</p>
+                </>
+              }
+            />
+          )}
+
+          <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="rounded border border-slate-300 p-2">
+              <div className="text-slate-500">Sales</div>
+              <div className="text-sm font-bold">{tally.sales_count}</div>
+            </div>
+            <div className="rounded border border-slate-300 p-2">
+              <div className="text-slate-500">Items sold</div>
+              <div className="text-sm font-bold">{tally.items_sold}</div>
+            </div>
+            <div className="rounded border border-slate-300 p-2">
+              <div className="text-slate-500">Repairs paid</div>
+              <div className="text-sm font-bold">{tally.repair_count}</div>
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <h3 className="mb-1 border-b border-slate-300 pb-1 text-xs font-bold uppercase">Sales &amp; Service</h3>
+            <table className="w-full text-xs">
+              <tbody>
+                {line('Gross sales', tally.gross_sales)}
+                {tally.discounts > 0 && line('Discounts given', tally.discounts, { out: true })}
+                {tally.refunds > 0 && line('Refunds & returns', tally.refunds, { out: true })}
+                {tally.repair_revenue > 0 && line('Repair revenue', tally.repair_revenue)}
+                {tally.credit_collected > 0 && line('Credit repayments', tally.credit_collected)}
+                {tally.expenses_paid > 0 && line('Expenses paid out', tally.expenses_paid, { out: true })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-4">
+            <h3 className="mb-1 border-b border-slate-300 pb-1 text-xs font-bold uppercase">Tenders Taken</h3>
+            <table className="w-full text-xs">
+              <tbody>
+                {TENDERS.filter((method) => tally.tender[method] !== 0).map((method) => (
+                  <tr key={method}>
+                    <td className="py-1">{method}</td>
+                    <td className="py-1 text-right font-semibold">{formatCurrency(tally.tender[method], settings)}</td>
+                  </tr>
+                ))}
+                {TENDERS.every((method) => tally.tender[method] === 0) && (
+                  <tr>
+                    <td className="py-1 text-slate-500">No takings on this drawer</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-4">
+            <h3 className="mb-1 border-b border-slate-300 pb-1 text-xs font-bold uppercase">Cash Reconciliation</h3>
+            <table className="w-full text-xs">
+              <tbody>
+                {line('Opening float', tally.opening_float)}
+                {line('Cash in drawer', tally.cash_in)}
+                {tally.cash_out > 0 && line('Cash out of drawer', tally.cash_out, { out: true })}
+                {line('Expected cash', shift.expected_cash, { bold: true })}
+                {line('Counted cash', shift.counted_cash, { bold: true })}
+                {countedPos > 0 && line('Counted POS slips', countedPos)}
+              </tbody>
+            </table>
+            <div className="mt-2 flex items-center justify-between rounded border border-slate-900 px-2 py-1.5 text-sm font-bold">
+              <span>{shift.variance === 0 ? 'Balanced' : shift.variance > 0 ? 'Over' : 'Short'}</span>
+              <span>
+                {shift.variance > 0 ? '+' : ''}
+                {formatCurrency(shift.variance, settings)}
+              </span>
+            </div>
+          </div>
+
+          {(shift.notes || shift.approved_by_name) && (
+            <div className="mt-4 space-y-1 text-xs">
+              {shift.notes && (
+                <p>
+                  <span className="font-bold uppercase">Note:</span> {shift.notes}
+                </p>
+              )}
+              {shift.approved_by_name && (
+                <p>
+                  <span className="font-bold uppercase">Variance approved by:</span> {shift.approved_by_name}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="mt-4 border-t border-slate-300 pt-2 text-center text-[10px] text-slate-500">
+            <p>Locked at close — this shift cannot be re-counted or edited.</p>
+            {settings.receipt_footer && <p className="mt-1">{settings.receipt_footer}</p>}
+          </div>
+        </div>
+      </div>
     </Modal>
   );
 }

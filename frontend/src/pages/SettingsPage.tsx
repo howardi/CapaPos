@@ -671,6 +671,7 @@ function RetailSafetyForm() {
     auto_lock_minutes: settings.auto_lock_minutes ?? DEFAULT_AUTO_LOCK_MINUTES,
     allow_negative_stock: settings.allow_negative_stock ?? false,
     max_cashier_discount_pct: settings.max_cashier_discount_pct ?? '',
+    shift_variance_pin_threshold: settings.shift_variance_pin_threshold ?? '',
     min_model_stock: settings.min_model_stock ?? 2,
     vendor_credit_cashier_visible: settings.vendor_credit_cashier_visible ?? true,
     vendor_credit_hide_financials: settings.vendor_credit_hide_financials ?? true,
@@ -686,6 +687,8 @@ function RetailSafetyForm() {
         allow_negative_stock: form.allow_negative_stock,
         max_cashier_discount_pct:
           form.max_cashier_discount_pct === '' ? null : Number(form.max_cashier_discount_pct),
+        shift_variance_pin_threshold:
+          form.shift_variance_pin_threshold === '' ? null : Number(form.shift_variance_pin_threshold),
         min_model_stock: form.min_model_stock,
         vendor_credit_cashier_visible: form.vendor_credit_cashier_visible,
         vendor_credit_hide_financials: form.vendor_credit_hide_financials,
@@ -759,6 +762,22 @@ function RetailSafetyForm() {
           <p className="mt-1 text-xs text-slate-500">
             Discounts above this (or below the item cost price) require a manager/admin PIN override and are
             recorded in the audit trail.
+          </p>
+        </div>
+        <div>
+          <label className="label">Shift variance needing a PIN — blank = note only</label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            className="input"
+            placeholder="e.g. 500"
+            value={form.shift_variance_pin_threshold}
+            onChange={(e) => setForm({ ...form, shift_variance_pin_threshold: e.target.value })}
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Cash amount. Closing a drawer over or short by at least this much needs a manager/admin PIN on top of
+            the discrepancy note; a closed drawer is locked and cannot be re-counted.
           </p>
         </div>
         <div className="flex items-start gap-3 sm:pt-6">
