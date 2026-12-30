@@ -422,6 +422,30 @@ html.dark {
     min-height: 0;
     box-sizing: border-box;
   }
+  /* Paper is black ink on white, whatever the template accent or the till's theme happens to be. A #ddd
+     row rule and slate text at partial opacity are exactly what comes out of Microsoft Print to PDF
+     looking "faint" next to Chrome's on-screen preview, so everything inside the sheet is forced to
+     full-strength black — `!important` because the receipt sets these as inline styles. */
+  #receipt-print-area .receipt,
+  #receipt-print-area .receipt * {
+    color: #000 !important;
+    border-color: #000 !important;
+    opacity: 1 !important;
+    text-shadow: none !important;
+  }
+  /* Courier New is the right look for a till roll but a thin one on paper; Arial carries the same
+     columns with heavier strokes and holds U+20A6 without a fallback. Tabular figures are what keep the
+     Unit Price and Amount columns stacked in a rule rather than drifting with each glyph's width. */
+  #receipt-print-area .receipt {
+    font-family: 'UchPos Naira', Arial, Helvetica, sans-serif !important;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+  #receipt-print-area .receipt.invoice-a4 td,
+  #receipt-print-area .receipt.invoice-a4 th {
+    border-style: solid !important;
+    border-width: 1px !important;
+  }
   #receipt-print-area .receipt-header,
   #receipt-print-area .invoice-totals,
   #receipt-print-area .invoice-foot {

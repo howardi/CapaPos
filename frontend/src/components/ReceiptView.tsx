@@ -7,7 +7,7 @@ import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { customerTypeLabel } from '../lib/customerTypes';
 import { a4BankRows, bankDisplayName, sortBankAccountsForReceipt, thermalBankLine } from '../lib/bankCurrency';
 import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
-import { verifyUrl } from '../lib/portal';
+import { QR_QUIET_ZONE_MODULES, RECEIPT_QR_SIZE_PX, verifyUrl } from '../lib/portal';
 import type { PrintSettings, ReceiptFormat, ReceiptPaperSize, ReceiptTemplate, Sale, StoreSettings } from '../lib/types';
 
 interface ReceiptViewProps {
@@ -20,7 +20,7 @@ interface ReceiptViewProps {
 const BASE_FONT: Record<ReceiptFormat, number> = {
   thermal_58mm: 10.5,
   thermal_80mm: 12,
-  invoice_a4: 12.5,
+  invoice_a4: 12,
 };
 
 const FONT_SCALE_FACTOR: Record<PrintSettings['font_scale'], number> = {
@@ -77,6 +77,9 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
     : {};
   const print: PrintSettings = { ...DEFAULT_PRINT_SETTINGS, ...(store.print ?? {}), ...templatePrint };
   const fontSize = Math.round(BASE_FONT[fmt] * FONT_SCALE_FACTOR[print.font_scale] * 10) / 10;
+  // SKU, IMEI/SN and warranty run a step below the item name but must still print as solid ink on A4,
+  // so they get their own size instead of whatever the body happens to be.
+  const detailSize = Math.max(fontSize - 2, 9.5);
   const fontFamily = template && template.font_style !== 'sans' ? TEMPLATE_FONT_FAMILY[template.font_style] : undefined;
   const accent = fmt === 'invoice_a4' && template ? template.accent_color : '#000';
   const footerText = template ? template.footer_note : store.receipt_footer || 'Powered by UchPOS';
@@ -273,7 +276,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         {showPowered && <div style={{ textAlign: 'center', marginTop: 3 }}>Powered by UchPOS</div>}
         {print.show_qr_code && (
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: 5 }}>
-            <QRCodeSVG value={receiptRef} size={fmt === 'thermal_80mm' ? 64 : 52} />
+            <QRCodeSVG value={receiptRef} size={RECEIPT_QR_SIZE_PX[fmt]} marginSize={QR_QUIET_ZONE_MODULES} />
           </div>
         )}
         {print.show_qr_code && (
@@ -290,24 +293,24 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
 
   const itemRows = sale.items.map((item, index) => (
     <tr key={index} style={{ verticalAlign: 'top' }}>
-      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', wordBreak: 'break-word' }}>
+      <td style={{ padding: '4px 6px', borderBottom: '1px solid #000', wordBreak: 'break-word' }}>
         <div style={{ fontWeight: 'bold' }}>{collapseRepeatedBrand(item.name)}</div>
         {print.show_imei_and_serial && (
-          <div style={{ fontSize: fontSize - 1 }}>
+          <div style={{ fontSize: detailSize }}>
             {item.type === 'serialized' ? `IMEI/SN: ${item.serial_or_sku}` : `SKU: ${item.serial_or_sku}`}
           </div>
         )}
         {print.show_warranty_terms && item.type === 'serialized' && item.warranty_months != null && item.warranty_months > 0 && (
-          <div style={{ fontSize: fontSize - 1 }}>
+          <div style={{ fontSize: detailSize }}>
             Warranty until: {formatDate(warrantyExpiry(sale.created_at, item.warranty_months))}
           </div>
         )}
       </td>
-      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', textAlign: 'center' }}>{item.qty}</td>
-      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap' }}>
+      <td style={{ padding: '4px 6px', borderBottom: '1px solid #000', textAlign: 'center' }}>{item.qty}</td>
+      <td style={{ padding: '4px 6px', borderBottom: '1px solid #000', textAlign: 'right', whiteSpace: 'nowrap' }}>
         {formatCurrency(item.unit_price, money)}
       </td>
-      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap' }}>
+      <td style={{ padding: '4px 6px', borderBottom: '1px solid #000', textAlign: 'right', whiteSpace: 'nowrap' }}>
         {formatCurrency(item.unit_price * item.qty, money)}
       </td>
     </tr>
@@ -407,7 +410,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             )}
           {sale.dispatch_fee ? line('Dispatch fee', formatCurrency(sale.dispatch_fee, money)) : null}
           <div style={{ borderTop: `1px solid ${accent}`, margin: '4px 0' }} />
-          {line('TOTAL', formatCurrency(sale.total, money), true, fontSize + 3)}
+          {line('TOTAL', formatCurrency(sale.total, money), true, fontSize + 2)}
         </div>
       </div>
 
@@ -422,7 +425,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
       </div>
 
       {print.show_warranty_terms && warrantyText && (
-        <p style={{ marginTop: 14, fontSize: fontSize - 1 }}>{warrantyText}</p>
+        <p style={{ marginTop: 14, fontSize: detailSize }}>{warrantyText}</p>
       )}
 
       {/* Wraps rather than stretches: a wide bank column used to ride past the paper edge, which is
@@ -440,7 +443,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         }}
       >
         {showBank && (
-          <div style={{ border: `1px solid ${accent}`, padding: '6px 8px', fontSize: fontSize - 1, minWidth: 190 }}>
+          <div style={{ border: `1px solid ${accent}`, padding: '6px 8px', fontSize: detailSize, minWidth: 190 }}>
             <div style={{ fontWeight: 'bold', borderBottom: `1px solid ${accent}`, marginBottom: 4, paddingBottom: 2 }}>
               Payment / Bank Details
             </div>
@@ -456,7 +459,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             ))}
           </div>
         )}
-        <div style={{ textAlign: 'center', fontSize: fontSize - 1 }}>
+        <div style={{ textAlign: 'center', fontSize: detailSize }}>
           {footerText && <div>{footerText}</div>}
           {showPowered && <div>Powered by UchPOS</div>}
           {(print.show_signature_line || hasAcceptance) && (
@@ -480,7 +483,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             </div>
           )}
         </div>
-        <div style={{ textAlign: 'center', fontSize: fontSize - 1 }}>
+        <div style={{ textAlign: 'center', fontSize: detailSize }}>
           {print.show_signature_line && (
             <div style={{ marginTop: 40 }}>
               <div style={{ width: 200, borderTop: `1px solid ${accent}`, paddingTop: 2 }}>Authorised by</div>
@@ -488,9 +491,13 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
           )}
           {print.show_qr_code && (
             <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <QRCodeSVG value={receiptRef} size={84} />
-              <div style={{ fontSize: 8.5 }}>{sale.receipt_no}</div>
-              <div style={{ fontSize: 8, marginTop: 2 }}>Scan QR to verify purchase &amp; warranty</div>
+              <QRCodeSVG
+                value={receiptRef}
+                size={RECEIPT_QR_SIZE_PX.invoice_a4}
+                marginSize={QR_QUIET_ZONE_MODULES}
+              />
+              <div style={{ fontSize: detailSize }}>{sale.receipt_no}</div>
+              <div style={{ fontSize: detailSize, marginTop: 2 }}>Scan QR to verify purchase &amp; warranty</div>
             </div>
           )}
         </div>

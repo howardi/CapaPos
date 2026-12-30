@@ -75,7 +75,7 @@ export function StoreHeader({
   const brand = (
     <>
       {logo}
-      <div style={{ fontWeight: 'bold', fontSize: isA4 ? fontSize + 5 : Math.round(fontSize * 1.25) }}>
+      <div style={{ fontWeight: 'bold', fontSize: isA4 ? fontSize + 7 : Math.round(fontSize * 1.25) }}>
         {store.store_name}
       </div>
       {!isA4 && subheading && <div style={{ fontWeight: 'bold', fontSize: contactSize }}>{subheading}</div>}
@@ -89,7 +89,7 @@ export function StoreHeader({
 
   const brandText = (
     <>
-      <div style={{ fontWeight: 'bold', fontSize: isA4 ? fontSize + 5 : Math.round(fontSize * 1.25) }}>
+      <div style={{ fontWeight: 'bold', fontSize: isA4 ? fontSize + 7 : Math.round(fontSize * 1.25) }}>
         {store.store_name}
       </div>
       {!isA4 && subheading && <div style={{ fontWeight: 'bold', fontSize: contactSize }}>{subheading}</div>}

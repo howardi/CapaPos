@@ -22,3 +22,22 @@ export function publicPortalOrigin(origin: string): string {
 export function verifyUrl(receiptNo: string, origin: string): string {
   return `${publicPortalOrigin(origin)}/#/verify/${encodeURIComponent(receiptNo)}`;
 }
+
+/**
+ * Quiet zone in modules, the white border ISO/IEC 18004 asks for around every symbol. qrcode.react draws
+ * it *inside* the requested size rather than adding to it, and a code printed edge-to-edge on glossy
+ * thermal stock is the classic reason a phone camera will not lock on.
+ */
+export const QR_QUIET_ZONE_MODULES = 4;
+
+/**
+ * QR edge length in CSS px, per paper size, sized from the payload above: a ~59-character verify URL is
+ * version 4 (33 modules), 41 across once the quiet zone is counted, so even the smallest value here keeps
+ * more than 2.5 px per module — roughly 6 printer dots on a 203dpi head, which is where thermal scanning
+ * becomes reliable.
+ */
+export const RECEIPT_QR_SIZE_PX = {
+  thermal_58mm: 112,
+  thermal_80mm: 132,
+  invoice_a4: 150,
+} as const;

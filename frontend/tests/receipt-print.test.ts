@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { collapseRepeatedBrand, joinBrandModel } from '../src/lib/deviceName';
-import { publicPortalOrigin, verifyUrl } from '../src/lib/portal';
+import { publicPortalOrigin, QR_QUIET_ZONE_MODULES, RECEIPT_QR_SIZE_PX, verifyUrl } from '../src/lib/portal';
 import { formatMoney } from '../src/lib/utils';
 import { currencySymbol, formatCurrency } from '../src/utils/currency';
 
@@ -38,6 +38,10 @@ describe('joinBrandModel', () => {
 describe('collapseRepeatedBrand', () => {
   it('repairs the doubled names already stored on old sale lines', () => {
     expect(collapseRepeatedBrand('Samsung Samsung Galaxy S22 Ultra 256GB')).toBe('Samsung Galaxy S22 Ultra 256GB');
+    // The name as it is actually stored on the live sale, colour suffix and all.
+    expect(collapseRepeatedBrand('Samsung Samsung Galaxy S22 Ultra 256GB Burgundy')).toBe(
+      'Samsung Galaxy S22 Ultra 256GB Burgundy',
+    );
     expect(collapseRepeatedBrand('Infinix Zero Infinix Zero 8 128GB')).toBe('Infinix Zero 8 128GB');
   });
 
@@ -126,3 +130,44 @@ describe('verifyUrl', () => {
     );
   });
 });
+
+/** Byte-mode capacity at error-correction level L, by QR version — the table qrcode.react encodes against. */
+const LEVEL_L_BYTES = [17, 32, 53, 78, 106, 134, 154, 192, 230];
+
+function modulesFor(payload: string): number {
+  const version = LEVEL_L_BYTES.findIndex((capacity) => payload.length <= capacity);
+  if (version === -1) throw new Error(`payload too long for the table: ${payload.length}`);
+  return 21 + version * 4;
+}
+
+describe('receipt QR geometry', () => {
+  const receiptNo = 'RCP-MAIN-20261230-YD29QQ';
+  const payload = verifyUrl(receiptNo, 'http://localhost:5173');
+
+  it('never encodes the bare receipt number', () => {
+    expect(payload).not.toBe(receiptNo);
+    expect(payload.startsWith('https://uchpos.vercel.app/#/verify/')).toBe(true);
+  });
+
+  it('leaves a quiet zone of at least two modules on every side', () => {
+    expect(QR_QUIET_ZONE_MODULES).toBeGreaterThanOrEqual(2);
+  });
+
+  // A code that is technically correct but 1.4px per module is the one a customer blames the store for.
+  it.each(Object.entries(RECEIPT_QR_SIZE_PX))(
+    'keeps at least 2.5px per module on %s',
+    (format, size) => {
+      const cells = modulesFor(payload) + QR_QUIET_ZONE_MODULES * 2;
+      expect(size / cells).toBeGreaterThanOrEqual(2.5);
+      expect(size).toBeGreaterThan(0);
+      expect(format).toMatch(/^thermal_58mm|thermal_80mm|invoice_a4$/);
+    },
+  );
+
+  it('still clears 2.5px per module for a longer branch code', () => {
+    const long = verifyUrl('RCP-MAINLAND-EAST-20261230-ABCDEFGH', 'https://uchpos.vercel.app');
+    const cells = modulesFor(long) + QR_QUIET_ZONE_MODULES * 2;
+    expect(RECEIPT_QR_SIZE_PX.thermal_58mm / cells).toBeGreaterThanOrEqual(2.5);
+  });
+});
+
