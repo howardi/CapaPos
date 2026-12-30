@@ -46,20 +46,20 @@ export const ROW_MODES: { value: RowMode; label: string; blurb: string }[] = [
 
 /**
  * What a sheet branch name that is not this till means. A till only ever stocks its own branch, so the
- * fallback reads the label as noise rather than inventing a branch nobody created.
+ * default reads the label as noise and files it here rather than inventing a branch nobody created.
  */
-export type BranchMode = 'strict' | 'current';
+export type BranchMode = 'current' | 'strict';
 
 export const BRANCH_MODES: { value: BranchMode; label: string; blurb: string }[] = [
-  {
-    value: 'strict',
-    label: 'Use whatever the sheet says (strict)',
-    blurb: 'A row naming another branch is rejected so the mistake gets fixed in the sheet.',
-  },
   {
     value: 'current',
     label: 'Assign unmatched branches to this branch',
     blurb: 'A row naming another branch is imported here and flagged in amber instead of rejected.',
+  },
+  {
+    value: 'strict',
+    label: 'Use whatever the sheet says (strict)',
+    blurb: 'A row naming another branch is rejected so the mistake gets fixed in the sheet.',
   },
 ];
 
@@ -652,7 +652,7 @@ export interface ImportOptions {
   category?: string;
   /** Inventory sheets only: type every row from its identifiers, or force one side. */
   rowMode?: RowMode;
-  /** Rows naming a branch other than this till: reject them, or bring them into this branch. */
+  /** Rows naming a branch other than this till: bring them into this branch (the default), or reject them. */
   branchMode?: BranchMode;
 }
 
@@ -710,12 +710,12 @@ export function buildRows(
   const inFile = new Set<string>();
   const branchName = corpus.branchName ?? '';
   /**
-   * A till only stocks its own branch, so an unmatched sheet name is either a mistake to fix in the
-   * sheet or a column to ignore — never a branch to invent.
+   * A till only stocks its own branch, so an unmatched sheet name is either a column to ignore or a
+   * label to file under this till — never a branch to invent. Strict is the choice that says stop.
    */
   const branchFlag = (name: string): { error?: string; warning?: string } => {
     if (!name || !branchName || name.toLowerCase() === branchName.toLowerCase()) return {};
-    return (options.branchMode ?? 'strict') === 'strict'
+    return (options.branchMode ?? 'current') === 'strict'
       ? { error: `Branch mismatch: ${name}` }
       : { warning: `Sheet branch "${name}" — saved to ${branchName}` };
   };

@@ -88,7 +88,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
   const [mapping, setMapping] = useState<Record<string, number>>({});
   const [targetCategory, setTargetCategory] = useState('');
   const [rowMode, setRowMode] = useState<RowMode>('auto');
-  const [branchMode, setBranchMode] = useState<BranchMode>('strict');
+  const [branchMode, setBranchMode] = useState<BranchMode>('current');
   const [mode, setMode] = useState<ImportMode>('skip');
   const [sheetUrl, setSheetUrl] = useState('');
   const [pasteText, setPasteText] = useState('');
@@ -175,7 +175,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
     setMapping({});
     setTargetCategory('');
     setRowMode('auto');
-    setBranchMode('strict');
+    setBranchMode('current');
     setAllSheets(false);
     setResult(null);
     setError('');

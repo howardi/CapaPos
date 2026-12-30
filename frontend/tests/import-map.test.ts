@@ -864,12 +864,22 @@ describe('branch mismatch handling', () => {
     expect(rows.some((r) => r.branchRedirect)).toBe(false);
   });
 
-  it('rejects every row naming another branch while strict', () => {
-    const rows = branchSheet(OFF_BRANCH_ROWS);
+  it('rejects every row naming another branch only when strict is picked', () => {
+    const rows = branchSheet(OFF_BRANCH_ROWS, { branchMode: 'strict' });
     expect(rows.map((r) => r.ok)).toEqual([false, false]);
     expect(rows[0].error).toBe('Branch mismatch: Port Harcourt Main');
     expect(rows[1].error).toBe('Branch mismatch: Port Harcourt Main');
     expect(rows[0].record).toBeUndefined();
+  });
+
+  it('stocks an unmatched branch here without anyone picking a mode', () => {
+    const rows = branchSheet(OFF_BRANCH_ROWS);
+    expect(rows.map((r) => r.ok)).toEqual([true, true]);
+    expect(rows.map((r) => r.branchRedirect)).toEqual([true, true]);
+    for (const row of rows) {
+      expect(row.warning).toContain('Sheet branch "Port Harcourt Main" — saved to Main');
+      expect(row.error).toBeUndefined();
+    }
   });
 
   it('stocks an unmatched branch here under a fallback, flagged not failed', () => {
@@ -901,7 +911,10 @@ describe('branch mismatch handling', () => {
     });
     expect(plans[0].rows.every((r) => r.ok && r.branchRedirect)).toBe(true);
 
-    const strict = planSheets([tab(branchHeaders, OFF_BRANCH_ROWS)], mainBranch, { fallbackKind: 'inventory' });
+    const strict = planSheets([tab(branchHeaders, OFF_BRANCH_ROWS)], mainBranch, {
+      fallbackKind: 'inventory',
+      branchMode: 'strict',
+    });
     expect(strict[0].rows.every((r) => !r.ok)).toBe(true);
   });
 
@@ -934,14 +947,14 @@ describe('branch mismatch across the paste path', () => {
   );
 
   it('blocks the whole sheet while strict', () => {
-    const plan = planSheets(pasted, mainBranch)[0];
+    const plan = planSheets(pasted, mainBranch, { branchMode: 'strict' })[0];
     expect(plan.kind).toBe('inventory');
     expect(plan.rows.map((r) => r.ok)).toEqual([false, false]);
     expect(plan.rows[0].error).toBe('Branch mismatch: Port Harcourt Main');
   });
 
-  it('delivers every row once the fallback is picked', () => {
-    const plan = planSheets(pasted, mainBranch, { branchMode: 'current' })[0];
+  it('delivers every row under the default branch mode', () => {
+    const plan = planSheets(pasted, mainBranch)[0];
     expect(plan.rows.every((r) => r.ok && r.branchRedirect)).toBe(true);
     expect(plan.rows.map((r) => r.rowType)).toEqual(['device', 'bulk']);
     for (const row of plan.rows) {
