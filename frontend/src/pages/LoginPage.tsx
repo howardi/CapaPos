@@ -186,7 +186,9 @@ export function LoginPage() {
     <div className="flex min-h-screen items-center justify-center bg-navy-950 p-4">
       <div className="w-full max-w-md">
         <div className="mb-6 flex items-center justify-center gap-3">
-          <BrandLogo variant="full" subtitle="Offline-first inventory & POS" />
+          <Link to="/" aria-label="Go to UchPOS home" className="transition-opacity hover:opacity-80">
+            <BrandLogo variant="full" subtitle="Offline-first inventory & POS" />
+          </Link>
         </div>
 
         {!online && (
