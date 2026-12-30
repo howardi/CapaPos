@@ -8,6 +8,7 @@ from ..db import get_db
 from ..models import LoginRequest, ProfileUpdate, RefreshRequest, RegisterRequest
 from ..plans import FOUNDING_BETA_TRIAL_DAYS
 from ..security import (
+    auth_version,
     clear_failed_attempts,
     client_ip,
     create_refresh_token,
@@ -85,6 +86,29 @@ def _offline_user(user: dict[str, Any]) -> dict[str, Any]:
         "is_super_admin": user_is_super_admin(user),
         "pin_salt": user.get("pin_salt", ""),
         "pin_hash": user.get("pin_hash", ""),
+        "pin_updated_at": user.get("pin_updated_at", ""),
+        "active": True,
+        "updated_at": user.get("updated_at", ""),
+    }
+
+
+def _revoked_user(user: dict[str, Any]) -> dict[str, Any]:
+    """A staff row sent so a till can *remove* someone, never to unlock with.
+
+    The roster is what keeps an offline pad usable, so a disabled or removed account has to be
+    named here with its PIN material stripped — silence would leave the old hash on the device.
+    """
+    return {
+        "id": user["_id"],
+        "username": user["username"],
+        "display_name": user.get("display_name", user["username"]),
+        "role": user["role"],
+        "tenant_id": user.get("tenant_id") or "",
+        "branch_id": user.get("branch_id") or "MAIN",
+        "pin_salt": "",
+        "pin_hash": "",
+        "active": False,
+        "deleted": bool(user.get("deleted")),
         "updated_at": user.get("updated_at", ""),
     }
 
@@ -130,8 +154,10 @@ async def _login_payload(db, user: dict[str, Any]) -> dict[str, Any]:
     tenant_id = user.get("tenant_id") or ""
     offline_users = []
     if tenant_id:
-        async for u in db.users.find({"tenant_id": tenant_id, "active": {"$ne": False}}):
-            if u.get("pin_hash"):
+        async for u in db.users.find({"tenant_id": tenant_id}):
+            if not u.get("active", True) or u.get("deleted"):
+                offline_users.append(_revoked_user(u))
+            elif u.get("pin_hash"):
                 offline_users.append(_offline_user(u))
     if not any(u["id"] == user["_id"] for u in offline_users):
         offline_users.append(_offline_user(user))
@@ -205,12 +231,17 @@ async def refresh(body: RefreshRequest) -> dict[str, Any]:
     its access token expired, instead of dumping the operator back at a login wall.
     """
     db = get_db()
-    user_id = read_refresh_token(body.refresh_token)
+    user_id, token_av = read_refresh_token(body.refresh_token)
     user = await db.users.find_one({"_id": user_id})
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User no longer exists")
     if not user.get("active", True):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated")
+    if token_av != auth_version(user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This session was ended. Sign in again.",
+        )
     return await _login_payload(db, user)
 
 

@@ -83,7 +83,9 @@ async def _usage_counts(db, tenant_id: str) -> dict[str, int]:
     would consume this store's seats."""
     return {
         "branches": await db.settings.count_documents({"tenant_id": tenant_id}),
-        "users": await db.users.count_documents({"tenant_id": tenant_id}),
+        # Tombstones keep their doc so receipts can name an author forever; a removed staff account
+        # must hand its seat back, or a store could never replace the person it let go.
+        "users": await db.users.count_documents({"tenant_id": tenant_id, "deleted": {"$ne": True}}),
     }
 
 

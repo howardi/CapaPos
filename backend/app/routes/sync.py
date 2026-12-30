@@ -1626,6 +1626,7 @@ async def sync_pull(
         cash_drawer_shifts,
         warranty_claims,
         riders,
+        raw_users,
     ) = await asyncio.gather(
         _fetch("products"),
         _fetch("serialized_units"),
@@ -1646,10 +1647,24 @@ async def sync_pull(
         _fetch("cash_drawer_shifts"),
         _fetch("warranty_claims"),
         _fetch("riders"),
+        # Pulled for every role, because every role's till has to learn who to stop unlocking. What
+        # leaves the process is projected per role below — a cashier sees ids and flags, no roster.
+        _fetch("users"),
     )
 
     if user["role"] == "cashier":
-        users_out: list[dict[str, Any]] = []
+        # A cashier's till still has to learn who to stop unlocking, so it receives the suspended
+        # rows and nothing else — an id with its flags, never the roster or any PIN material.
+        users_out = [
+            {
+                "id": u.get("id") or "",
+                "active": False,
+                "deleted": bool(u.get("deleted")),
+                "updated_at": u.get("updated_at") or "",
+            }
+            for u in raw_users
+            if not u.get("active", True) or u.get("deleted")
+        ]
         audit_out: list[dict[str, Any]] = []
         products = [_strip_for_cashier(p) for p in products]
         serialized_units = [_strip_for_cashier(u) for u in serialized_units]
@@ -1666,7 +1681,7 @@ async def sync_pull(
         expenses = []
         cash_drawer_shifts = [s for s in cash_drawer_shifts if s.get("staff_id") == user.get("id")]
     else:
-        raw_users, audit_out = await asyncio.gather(_fetch("users"), _fetch("audit_logs"))
+        audit_out = await _fetch("audit_logs")
         users_out = [
             {
                 "id": u.get("id") or "",
@@ -1674,6 +1689,9 @@ async def sync_pull(
                 "display_name": u.get("display_name") or "",
                 "role": u.get("role") or "cashier",
                 "active": bool(u.get("active", True)),
+                "deleted": bool(u.get("deleted")),
+                # No hash rides here, only the stamp that lets a till notice its cached PIN is stale.
+                "pin_updated_at": u.get("pin_updated_at", ""),
                 "updated_at": u.get("updated_at") or "",
             }
             for u in raw_users

@@ -227,6 +227,26 @@ export const api = {
     return request('/api/auth/users');
   },
 
+  /** Owner only. Resetting a password ends every session signed in with the old one. */
+  resetUserPassword(id: string, password: string): Promise<unknown> {
+    return request(`/api/auth/users/${id}/password`, { method: 'PATCH', body: JSON.stringify({ password }) });
+  },
+
+  /** Owner only. Till screens learn the PIN changed from a stamp, never from the new hash. */
+  resetUserPin(id: string, pin: string): Promise<unknown> {
+    return request(`/api/auth/users/${id}/pin`, { method: 'PATCH', body: JSON.stringify({ pin }) });
+  },
+
+  /** Owner only. Suspension blocks online sign-in and offline PIN unlock alike. */
+  setUserStatus(id: string, active: boolean): Promise<unknown> {
+    return request(`/api/auth/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ active }) });
+  },
+
+  /** Owner only. Soft delete, so past receipts, shifts and audit rows keep their author's name. */
+  deleteUser(id: string): Promise<unknown> {
+    return request(`/api/auth/users/${id}`, { method: 'DELETE' });
+  },
+
   /**
    * Asks the server to confirm a named manager keyed their PIN for an override.
    *

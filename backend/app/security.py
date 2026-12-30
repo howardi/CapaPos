@@ -138,10 +138,19 @@ def is_valid_pin(pin: str) -> bool:
     return bool(PIN_RE.match(pin))
 
 
+def auth_version(user: dict[str, Any]) -> int:
+    """How many times this account's credentials were withdrawn.
+
+    A JWT stays valid until it expires, so an admin resetting a password has to be able to end the
+    sessions minted before it. Accounts predating this field simply count as version zero.
+    """
+    return int(user.get("auth_version") or 0)
+
+
 def create_token(user: dict[str, Any]) -> str:
     settings = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
-    payload = {"sub": user["id"], "role": user["role"], "exp": expires}
+    payload = {"sub": user["id"], "role": user["role"], "av": auth_version(user), "exp": expires}
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -154,12 +163,19 @@ def create_refresh_token(user: dict[str, Any]) -> tuple[str, str]:
     """
     settings = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_expire_days)
-    payload = {"sub": user["id"], "role": user["role"], "type": "refresh", "exp": expires}
+    payload = {
+        "sub": user["id"],
+        "role": user["role"],
+        "type": "refresh",
+        "av": auth_version(user),
+        "exp": expires,
+    }
     token = jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
     return token, expires.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def read_refresh_token(token: str) -> str:
+def read_refresh_token(token: str) -> tuple[str, int]:
+    """Who this refresh token belongs to, and the credential version it was minted against."""
     settings = get_settings()
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
@@ -167,7 +183,7 @@ def read_refresh_token(token: str) -> str:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token expired")
     if payload.get("type") != "refresh":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not a refresh token")
-    return str(payload.get("sub") or "")
+    return str(payload.get("sub") or ""), int(payload.get("av") or 0)
 
 
 async def current_user(
@@ -190,6 +206,13 @@ async def current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User no longer exists")
     if not user.get("active", True):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated")
+    if int(payload.get("av") or 0) != auth_version(user):
+        # A password reset or removal withdraws every session minted before it, so a stolen or
+        # forgotten tablet cannot keep trading on a token issued to the old credentials.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This session was ended. Sign in again.",
+        )
     return user
 
 

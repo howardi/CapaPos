@@ -6,6 +6,7 @@ import type { SettingsStatus } from '../lib/onboarding';
 import { currentAppPath } from '../lib/authReturn';
 import { capturePosCart } from '../lib/posSnapshot';
 import { loginCursor } from '../lib/syncCursor';
+import { isRosterVisible } from '../lib/staffRoster';
 import {
   cacheAuthProfile,
   db,
@@ -273,6 +274,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       branch_id: me.branch_id ?? previous?.branch_id ?? 'MAIN',
       pin_salt: local?.pin_salt ?? previous?.pin_salt ?? '',
       pin_hash: local?.pin_hash ?? previous?.pin_hash ?? '',
+      pin_updated_at: local?.pin_updated_at ?? previous?.pin_updated_at ?? '',
       verifier_salt: verifier.salt,
       verifier_hash: verifier.hash,
       pbkdf2_iterations: verifier.iterations,
@@ -367,7 +369,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         (await db.users_offline.get(key)) ??
         (await db.users_offline.filter((u) => u.username.toLowerCase() === key.toLowerCase()).first());
       if (!legacy?.pin_hash) {
-        throw new Error('No offline profile for this user on this device. Log in online here once.');
+        throw new Error(
+          isRosterVisible(legacy ?? {})
+            ? 'No offline profile for this user on this device. Log in online here once.'
+            : 'This account is no longer active, so this till will not unlock it.',
+        );
       }
       if (!(await pinHashMatches(pin, legacy.pin_salt, legacy.pin_hash))) {
         throw new Error('Incorrect PIN');

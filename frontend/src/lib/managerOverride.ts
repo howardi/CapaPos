@@ -1,5 +1,6 @@
 import { api, ApiError } from '../services/api';
 import type { ManagerApproval, OfflineUser, Role } from './types';
+import { isRosterVisible } from './staffRoster';
 import { pinHashMatches } from './utils';
 
 /** The only two roles whose PIN may clear an override. A cashier can never approve their own sale. */
@@ -41,7 +42,7 @@ export function overrideTrail(input: {
 
 /** Cached profiles on this device that could plausibly approve — the ones worth showing in a picker. */
 export function approvableManagers(users: OfflineUser[]): OfflineUser[] {
-  return users.filter((user) => isApprover(user.role) && !!user.pin_hash);
+  return users.filter((user) => isApprover(user.role) && !!user.pin_hash && isRosterVisible(user));
 }
 
 /**
@@ -55,7 +56,9 @@ export async function verifyOfflineApproval(
   pin: string,
 ): Promise<ManagerApproval | null> {
   const manager = users.find((user) => user.id === managerId);
-  if (!manager || !isApprover(manager.role) || !manager.pin_hash) return null;
+  // The roster flag is the local echo of an owner suspending someone; the server refuses a
+  // suspended manager outright, so an offline till may not be more generous than it.
+  if (!manager || !isRosterVisible(manager) || !isApprover(manager.role) || !manager.pin_hash) return null;
   if (!(await pinHashMatches(pin, manager.pin_salt, manager.pin_hash))) return null;
   return {
     managerId: manager.id,

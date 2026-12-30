@@ -847,6 +847,12 @@ export interface OfflineUser {
   avatar_url?: string;
   pin_salt: string;
   pin_hash: string;
+  /** When the staff member's PIN was last reset server-side, so a till can spot its own copy is stale. */
+  pin_updated_at?: string;
+  /** False once an owner suspends the account; a suspended row must leave the unlock roster. */
+  active?: boolean;
+  /** True once an owner deletes the account. Historical records keep the name, the till forgets the person. */
+  deleted?: boolean;
   updated_at: string;
 }
 
@@ -1029,6 +1035,8 @@ export interface AuthCacheEntry {
   branch_id: string;
   pin_salt: string;
   pin_hash: string;
+  /** Mirrors the roster stamp: older than the server's copy means this PIN hash is spent. */
+  pin_updated_at?: string;
   verifier_salt: string;
   verifier_hash: string;
   pbkdf2_iterations: number;

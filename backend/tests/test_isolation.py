@@ -503,6 +503,278 @@ async def run() -> int:
         check("no foreign PIN hash is exposed at login", all(u["username"] not in offline_names for u in a_staff))
         check("login returns B's settings, not A's", login_b.json()["settings"]["store_name"] == "Bravo Electronics")
 
+        # ---------- owner-only staff management ----------
+        # Password resets, PIN resets, suspensions and removals each hand over or withdraw a real
+        # person's keys, so they must answer 403 to the staff they are about and 404 to a stranger
+        # store. Charlie is a third tenant on purpose: these cases really do suspend and delete
+        # accounts, and Alpha's staff roster — which later sections count and log into — stays intact.
+        from fastapi import HTTPException  # noqa: PLC0415
+        from app.security import verify_pin as pin_matches  # noqa: PLC0415
+        from app.routes.users import _guard_last_owner  # noqa: PLC0415
+
+        char = await register_store(client, "Charlie", "1357")
+        tenant_c = (await db.users.find_one({"_id": char["user"]["id"]}))["tenant_id"]
+        owner_c = char["user"]["id"]
+        client_c = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {char['access_token']}"},
+        )
+        mgr_new = await client_c.post("/api/auth/users", json={
+            "username": f"iso-charlie-mgr-{uuid.uuid4().hex[:8]}",
+            "display_name": "Charlie Manager", "role": "store_manager",
+            "password": "MgrPass123", "pin": "2468",
+        })
+        cash_new = await client_c.post("/api/auth/users", json={
+            "username": f"iso-charlie-cash-{uuid.uuid4().hex[:8]}",
+            "display_name": "Charlie Cashier", "role": "cashier",
+            "password": "CashPass123", "pin": "1122",
+        })
+        check("Charlie can hire a manager and a cashier",
+              mgr_new.status_code == 201 and cash_new.status_code == 201,
+              f"{mgr_new.status_code}/{cash_new.status_code}")
+        mgr_id, mgr_name = mgr_new.json()["id"], mgr_new.json()["username"]
+        cash_id, cash_name = cash_new.json()["id"], cash_new.json()["username"]
+        mgr_login = await client.post("/api/auth/login", json={"username": mgr_name, "password": "MgrPass123"})
+        cash_login = await client.post("/api/auth/login", json={"username": cash_name, "password": "CashPass123"})
+        check("both new staff sign in", mgr_login.status_code == 200 and cash_login.status_code == 200,
+              f"{mgr_login.status_code}/{cash_login.status_code}")
+        client_mgr_c = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {mgr_login.json()['access_token']}"},
+        )
+        client_cash_c = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {cash_login.json()['access_token']}"},
+        )
+
+        for who, actor in (("cashier", client_cash_c), ("store manager", client_mgr_c)):
+            pw = await actor.patch(f"/api/auth/users/{cash_id}/password", json={"password": "Hijacked123"})
+            check(f"a {who} cannot reset a colleague's password", pw.status_code == 403, str(pw.status_code))
+            pn = await actor.patch(f"/api/auth/users/{cash_id}/pin", json={"pin": "0000"})
+            check(f"a {who} cannot reset a colleague's PIN", pn.status_code == 403, str(pn.status_code))
+            st = await actor.patch(f"/api/auth/users/{cash_id}/status", json={"active": False})
+            check(f"a {who} cannot suspend a colleague", st.status_code == 403, str(st.status_code))
+            rm = await actor.delete(f"/api/auth/users/{cash_id}")
+            check(f"a {who} cannot remove a colleague", rm.status_code == 403, str(rm.status_code))
+            up = await actor.patch(f"/api/auth/users/{cash_id}", json={"role": "owner_admin"})
+            check(f"a {who} cannot promote themselves to owner", up.status_code == 403, str(up.status_code))
+            ls = await actor.get("/api/auth/users")
+            check(f"a {who} cannot read the staff roster", ls.status_code == 403, str(ls.status_code))
+            hire = await actor.post("/api/auth/users", json={
+                "username": uid("iso-charlie-ghost"), "display_name": "Ghost", "role": "cashier",
+                "password": "GhostPass123", "pin": "8080",
+            })
+            check(f"a {who} cannot hire staff", hire.status_code == 403, str(hire.status_code))
+        untouched = await db.users.find_one({"_id": cash_id})
+        check("none of those calls changed the cashier",
+              untouched["active"] is True and not untouched.get("deleted") and untouched["role"] == "cashier",
+              str({k: untouched.get(k) for k in ("active", "deleted", "role")}))
+        check("no ghost account was created",
+              await db.users.count_documents({"display_name": "Ghost"}) == 0)
+
+        # ---------- another store cannot manage these accounts ----------
+        foreign_before = await db.users.find_one({"_id": cash_id})
+        x_pw = await client_a.patch(f"/api/auth/users/{cash_id}/password", json={"password": "Stolen123"})
+        check("A cannot reset a password in Charlie's store", x_pw.status_code == 404, str(x_pw.status_code))
+        x_pn = await client_a.patch(f"/api/auth/users/{cash_id}/pin", json={"pin": "9999"})
+        check("A cannot reset a PIN in Charlie's store", x_pn.status_code == 404, str(x_pn.status_code))
+        x_st = await client_a.patch(f"/api/auth/users/{cash_id}/status", json={"active": False})
+        check("A cannot suspend Charlie's staff", x_st.status_code == 404, str(x_st.status_code))
+        x_rm = await client_a.delete(f"/api/auth/users/{cash_id}")
+        check("A cannot remove Charlie's staff", x_rm.status_code == 404, str(x_rm.status_code))
+        x_up = await client_a.patch(f"/api/auth/users/{mgr_id}", json={"role": "cashier"})
+        check("A cannot re-role Charlie's manager", x_up.status_code == 404, str(x_up.status_code))
+        after_x = await db.users.find_one({"_id": cash_id})
+        check("the foreign account kept its PIN hash",
+              after_x["pin_hash"] == foreign_before["pin_hash"] and after_x["pin_salt"] == foreign_before["pin_salt"])
+        check("the foreign account kept its password",
+              verify_password("CashPass123", after_x["password_hash"]))
+        check("the foreign account is neither suspended nor tombstoned",
+              after_x["active"] is True and not after_x.get("deleted"))
+        alpha_cash = await db.users.find_one({"tenant_id": tenant_a, "role": "cashier"})
+        rev = await client_c.delete(f"/api/auth/users/{alpha_cash['_id']}")
+        check("Charlie cannot remove a stranger store's cashier", rev.status_code == 404, str(rev.status_code))
+        check("the stranger cashier is intact",
+              (await db.users.find_one({"_id": alpha_cash["_id"]}))["active"] is True)
+        list_c = (await client_c.get("/api/auth/users")).json()
+        check("Charlie's roster holds only Charlie's staff",
+              {u["id"] for u in list_c} == {owner_c, mgr_id, cash_id}, str(list_c))
+        check("the roster read carries no PIN hash", all("pin_hash" not in u for u in list_c), str(list_c)[:200])
+
+        # ---------- resetting a password ends the sessions it was issued to ----------
+        cash_before = await db.users.find_one({"_id": cash_id})
+        reset_pw = await client_c.patch(f"/api/auth/users/{cash_id}/password", json={"password": "FreshPass456"})
+        check("the owner can set a new password", reset_pw.status_code == 200, str(reset_pw.json()))
+        check("the reset answer names the account", reset_pw.json()["ok"] is True
+              and reset_pw.json()["user"]["id"] == cash_id, str(reset_pw.json())[:200])
+        check("the reset answer ships no PIN material",
+              "pin_hash" not in str(reset_pw.json()) and "password" not in str(reset_pw.json()),
+              str(reset_pw.json())[:200])
+        me_old = await client_cash_c.get("/api/auth/me")
+        check("a password reset ends the running session", me_old.status_code == 401, str(me_old.status_code))
+        ref_old = await client.post("/api/auth/refresh", json={"refresh_token": cash_login.json()["refresh_token"]})
+        check("a password retires the refresh token with it", ref_old.status_code == 401, str(ref_old.status_code))
+        old_login = await client.post("/api/auth/login", json={"username": cash_name, "password": "CashPass123"})
+        check("the replaced password no longer signs in", old_login.status_code == 401, str(old_login.status_code))
+        new_login = await client.post("/api/auth/login", json={"username": cash_name, "password": "FreshPass456"})
+        check("the new password signs in", new_login.status_code == 200, str(new_login.status_code))
+        client_cash2 = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {new_login.json()['access_token']}"},
+        )
+        check("the reset left the PIN alone",
+              (await db.users.find_one({"_id": cash_id}))["pin_hash"] == cash_before["pin_hash"])
+        check("the reset stamped the account",
+              (await db.users.find_one({"_id": cash_id}))["auth_version"] == 1,
+              str((await db.users.find_one({"_id": cash_id})).get("auth_version")))
+
+        # ---------- resetting a PIN is announced, never shipped ----------
+        reset_pin = await client_c.patch(f"/api/auth/users/{cash_id}/pin", json={"pin": "334455"})
+        check("the owner can re-key a till PIN", reset_pin.status_code == 200, str(reset_pin.json()))
+        check("the PIN reset answer ships no hash", "pin_hash" not in str(reset_pin.json()), str(reset_pin.json())[:200])
+        pin_doc = await db.users.find_one({"_id": cash_id})
+        check("the new PIN is what the stored hash accepts",
+              pin_matches("334455", pin_doc["pin_salt"], pin_doc["pin_hash"]))
+        check("the replaced PIN no longer matches",
+              not pin_matches("1122", pin_doc["pin_salt"], pin_doc["pin_hash"]))
+        check("the PIN reset is stamped so tills can notice",
+              pin_doc["pin_updated_at"] > cash_before["pin_updated_at"],
+              f"{cash_before['pin_updated_at']} -> {pin_doc['pin_updated_at']}")
+        short_pin = await client_c.patch(f"/api/auth/users/{cash_id}/pin", json={"pin": "12"})
+        check("a 2-digit PIN is refused", short_pin.status_code == 422, str(short_pin.status_code))
+        long_pin = await client_c.patch(f"/api/auth/users/{cash_id}/pin", json={"pin": "1234567"})
+        check("a 7-digit PIN is refused", long_pin.status_code == 422, str(long_pin.status_code))
+        check("a refused PIN left the good one in place",
+              (await db.users.find_one({"_id": cash_id}))["pin_updated_at"] == pin_doc["pin_updated_at"])
+        pull_c = await pull(client_c)
+        own_row = next((u for u in pull_c["users"] if u["id"] == cash_id), None)
+        check("the owner's pull hands the staff roster to tills", own_row is not None, str(pull_c["users"])[:200])
+        check("the pull announces the PIN reset",
+              own_row is not None and own_row.get("pin_updated_at") == pin_doc["pin_updated_at"], str(own_row))
+        check("the pull carries no PIN hash",
+              own_row is not None and "pin_hash" not in own_row and not own_row.get("pin_salt"), str(own_row))
+
+        # ---------- suspending blocks online sign-in, offline unlock and live tokens ----------
+        mgr_before = await db.users.find_one({"_id": mgr_id})
+        susp = await client_c.patch(f"/api/auth/users/{mgr_id}/status", json={"active": False})
+        check("the owner can suspend a manager", susp.status_code == 200, str(susp.json()))
+        check("the suspension is reported back", susp.json()["user"]["active"] is False, str(susp.json())[:200])
+        live_mgr = await client_mgr_c.get("/api/auth/me")
+        check("a suspended account's live token stops working", live_mgr.status_code in (401, 403), str(live_mgr.status_code))
+        mgr_relogin = await client.post("/api/auth/login", json={"username": mgr_name, "password": "MgrPass123"})
+        check("a suspended account cannot sign in online", mgr_relogin.status_code == 403, str(mgr_relogin.status_code))
+        char_relogin = await client.post("/api/auth/login", json={"username": char["user"]["username"], "password": char["password"]})
+        check("the owner signs in after suspending staff", char_relogin.status_code == 200, str(char_relogin.status_code))
+        revoked = next((u for u in char_relogin.json()["offline_users"] if u["id"] == mgr_id), None)
+        check("login names the suspended manager in the offline payload", revoked is not None,
+              str([u["id"] for u in char_relogin.json()["offline_users"]]))
+        check("the revoked offline row hands back no PIN material",
+              revoked is not None and revoked["pin_hash"] == "" and revoked["pin_salt"] == ""
+              and revoked["active"] is False, str(revoked))
+        pull_c2 = await pull(client_c)
+        susp_row = next((u for u in pull_c2["users"] if u["id"] == mgr_id), None)
+        check("the pull marks the manager inactive", susp_row is not None and susp_row["active"] is False, str(susp_row))
+        susp_pull_cash = await pull(client_cash2)
+        flags_row = next((u for u in susp_pull_cash["users"] if u["id"] == mgr_id), None)
+        check("a cashier's pull learns who to stop unlocking",
+              flags_row is not None and flags_row["active"] is False, str(susp_pull_cash["users"]))
+        check("a cashier gets flags only, never the roster",
+              flags_row is not None and "display_name" not in flags_row and "username" not in flags_row
+              and all(u["id"] != owner_c for u in susp_pull_cash["users"]), str(susp_pull_cash["users"]))
+        restore = await client_c.patch(f"/api/auth/users/{mgr_id}/status", json={"active": True})
+        check("the owner can lift a suspension", restore.status_code == 200 and restore.json()["user"]["active"] is True,
+              str(restore.json())[:200])
+        mgr_back = await client.post("/api/auth/login", json={"username": mgr_name, "password": "MgrPass123"})
+        check("the restored manager signs in again", mgr_back.status_code == 200, str(mgr_back.status_code))
+        check("suspending never touched the manager's credentials",
+              (await db.users.find_one({"_id": mgr_id}))["pin_hash"] == mgr_before["pin_hash"]
+              and (await db.users.find_one({"_id": mgr_id}))["password_hash"] == mgr_before["password_hash"])
+
+        # ---------- removing a tombstones the account instead of erasing it ----------
+        remove = await client_c.delete(f"/api/auth/users/{cash_id}")
+        check("the owner can remove a staff account", remove.status_code == 200, str(remove.json()))
+        check("the removal ships no credentials", "pin_hash" not in str(remove.json()), str(remove.json())[:200])
+        tomb = await db.users.find_one({"_id": cash_id})
+        check("removal tombstones rather than deletes", tomb.get("deleted") is True and tomb["active"] is False,
+              str({k: tomb.get(k) for k in ("deleted", "active")}))
+        check("the tombstone keeps the name history needs", tomb["display_name"] == "Charlie Cashier")
+        check("a tombstone cannot be signed in with",
+              "password_hash" not in tomb and tomb.get("pin_hash", "") == "" and tomb.get("pin_salt", "") == "")
+        check("the tombstone records when", bool(tomb.get("deleted_at")), str(tomb.get("deleted_at")))
+        roster_after = (await client_c.get("/api/auth/users")).json()
+        check("a removed account leaves the staff roster", cash_id not in {u["id"] for u in roster_after}, str(roster_after))
+        check("the removed account's doc still exists for reports",
+              await db.users.count_documents({"_id": cash_id}) == 1)
+        re_login_dead = await client.post("/api/auth/login", json={"username": cash_name, "password": "FreshPass456"})
+        check("a removed account cannot sign in", re_login_dead.status_code in (401, 403), str(re_login_dead.status_code))
+        dead_call = await client_cash2.get("/api/auth/me")
+        check("a removed account's live token stops working", dead_call.status_code in (401, 403), str(dead_call.status_code))
+        again = await client_c.delete(f"/api/auth/users/{cash_id}")
+        check("removing an already removed account is a 404", again.status_code == 404, str(again.status_code))
+        pull_c3 = await pull(client_c)
+        tomb_row = next((u for u in pull_c3["users"] if u["id"] == cash_id), None)
+        check("the pull hands the tombstone to tills so they can strike the name", tomb_row is not None,
+              str([u["id"] for u in pull_c3["users"]]))
+        check("the tombstone row says deleted and carries no hash",
+              tomb_row is not None and tomb_row.get("deleted") is True and "pin_hash" not in tomb_row, str(tomb_row))
+
+        # ---------- an owner cannot write the store out of its own keys ----------
+        self_off = await client_c.patch(f"/api/auth/users/{owner_c}/status", json={"active": False})
+        check("an owner cannot disable their own account", self_off.status_code == 400, str(self_off.json()))
+        self_rm = await client_c.delete(f"/api/auth/users/{owner_c}")
+        check("an owner cannot remove their own account", self_rm.status_code == 400, str(self_rm.json()))
+        self_demote = await client_c.patch(f"/api/auth/users/{owner_c}", json={"role": "cashier"})
+        check("an owner cannot demote their own account", self_demote.status_code == 400, str(self_demote.json()))
+        check("every refusal left Charlie owned",
+              await db.users.count_documents({
+                  "tenant_id": tenant_c, "role": "owner_admin", "active": {"$ne": False}, "deleted": {"$ne": True},
+              }) == 1)
+        # The last-owner ceiling itself is unreachable over HTTP today — whoever gets past the role
+        # gate is an active owner, so they are always the survivor the guard counts. Pinned at the
+        # function level so the behaviour is already there the day another path can reach it.
+        sole_owner = await db.users.find_one({"_id": owner_c})
+        try:
+            await _guard_last_owner(db, tenant_c, sole_owner, "disabled")
+            check("the guard refuses to leave a store ownerless", False, "no 409 raised")
+        except HTTPException as exc:
+            check("the guard refuses to leave a store ownerless",
+                  exc.status_code == 409 and "last active owner" in str(exc.detail), str(exc.detail))
+        promote = await client_c.patch(f"/api/auth/users/{mgr_id}", json={"role": "owner_admin"})
+        check("an owner can promote a second admin first", promote.status_code == 200, str(promote.json())[:200])
+        check("with two owners the guard stands down",
+              await _guard_last_owner(db, tenant_c, sole_owner, "disabled") is None)
+        step_down = await client_c.patch(f"/api/auth/users/{mgr_id}", json={"role": "store_manager"})
+        check("the second owner may step down while one remains", step_down.status_code == 200, str(step_down.json())[:200])
+
+        # ---------- every key change is on the immutable trail ----------
+        trail = await db.audit_logs.find({"tenant_id": tenant_c}).to_list(300)
+        by_action: dict[str, list[dict[str, Any]]] = {}
+        for entry in trail:
+            by_action.setdefault(entry["action"], []).append(entry)
+        for action, target in (
+            ("user_password_reset", cash_id),
+            ("user_pin_reset", cash_id),
+            ("user_status_changed", mgr_id),
+            ("user_deleted", cash_id),
+        ):
+            rows = by_action.get(action, [])
+            check(f"the audit trail holds a {action}", any(r["entity_id"] == target for r in rows), str(rows)[:200])
+        del_row = next((r for r in by_action.get("user_deleted", []) if r["entity_id"] == cash_id), {})
+        check("the audit entry names who did it", del_row.get("actor_id") == owner_c, str(del_row)[:200])
+        check("the audit entry names the actor for a human", bool(del_row.get("actor_name")), str(del_row)[:200])
+        check("the audit entry is timestamped", bool(del_row.get("created_at")))
+        check("the audit entry shows the before and after state",
+              del_row.get("before", {}).get("deleted") in (None, False) and del_row.get("after", {}).get("deleted") is True,
+              str({k: del_row.get(k) for k in ("before", "after")})[:220])
+        check("the suspension records why",
+              any(r.get("reason") == "Suspended by store owner" for r in by_action.get("user_status_changed", [])),
+              str([r.get("reason") for r in by_action.get("user_status_changed", [])]))
+        check("no audit row leaks PIN material", "pin_hash" not in str(trail) and "pin_salt" not in str(trail),
+              str(trail)[:200])
+        check("no audit row leaks a password hash", "password_hash" not in str(trail))
+        check("the other store's trail stayed clean",
+              await db.audit_logs.count_documents({"tenant_id": tenant_a, "entity_id": {"$in": [cash_id, mgr_id]}}) == 0)
+
         # ---------- settings push isolation ----------
         doc_a = await db.settings.find_one({"_id": f"{tenant_a}::MAIN"})
         doc_a["store_name"] = "Alpha Renamed"

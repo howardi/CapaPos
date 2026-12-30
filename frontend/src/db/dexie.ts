@@ -71,6 +71,7 @@ import {
   type ImportedUnit,
   type ImportRow,
 } from '../lib/dataImport';
+import { isPinStale, isRosterVisible } from '../lib/staffRoster';
 import { localDateKey, nowIso, receiptNo, startOfDayIso, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
@@ -3281,9 +3282,37 @@ export async function currentOpenShift(staffId: string): Promise<CashDrawerShift
 
 /* ---------------------------------- offline users ---------------------------------- */
 
+/**
+ * Leaves a suspended or deleted staff member in the directory but strips every way back in.
+ *
+ * The roster row stays on purpose: Z-reports, profit and loss and the shift lists resolve an author's
+ * name from it, and a tombstone that erased the name would rewrite history. What goes is the PIN hash
+ * on the roster row plus the whole cached credential, which is where the password verifier lived.
+ */
+async function revokeRosterAccess(userId: string, deleted: boolean): Promise<void> {
+  await Promise.all([
+    db.users_offline.update(userId, {
+      active: false,
+      deleted,
+      pin_salt: '',
+      pin_hash: '',
+      pin_updated_at: '',
+    }),
+    db.auth_cache.delete(userId),
+  ]);
+}
+
 export async function saveOfflineUsers(users: OfflineUser[]): Promise<void> {
-  await db.transaction('rw', db.users_offline, async () => {
+  await db.transaction('rw', [db.users_offline, db.auth_cache], async () => {
     for (const user of users) {
+      if (!user.id) continue;
+      // The login payload is the server's live view of who may walk up to this till, so a row it marks
+      // suspended or deleted loses its credentials here — otherwise a fired operator keeps unlocking
+      // the tablet they were already signed in on.
+      if (!isRosterVisible(user)) {
+        await revokeRosterAccess(user.id, Boolean(user.deleted));
+        continue;
+      }
       if (!user.pin_hash) continue;
       const existing = await db.users_offline.get(user.id);
       if (!existing || (existing.updated_at || '') <= (user.updated_at || '')) {
@@ -3681,6 +3710,8 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       db.stock_ledger,
       db.transfers,
       db.users_offline,
+      // Suspensions and PIN resets have to reach the cached credential too, not just the PIN roster.
+      db.auth_cache,
       db.settings,
       db.credit_accounts,
       db.credit_payments,
@@ -3779,6 +3810,15 @@ export async function applyPull(pull: PullPayload): Promise<void> {
       for (const user of safe(pull.users)) {
         if (!user.id) continue;
         const existing = await db.users_offline.get(user.id);
+        // Suspended or deleted since this device last heard: the credentials go, the name stays so
+        // their past receipts, shifts and audit rows keep their author.
+        if (!isRosterVisible(user)) {
+          await revokeRosterAccess(user.id, Boolean(user.deleted));
+          continue;
+        }
+        // A pull carries no PIN hash by design, so a newer server stamp is the only way this device
+        // learns an owner reset the PIN. Left in place, the old code would keep working offline.
+        const stalePin = isPinStale(existing?.pin_updated_at, user.pin_updated_at);
         const merged: OfflineUser = {
           id: user.id,
           username: user.username ?? existing?.username ?? '',
@@ -3787,12 +3827,18 @@ export async function applyPull(pull: PullPayload): Promise<void> {
           // The pull carries no picture on purpose — 40KB per staff member would ride every delta.
           // Without this line a sync would erase the face the device already knows.
           avatar_url: existing?.avatar_url ?? '',
-          pin_salt: existing?.pin_salt ?? '',
-          pin_hash: existing?.pin_hash ?? '',
+          pin_salt: stalePin ? '' : (existing?.pin_salt ?? ''),
+          pin_hash: stalePin ? '' : (existing?.pin_hash ?? ''),
+          pin_updated_at: user.pin_updated_at ?? existing?.pin_updated_at ?? '',
+          active: true,
           updated_at: user.updated_at ?? existing?.updated_at ?? '',
         };
         if (!existing || (existing.updated_at || '') <= merged.updated_at) {
           await db.users_offline.put(merged);
+        }
+        if (stalePin) {
+          // The cached password stays usable — resetting a PIN says nothing about it.
+          await db.auth_cache.update(user.id, { pin_salt: '', pin_hash: '' });
         }
       }
 

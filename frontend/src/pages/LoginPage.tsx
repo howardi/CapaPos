@@ -10,6 +10,7 @@ import { UserAvatar } from '../components/UserAvatar';
 import { ApiError } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
 import { safeReturnPath } from '../lib/authReturn';
+import { isRosterVisible } from '../lib/staffRoster';
 
 interface UnlockProfile {
   id: string;
@@ -48,6 +49,9 @@ export function LoginPage() {
   const profiles = useMemo<UnlockProfile[]>(() => {
     const merged = new Map<string, UnlockProfile>();
     for (const user of legacyUsers ?? []) {
+      // A suspended or deleted account stays in this table as a name for the reports, but it must not
+      // offer itself up as a tile on the unlock pad.
+      if (!isRosterVisible(user)) continue;
       merged.set(user.id, {
         id: user.id,
         username: user.username,

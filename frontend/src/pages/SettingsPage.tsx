@@ -1,7 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Camera, CreditCard, Download, Eraser, FileUp, KeyRound, LayoutTemplate, LogOut, Monitor, Moon, Palette, Percent, Printer, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { Camera, CreditCard, Download, Eraser, FileUp, Hash, KeyRound, LayoutTemplate, LogOut, Monitor, Moon, Palette, Percent, Power, Printer, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Sun, Tags, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { db, cacheUserAvatar, exportBackup, listCachedAuthProfiles, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { AVATAR_BUDGET, compressImageToDataUrl } from '../lib/images';
 import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
@@ -2097,16 +2097,63 @@ function UsersManagement() {
   const [showAdd, setShowAdd] = useState(false);
   const [addForm, setAddForm] = useState({ username: '', display_name: '', role: 'cashier' as Role, password: '', pin: '' });
   const [editUser, setEditUser] = useState<ServerUser | null>(null);
-  const [editForm, setEditForm] = useState({ display_name: '', role: 'cashier' as Role, pin: '', password: '', active: true });
+  const [editForm, setEditForm] = useState({ display_name: '', role: 'cashier' as Role });
+  const [reset, setReset] = useState<{ kind: 'password' | 'pin'; target: ServerUser } | null>(null);
+  const [resetForm, setResetForm] = useState({ value: '', confirm: '' });
+  const [removeTarget, setRemoveTarget] = useState<ServerUser | null>(null);
+  const [serverUsers, setServerUsers] = useState<ServerUser[] | null>(null);
+  const [reload, setReload] = useState(0);
+
+  // Every staff endpoint on the server answers to an owner alone, so this card is honest about it:
+  // anyone else reading the tab sees the roster their own terminal is holding, without the buttons.
+  const canManage = user?.role === 'owner_admin';
 
   const localUsers = useLiveQuery(() => db.users_offline.orderBy('display_name').toArray(), [], []);
+
+  useEffect(() => {
+    if (!canManage || !syncState.online) return;
+    let listening = true;
+    api
+      .listUsers()
+      .then((rows) => {
+        if (!listening) return;
+        setServerUsers(
+          rows.map((u) => ({
+            id: u.id,
+            username: u.username,
+            display_name: u.display_name,
+            role: u.role as Role,
+            active: u.active !== false,
+          })),
+        );
+      })
+      .catch(() => {
+        // A read that fails says nothing about the staff, so fall back to what this device knows.
+        if (listening) setServerUsers(null);
+      });
+    return () => {
+      listening = false;
+    };
+  }, [canManage, reload, syncState.online]);
 
   const userLimitReached = usage.users >= limits.max_users;
   const usersBlocked = hardBlocked || userLimitReached;
 
   const merged = useMemo<ServerUser[]>(() => {
-    return (localUsers ?? []).map((u) => ({ id: u.id, username: u.username, display_name: u.display_name, role: u.role, active: true }));
-  }, [localUsers]);
+    if (serverUsers) return [...serverUsers].sort((a, b) => a.display_name.localeCompare(b.display_name));
+    // Offline the roster doubles as a directory of names, which is why a deleted account's row is
+    // still on the device: their old receipts and shifts have to keep their author. It is not a
+    // staff account to manage, though, so it stays out of this list.
+    return (localUsers ?? [])
+      .filter((u) => !u.deleted)
+      .map((u) => ({
+        id: u.id,
+        username: u.username,
+        display_name: u.display_name,
+        role: u.role,
+        active: u.active !== false,
+      }));
+  }, [localUsers, serverUsers]);
 
   async function createUser(event: React.FormEvent) {
     event.preventDefault();
@@ -2116,6 +2163,7 @@ function UsersManagement() {
       toast('success', `User ${addForm.username} created`);
       setAddForm({ username: '', display_name: '', role: 'cashier', password: '', pin: '' });
       setShowAdd(false);
+      setReload((n) => n + 1);
     } catch (error) {
       toast('error', error instanceof Error ? error.message : 'Could not create user');
     } finally {
@@ -2131,12 +2179,10 @@ function UsersManagement() {
       await api.updateUser(editUser.id, {
         display_name: editForm.display_name,
         role: editForm.role,
-        pin: editForm.pin || undefined,
-        password: editForm.password || undefined,
-        active: editForm.active,
       });
       toast('success', 'User updated');
       setEditUser(null);
+      setReload((n) => n + 1);
     } catch (error) {
       toast('error', error instanceof Error ? error.message : 'Could not update user');
     } finally {
@@ -2144,12 +2190,123 @@ function UsersManagement() {
     }
   }
 
+  function openReset(kind: 'password' | 'pin', target: ServerUser) {
+    setResetForm({ value: '', confirm: '' });
+    setReset({ kind, target });
+  }
+
+  async function submitReset(event: React.FormEvent) {
+    event.preventDefault();
+    if (!reset) return;
+    if (reset.kind === 'password' && resetForm.value !== resetForm.confirm) {
+      toast('error', 'The two passwords do not match');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (reset.kind === 'password') await api.resetUserPassword(reset.target.id, resetForm.value);
+      else await api.resetUserPin(reset.target.id, resetForm.value);
+      toast(
+        'success',
+        reset.kind === 'password'
+          ? `${reset.target.display_name} must now sign in with the new password`
+          : `PIN reset for ${reset.target.display_name}`,
+      );
+      setReset(null);
+      setReload((n) => n + 1);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not reset the credential');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleStatus(target: ServerUser) {
+    setBusy(true);
+    try {
+      await api.setUserStatus(target.id, !target.active);
+      toast(
+        'success',
+        target.active
+          ? `${target.display_name} can no longer sign in or unlock a till`
+          : `${target.display_name} restored — their next online sign-in puts the PIN back on every till`,
+      );
+      setReload((n) => n + 1);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not change the account status');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeUser() {
+    if (!removeTarget) return;
+    setBusy(true);
+    try {
+      await api.deleteUser(removeTarget.id);
+      toast('success', `${removeTarget.display_name} removed. Their past receipts and shifts keep their name.`);
+      setRemoveTarget(null);
+      setReload((n) => n + 1);
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : 'Could not remove the account');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openEdit(target: ServerUser) {
+    setEditUser(target);
+    setEditForm({ display_name: target.display_name, role: target.role });
+  }
+
+  /**
+   * The owner actions, in one place so the table row and the mobile card cannot drift apart.
+   *
+   * Every one of them is a server write: an offline terminal has no way to revoke a credential it
+   * cannot push, so the buttons wait for a connection rather than promise what they cannot do.
+   */
+  function staffActions(target: ServerUser) {
+    if (!canManage) return null;
+    const isSelf = target.id === user?.id;
+    const offline = !syncState.online;
+    return (
+      <div className="flex flex-wrap items-center justify-end gap-1">
+        <button className="btn-ghost !py-0.5 text-xs" onClick={() => openEdit(target)}>
+          <KeyRound className="h-3.5 w-3.5" /> Edit
+        </button>
+        <button className="btn-ghost !py-0.5 text-xs" disabled={offline} onClick={() => openReset('pin', target)}>
+          <Hash className="h-3.5 w-3.5" /> Reset PIN
+        </button>
+        <button className="btn-ghost !py-0.5 text-xs" disabled={offline} onClick={() => openReset('password', target)}>
+          <KeyRound className="h-3.5 w-3.5" /> Reset Password
+        </button>
+        <button
+          className={`btn-ghost !py-0.5 text-xs ${target.active ? '!text-amber-300' : '!text-emerald-300'}`}
+          disabled={offline || busy || isSelf}
+          title={isSelf ? 'You cannot disable the account you are signed in with' : undefined}
+          onClick={() => toggleStatus(target)}
+        >
+          <Power className="h-3.5 w-3.5" /> {target.active ? 'Disable' : 'Enable'}
+        </button>
+        <button
+          className="btn-ghost !py-0.5 text-xs !text-red-300"
+          disabled={offline || busy || isSelf}
+          title={isSelf ? 'You cannot remove the account you are signed in with' : undefined}
+          onClick={() => setRemoveTarget(target)}
+        >
+          <Trash2 className="h-3.5 w-3.5" /> Remove
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {!syncState.online && (
         <p className="rounded-lg border border-amber-500/30 bg-amber-950/50 px-4 py-3 text-xs text-amber-300">
-          User management requires an internet connection. New users and PIN changes only take effect offline after
-          the affected staff member logs in online once.
+          User management requires an internet connection. Once a staff member is disabled or removed, they
+          leave each till&apos;s unlock roster as that device syncs; a new PIN needs the staff member to sign
+          in online once before it works offline on a till that cached the old one.
         </p>
       )}
 
@@ -2202,7 +2359,7 @@ function UsersManagement() {
               nowrap: true,
               render: (u) => (
                 <span className={`badge ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
-                  {u.active ? 'active' : 'disabled'}
+                  {u.active ? 'Active' : 'Disabled'}
                 </span>
               ),
             },
@@ -2211,21 +2368,11 @@ function UsersManagement() {
               header: '',
               align: 'right' as const,
               nowrap: true,
-              render: (u) => (
-                <button
-                  className="btn-ghost !py-0.5 text-xs"
-                  onClick={() => {
-                    setEditUser(u);
-                    setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
-                  }}
-                >
-                  <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
-                </button>
-              ),
+              render: (u) => staffActions(u),
             },
           ]}
           rowKey={(u) => u.id}
-          minWidth="640px"
+          minWidth="760px"
           emptyState={<p className="py-6 text-center text-xs text-slate-500">No staff accounts cached on this terminal yet.</p>}
           mobileCard={(u) => (
             <div className="space-y-2">
@@ -2236,20 +2383,12 @@ function UsersManagement() {
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500">{u.username}</div>
                 </div>
                 <span className={`badge shrink-0 ${u.active ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
-                  {u.active ? 'active' : 'disabled'}
+                  {u.active ? 'Active' : 'Disabled'}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="badge bg-navy-700 text-slate-300">{u.role.replace('_', ' ')}</span>
-                <button
-                  className="btn-secondary !px-3 !py-1.5 text-xs"
-                  onClick={() => {
-                    setEditUser(u);
-                    setEditForm({ display_name: u.display_name, role: u.role, pin: '', password: '', active: u.active });
-                  }}
-                >
-                  <KeyRound className="h-3.5 w-3.5" /> Edit / Reset PIN
-                </button>
+                {staffActions(u)}
               </div>
             </div>
           )}
@@ -2322,33 +2461,6 @@ function UsersManagement() {
                 <option value="owner_admin">Owner Admin</option>
               </select>
             </div>
-            <div>
-              <label className="label">Reset PIN (leave blank to keep)</label>
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                className="input font-mono"
-                value={editForm.pin}
-                onChange={(e) => setEditForm({ ...editForm, pin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
-              />
-            </div>
-            <div>
-              <label className="label">Reset password (leave blank to keep)</label>
-              <input type="password" className="input" value={editForm.password} onChange={(e) => setEditForm({ ...editForm, password: e.target.value })} />
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                id="edit-active"
-                type="checkbox"
-                checked={editForm.active}
-                onChange={(e) => setEditForm({ ...editForm, active: e.target.checked })}
-                disabled={editUser.id === user!.id}
-              />
-              <label htmlFor="edit-active" className="text-sm text-slate-300">
-                Account active
-              </label>
-            </div>
             <div className="flex items-end justify-end gap-2">
               <button type="button" className="btn-secondary" onClick={() => setEditUser(null)}>
                 Cancel
@@ -2358,6 +2470,92 @@ function UsersManagement() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {reset && (
+        <div className="card p-5">
+          <h2 className="mb-1 text-sm font-semibold text-slate-200">
+            {reset.kind === 'password' ? 'Reset password' : 'Reset PIN'} — {reset.target.display_name}
+          </h2>
+          <p className="mb-4 text-xs text-slate-500">
+            {reset.kind === 'password'
+              ? 'Their current password stops working immediately, on every till signed in with it.'
+              : 'The new PIN works online right away. A till with the old one cached needs that staff member to sign in there online once before it accepts it offline.'}
+          </p>
+          <form onSubmit={submitReset} className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="label">
+                {reset.kind === 'password' ? 'New password (min 6 chars)' : 'New PIN (4–6 digits)'}
+              </label>
+              <input
+                type="password"
+                inputMode={reset.kind === 'pin' ? 'numeric' : undefined}
+                maxLength={reset.kind === 'pin' ? 6 : 128}
+                className="input font-mono"
+                value={resetForm.value}
+                onChange={(e) =>
+                  setResetForm({
+                    ...resetForm,
+                    value:
+                      reset.kind === 'pin' ? e.target.value.replace(/\D/g, '').slice(0, 6) : e.target.value,
+                  })
+                }
+                required
+                minLength={reset.kind === 'pin' ? 4 : 6}
+              />
+            </div>
+            {reset.kind === 'password' && (
+              <div>
+                <label className="label">Confirm new password</label>
+                <input
+                  type="password"
+                  className="input font-mono"
+                  value={resetForm.confirm}
+                  onChange={(e) => setResetForm({ ...resetForm, confirm: e.target.value })}
+                  required
+                  minLength={6}
+                />
+              </div>
+            )}
+            <div className="flex items-end justify-end gap-2 sm:col-span-2">
+              <button type="button" className="btn-secondary" onClick={() => setReset(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary" disabled={busy}>
+                {busy ? 'Saving…' : reset.kind === 'password' ? 'Set Password' : 'Set PIN'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {removeTarget && (
+        <div className="card border-red-500/30 p-5">
+          <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-red-300">
+            <ShieldAlert className="h-4 w-4" /> Remove {removeTarget.display_name}?
+          </h2>
+          <p className="mb-4 text-xs text-slate-400">
+            Disable preserves history and blocks login immediately; Delete removes them from the till
+            roster. Their completed sales, drawer shifts and audit entries keep their name either way.
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              className="btn-secondary"
+              onClick={() => {
+                setRemoveTarget(null);
+                void toggleStatus(removeTarget);
+              }}
+            >
+              Disable instead
+            </button>
+            <button className="btn-secondary" onClick={() => setRemoveTarget(null)}>
+              Cancel
+            </button>
+            <button className="btn-primary !bg-red-600 !border-red-600" onClick={removeUser} disabled={busy}>
+              {busy ? 'Removing…' : 'Remove Account'}
+            </button>
+          </div>
         </div>
       )}
     </div>

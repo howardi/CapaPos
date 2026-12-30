@@ -167,6 +167,20 @@ class UserUpdate(BaseModel):
     active: bool | None = None
 
 
+class UserPasswordReset(BaseModel):
+    """The new password alone — an admin holds no copy of the old one."""
+
+    password: str = Field(min_length=6, max_length=128)
+
+
+class UserPinReset(BaseModel):
+    pin: str = Field(min_length=4, max_length=6)
+
+
+class UserStatusIn(BaseModel):
+    active: bool
+
+
 class ManagerPinVerifyIn(BaseModel):
     """A till asking the server to confirm that a named manager approved an override."""
 
