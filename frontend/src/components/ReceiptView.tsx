@@ -5,6 +5,7 @@ import { formatDate, formatDateTime, warrantyExpiry } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { customerTypeLabel } from '../lib/customerTypes';
+import { a4BankRows, bankDisplayName, sortBankAccountsForReceipt, thermalBankLine } from '../lib/bankCurrency';
 import type { PrintSettings, ReceiptFormat, ReceiptPaperSize, ReceiptTemplate, Sale, StoreSettings } from '../lib/types';
 
 interface ReceiptViewProps {
@@ -84,9 +85,11 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
       : fmt === 'thermal_80mm'
         ? print.show_bank_details_80
         : print.show_bank_details_58;
-  const bankAccounts = (store.bank_accounts ?? [])
-    .filter((account) => account.show_on_receipt && account.bank_name.trim() && account.account_number.trim())
-    .sort((a, b) => Number(b.is_default) - Number(a.is_default));
+  const bankAccounts = sortBankAccountsForReceipt(
+    (store.bank_accounts ?? []).filter(
+      (account) => account.show_on_receipt && account.bank_name.trim() && account.account_number.trim(),
+    ),
+  );
   const isCorporateInvoice = sale.customer_type === 'corporate';
   const showBank =
     (printShowBank || (isCorporateInvoice && fmt === 'invoice_a4')) &&
@@ -250,11 +253,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
           <div style={{ border: '1px dashed #000', marginTop: 4, padding: '4px 6px', fontSize: fontSize - 0.5 }}>
             <div style={{ fontWeight: 'bold', textAlign: 'center', marginBottom: 2 }}>BANK DETAILS</div>
             {bankAccounts.map((account, index) => (
-              <div key={index}>
-                {fmt === 'thermal_80mm'
-                  ? `${account.bank_name} — ${account.account_number} (${account.account_name})`
-                  : `${account.bank_name} | ${account.account_number} | ${account.account_name}`}
-              </div>
+              <div key={index}>{thermalBankLine(account, fmt === 'thermal_80mm')}</div>
             ))}
           </div>
         )}
@@ -417,9 +416,12 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             </div>
             {bankAccounts.map((account, index) => (
               <div key={index} style={{ marginBottom: 4 }}>
-                <div style={{ fontWeight: 'bold' }}>{account.bank_name}</div>
-                <div>Account: {account.account_number}</div>
-                <div>Name: {account.account_name}</div>
+                <div style={{ fontWeight: 'bold' }}>{bankDisplayName(account)}</div>
+                {a4BankRows(account).map((row) => (
+                  <div key={row.label}>
+                    {row.label}: {row.value}
+                  </div>
+                ))}
               </div>
             ))}
           </div>

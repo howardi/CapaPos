@@ -6,6 +6,7 @@ import { db, cacheUserAvatar, exportBackup, listCachedAuthProfiles, logAudit, re
 import { AVATAR_BUDGET, compressImageToDataUrl } from '../lib/images';
 import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { DEFAULT_AUTO_LOCK_MINUTES, autoLockOptions } from '../lib/autoLock';
+import { BANK_CURRENCIES, BANK_CURRENCY_META, bankCurrencyOf } from '../lib/bankCurrency';
 import { IMPORT_KINDS, downloadTemplate, type ImportKind } from '../lib/dataImport';
 import { mayWipeDeviceCache, wipeLossWarning } from '../lib/signOutGuard';
 import { formatDateTime, uuid } from '../lib/utils';
@@ -241,10 +242,20 @@ function StoreSettingsForm() {
   }
 
   function updateAccount(id: string, patch: Partial<BankAccount>) {
-    setForm((current) => ({
-      ...current,
-      bank_accounts: current.bank_accounts.map((account) => (account.id === id ? { ...account, ...patch } : account)),
-    }));
+    setForm((current) => {
+      const next = current.bank_accounts.map((account) => (account.id === id ? { ...account, ...patch } : account));
+      const target = next.find((account) => account.id === id);
+      const touchesDefault = patch.is_default !== undefined || patch.currency !== undefined;
+      if (!target || !target.is_default || !touchesDefault) return { ...current, bank_accounts: next };
+      // One default per currency, so a dollar account cannot silently outrank the naira one.
+      const currency = bankCurrencyOf(target);
+      return {
+        ...current,
+        bank_accounts: next.map((account) =>
+          account.id === id || bankCurrencyOf(account) !== currency ? account : { ...account, is_default: false },
+        ),
+      };
+    });
   }
 
   function addAccount() {
@@ -259,6 +270,8 @@ function StoreSettingsForm() {
           account_number: '',
           is_default: current.bank_accounts.length === 0,
           show_on_receipt: true,
+          currency: 'NGN',
+          swift_code: '',
         },
       ],
     }));
@@ -425,7 +438,21 @@ function StoreSettingsForm() {
         <div className="space-y-3">
           {form.bank_accounts.map((account) => (
             <div key={account.id} className="rounded-lg border border-navy-600 p-3">
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="mb-2 flex items-center gap-2">
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                    bankCurrencyOf(account) === 'USD'
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : 'bg-emerald-500/20 text-emerald-300'
+                  }`}
+                >
+                  {bankCurrencyOf(account)}
+                </span>
+                <span className="truncate text-xs text-slate-400">
+                  {account.bank_name.trim() || 'Untitled account'}
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label className="label">Bank name</label>
                   <input
@@ -451,6 +478,32 @@ function StoreSettingsForm() {
                     onChange={(e) => updateAccount(account.id, { account_number: e.target.value })}
                   />
                 </div>
+                <div>
+                  <label className="label">Currency</label>
+                  <select
+                    className="input"
+                    value={bankCurrencyOf(account)}
+                    onChange={(e) => updateAccount(account.id, { currency: e.target.value as BankAccount['currency'] })}
+                  >
+                    {BANK_CURRENCIES.map((code) => (
+                      <option key={code} value={code}>
+                        {BANK_CURRENCY_META[code].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {bankCurrencyOf(account) === 'USD' && (
+                  <div className="sm:col-span-2 lg:col-span-4">
+                    <label className="label">SWIFT / Routing code (optional)</label>
+                    <input
+                      className="input"
+                      value={account.swift_code ?? ''}
+                      maxLength={32}
+                      onChange={(e) => updateAccount(account.id, { swift_code: e.target.value })}
+                      placeholder="e.g. GTBINGLA"
+                    />
+                  </div>
+                )}
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-4">
                 <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
@@ -460,7 +513,7 @@ function StoreSettingsForm() {
                     checked={account.is_default}
                     onChange={(e) => updateAccount(account.id, { is_default: e.target.checked })}
                   />
-                  Default account
+                  Default {bankCurrencyOf(account)} account
                 </label>
                 <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
                   <input

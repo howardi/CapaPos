@@ -214,6 +214,8 @@ class BankAccount(BaseModel):
     account_number: str = Field(default="", max_length=32)
     is_default: bool = False
     show_on_receipt: bool = False
+    currency: Literal["NGN", "USD"] = "NGN"
+    swift_code: str = Field(default="", max_length=32)
 
 
 class CommissionRule(BaseModel):

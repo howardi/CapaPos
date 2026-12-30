@@ -289,6 +289,9 @@ export interface Customer {
   updated_at: string;
 }
 
+/** Bank account currencies we tag on receipts. Anything older than this field is Naira. */
+export type BankCurrency = 'NGN' | 'USD';
+
 export interface BankAccount {
   id: string;
   bank_name: string;
@@ -296,6 +299,10 @@ export interface BankAccount {
   account_number: string;
   is_default: boolean;
   show_on_receipt: boolean;
+  /** Absent on accounts saved before currency tagging — read it with `bankCurrencyOf`. */
+  currency?: BankCurrency;
+  /** SWIFT / sort / routing code, only meaningful for domiciliary accounts. */
+  swift_code?: string;
 }
 
 export type InstallmentPlan = 'Custom' | 'Weekly' | 'Bi-Weekly' | 'Monthly';
