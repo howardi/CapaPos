@@ -324,6 +324,8 @@ export interface CreditAccount {
   installment_plan: InstallmentPlan;
   due_date: string;
   payment_status: CreditStatus;
+  /** What the debt was for — a bill ref or "Opening balance" on a hand-keyed debtor. */
+  notes?: string;
   created_by: string;
   created_by_name?: string;
   branch_id: string;

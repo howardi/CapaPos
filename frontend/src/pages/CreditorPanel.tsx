@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Banknote, GitCompareArrows, Landmark, Scale } from 'lucide-react';
+import { Banknote, GitCompareArrows, Landmark, Plus, Scale } from 'lucide-react';
 import {
+  addManualCreditor,
+  db,
   listCreditorPayments,
   partyKey,
   recordCreditorPayment,
@@ -9,7 +11,8 @@ import {
   type PartyBalance,
 } from '../db/dexie';
 import { round2 } from '../lib/money';
-import { formatDate, localDateKey } from '../lib/utils';
+import { addDaysIso, formatDate, localDateKey } from '../lib/utils';
+import { phonePlaceholder } from '../lib/whatsapp';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -45,6 +48,7 @@ export function CreditorsPanel({ balances }: { balances: PartyBalance[] }) {
   const [query, setQuery] = useState('');
   const [branch, setBranch] = useState('');
   const [paying, setPaying] = useState<PartyBalance | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const payableRows = useMemo(() => balances.filter((row) => row.direction === 'payable'), [balances]);
   const branches = useMemo(() => {
@@ -168,12 +172,19 @@ export function CreditorsPanel({ balances }: { balances: PartyBalance[] }) {
       </div>
 
       <div className="card">
-        <div className="border-b border-navy-700 p-4">
-          <h2 className="text-sm font-semibold text-slate-200">Who we owe</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Unsettled purchase orders plus vendor credits where the shop holds less than the dealer does. Payments
-            record offline and queue for sync.
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-navy-700 p-4">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-200">Who we owe</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Unsettled purchase orders plus vendor credits where the shop holds less than the dealer does. Payments
+              record offline and queue for sync.
+            </p>
+          </div>
+          {isManager && (
+            <button className="btn-primary" onClick={() => setAdding(true)}>
+              <Plus className="h-4 w-4" /> Add Creditor (We Owe)
+            </button>
+          )}
         </div>
         <ResponsiveTable
           data={rows}
@@ -183,7 +194,7 @@ export function CreditorsPanel({ balances }: { balances: PartyBalance[] }) {
           emptyState={
             <p className="px-3 py-10 text-center text-xs text-slate-500">
               {payableRows.length === 0
-                ? 'Nothing owed yet. Raise a purchase order in Suppliers & POs, or record items a dealer collected.'
+                ? 'Nothing owed yet. Add a creditor with the button above, raise a purchase order in Suppliers & POs, or record items a dealer collected.'
                 : 'Adjust the search or branch filter to see the other payables.'}
             </p>
           }
@@ -232,6 +243,15 @@ export function CreditorsPanel({ balances }: { balances: PartyBalance[] }) {
         />
       </div>
 
+      {adding && (
+        <AddCreditorModal
+          onClose={() => setAdding(false)}
+          onSaved={(message) => {
+            setAdding(false);
+            toast('success', message);
+          }}
+        />
+      )}
       {paying && (
         <PayCreditorModal
           row={paying}
@@ -243,6 +263,162 @@ export function CreditorsPanel({ balances }: { balances: PartyBalance[] }) {
         />
       )}
     </div>
+  );
+}
+
+/* ---------------------------------- add a creditor by hand ---------------------------------- */
+
+function AddCreditorModal({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
+  const { user, settings } = useAuth();
+  const suppliers = useLiveQuery(() => db.suppliers.orderBy('name').toArray(), [], []);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [phoneEdited, setPhoneEdited] = useState(false);
+  const [amount, setAmount] = useState('');
+  const [dueDate, setDueDate] = useState(() => addDaysIso(localDateKey(), 30).slice(0, 10));
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const value = round2(Number(amount) || 0);
+
+  function pickName(next: string) {
+    setName(next);
+    if (phoneEdited) return;
+    const key = next.trim().toLowerCase();
+    const hit = key ? (suppliers ?? []).find((s) => s.name.trim().toLowerCase() === key) : undefined;
+    setPhone(hit?.phone ?? '');
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      const record = await addManualCreditor({
+        vendorName: name,
+        vendorPhone: phone,
+        amount: value,
+        dueDate,
+        notes,
+        actorId: user!.id,
+        actorName: user!.display_name,
+        branchId: settings.branch_id,
+      });
+      onSaved(`Owed ${record.vendor_name} ${formatCurrency(Math.abs(record.net_balance), settings)}`);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not add the creditor');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Add creditor — we owe"
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="add-creditor-form"
+            className="btn-primary"
+            disabled={busy || !name.trim() || !(value > 0)}
+          >
+            {busy ? 'Saving…' : 'Add creditor'}
+          </button>
+        </div>
+      }
+    >
+      <form id="add-creditor-form" onSubmit={submit} className="space-y-3">
+        <p className="rounded-lg bg-navy-800 px-3 py-2 text-xs text-slate-400">
+          For money the shop already owes — goods taken on credit, a dealer balance from the old records, an
+          invoice not yet paid. It joins payable and the two-way ledger at once, and settles with “Pay” like any
+          other bill.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="label" htmlFor="creditor-name">
+              Supplier / person name *
+            </label>
+            <input
+              id="creditor-name"
+              className="input"
+              list="creditor-known-suppliers"
+              placeholder="Pick a supplier or type a name"
+              autoFocus
+              value={name}
+              onChange={(e) => pickName(e.target.value)}
+              required
+            />
+            <datalist id="creditor-known-suppliers">
+              {(suppliers ?? []).map((supplier) => (
+                <option key={supplier.id} value={supplier.name}>
+                  {supplier.phone ?? ''}
+                </option>
+              ))}
+            </datalist>
+          </div>
+          <div>
+            <label className="label" htmlFor="creditor-phone">
+              Phone (optional)
+            </label>
+            <input
+              id="creditor-phone"
+              className="input"
+              placeholder={phonePlaceholder(settings)}
+              value={phone}
+              onChange={(e) => {
+                setPhoneEdited(true);
+                setPhone(e.target.value);
+              }}
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="creditor-amount">
+              Amount we owe ({settings.currency_symbol || '₦'}) *
+            </label>
+            <input
+              id="creditor-amount"
+              type="number"
+              min={0}
+              step={0.01}
+              className="input"
+              placeholder="0.00"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="creditor-due">
+              Due date
+            </label>
+            <input
+              id="creditor-due"
+              type="date"
+              className="input"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="creditor-notes">
+              Notes / bill ref
+            </label>
+            <input
+              id="creditor-notes"
+              className="input"
+              placeholder="e.g. Invoice INV-221, goods collected 12 Nov"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

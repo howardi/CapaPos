@@ -6,19 +6,27 @@ import {
   CalendarClock,
   MessageCircle,
   Pencil,
+  Plus,
   Printer,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import type { CreditAccount, CreditPayment, InstallmentPlan, ReceiptFormat, Sale } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
-import { formatDate, formatDateTime } from '../lib/utils';
+import { addDaysIso, formatDate, formatDateTime, localDateKey } from '../lib/utils';
 import { round2 } from '../lib/money';
 import { formatCurrency } from '../utils/currency';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { creditAccountDisplayStatus, db, listPartyBalances, recordCreditPayment, updateCreditAccount } from '../db/dexie';
-import { buildCreditReminderMessage, buildCreditStatementMessage, whatsappLink } from '../lib/whatsapp';
+import {
+  addManualDebtor,
+  creditAccountDisplayStatus,
+  db,
+  listPartyBalances,
+  recordCreditPayment,
+  updateCreditAccount,
+} from '../db/dexie';
+import { buildCreditReminderMessage, buildCreditStatementMessage, phonePlaceholder, whatsappLink } from '../lib/whatsapp';
 import { Modal } from '../components/Modal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { RECEIPT_WIDTH_PX, ScaledPreview } from '../components/ScaledPreview';
@@ -45,6 +53,7 @@ export function CreditPage() {
   const { toast } = useToast();
   const isManager = user!.role !== 'cashier';
   const [tab, setTab] = useState<'debtors' | 'creditors' | 'twoway' | 'vendor'>('debtors');
+  const [adding, setAdding] = useState(false);
   const [paying, setPaying] = useState<CreditAccount | null>(null);
   const [editing, setEditing] = useState<CreditAccount | null>(null);
   const [waiving, setWaiving] = useState<CreditAccount | null>(null);
@@ -106,7 +115,8 @@ export function CreditPage() {
       render: (row) => (
         <div>
           <div className="font-medium text-slate-200">{row.account.customer_name}</div>
-          <div className="text-[11px] text-slate-500">{row.account.customer_phone}</div>
+          {row.account.customer_phone && <div className="text-[11px] text-slate-500">{row.account.customer_phone}</div>}
+          {row.account.notes && <div className="text-[11px] text-slate-600">{row.account.notes}</div>}
         </div>
       ),
     },
@@ -302,11 +312,18 @@ export function CreditPage() {
       )}
 
       <div className="card">
-        <div className="border-b border-navy-700 p-4">
-          <h2 className="text-sm font-semibold text-slate-200">Credit &amp; Installments</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Balances, due dates and payment history. Payments recorded here work offline and sync when online.
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-navy-700 p-4">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-200">Credit &amp; Installments</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Balances, due dates and payment history. Payments recorded here work offline and sync when online.
+            </p>
+          </div>
+          {isManager && (
+            <button className="btn-primary" onClick={() => setAdding(true)}>
+              <Plus className="h-4 w-4" /> Add Debtor (They Owe Us)
+            </button>
+          )}
         </div>
         <ResponsiveTable
           data={rows}
@@ -315,7 +332,9 @@ export function CreditPage() {
           minWidth="820px"
           emptyState={
             <p className="px-3 py-10 text-center text-xs text-slate-500">
-              No credit sales yet. Enable “Credit / Installment” in the POS terminal to sell on credit.
+              {isManager
+                ? 'No debtors yet. Sell on credit from the POS terminal, or add someone who already owes the shop with “Add Debtor (They Owe Us)”.'
+                : 'No credit sales yet. A manager can add a debtor who already owes the shop, or sell on credit from the POS terminal.'}
             </p>
           }
           mobileCard={(row) => {
@@ -326,7 +345,8 @@ export function CreditPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="font-medium text-slate-200">{account.customer_name}</div>
-                    <div className="text-[11px] text-slate-500">{account.customer_phone}</div>
+                    {account.customer_phone && <div className="text-[11px] text-slate-500">{account.customer_phone}</div>}
+                    {account.notes && <div className="text-[11px] text-slate-600">{account.notes}</div>}
                   </div>
                   <span className={`badge shrink-0 ${STATUS_STYLES[row.status]}`}>{row.status.replace('_', ' ')}</span>
                 </div>
@@ -380,6 +400,15 @@ export function CreditPage() {
         />
       </div>
 
+      {adding && (
+        <AddDebtorModal
+          onClose={() => setAdding(false)}
+          onSaved={(message) => {
+            setAdding(false);
+            toast('success', message);
+          }}
+        />
+      )}
       {paying && (
         <PaymentModal
           account={paying}
@@ -414,6 +443,172 @@ export function CreditPage() {
         </>
       )}
     </div>
+  );
+}
+
+/* ---------------------------------- add a debtor by hand ---------------------------------- */
+
+function AddDebtorModal({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
+  const { user, settings } = useAuth();
+  const customers = useLiveQuery(() => db.customers.orderBy('name').toArray(), [], []);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [phoneEdited, setPhoneEdited] = useState(false);
+  const [amount, setAmount] = useState('');
+  const [dueDate, setDueDate] = useState(() => addDaysIso(localDateKey(), 30).slice(0, 10));
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const matched = useMemo(() => {
+    const key = name.trim().toLowerCase();
+    return key ? (customers ?? []).find((c) => c.name.trim().toLowerCase() === key) : undefined;
+  }, [customers, name]);
+  const value = round2(Number(amount) || 0);
+
+  function pickName(next: string) {
+    setName(next);
+    if (phoneEdited) return;
+    const key = next.trim().toLowerCase();
+    const hit = key ? (customers ?? []).find((c) => c.name.trim().toLowerCase() === key) : undefined;
+    setPhone(hit?.phone ?? '');
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      const account = await addManualDebtor({
+        customerName: name,
+        customerPhone: phone,
+        customerId: matched?.id,
+        amount: value,
+        dueDate,
+        notes,
+        actorId: user!.id,
+        actorName: user!.display_name,
+        branchId: settings.branch_id,
+      });
+      onSaved(`${account.customer_name} added owing ${formatCurrency(account.total_amount, settings)}`);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not add the debtor');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Add debtor — they owe us"
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="add-debtor-form"
+            className="btn-primary"
+            disabled={busy || !name.trim() || !(value > 0)}
+          >
+            {busy ? 'Saving…' : 'Add debtor'}
+          </button>
+        </div>
+      }
+    >
+      <form id="add-debtor-form" onSubmit={submit} className="space-y-3">
+        <p className="rounded-lg bg-navy-800 px-3 py-2 text-xs text-slate-400">
+          For anyone who already owes the shop — an old ledger balance or a debt agreed outside the till. It counts
+          towards receivable straight away and syncs when this device is online.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="label" htmlFor="debtor-name">
+              Customer name *
+            </label>
+            <input
+              id="debtor-name"
+              className="input"
+              list="debtor-known-customers"
+              placeholder="Pick an existing customer or type a name"
+              autoFocus
+              value={name}
+              onChange={(e) => pickName(e.target.value)}
+              required
+            />
+            <datalist id="debtor-known-customers">
+              {(customers ?? []).map((customer) => (
+                <option key={customer.id} value={customer.name}>
+                  {customer.phone ?? ''}
+                </option>
+              ))}
+            </datalist>
+            {matched && (
+              <p className="mt-1 text-[11px] text-emerald-400">
+                Links to the existing {matched.customer_type === 'walk_in' ? '' : matched.customer_type} customer
+                profile.
+              </p>
+            )}
+          </div>
+          <div>
+            <label className="label" htmlFor="debtor-phone">
+              Phone (optional)
+            </label>
+            <input
+              id="debtor-phone"
+              className="input"
+              placeholder={phonePlaceholder(settings)}
+              value={phone}
+              onChange={(e) => {
+                setPhoneEdited(true);
+                setPhone(e.target.value);
+              }}
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="debtor-amount">
+              Amount owed ({settings.currency_symbol || '₦'}) *
+            </label>
+            <input
+              id="debtor-amount"
+              type="number"
+              min={0}
+              step={0.01}
+              className="input"
+              placeholder="0.00"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="debtor-due">
+              Due date
+            </label>
+            <input
+              id="debtor-due"
+              type="date"
+              className="input"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="debtor-notes">
+              Notes / reference
+            </label>
+            <input
+              id="debtor-notes"
+              className="input"
+              placeholder="e.g. Opening balance, old ledger, invoice 4471"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

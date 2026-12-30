@@ -72,6 +72,14 @@ import {
   type ImportRow,
 } from '../lib/dataImport';
 import { isPinStale, isRosterVisible } from '../lib/staffRoster';
+import {
+  buildManualCreditor,
+  buildManualReceivable,
+  vendorCreditReference,
+  IMPORT_OPENING_NOTE,
+  type ManualCreditorInput,
+  type ManualDebtorInput,
+} from '../lib/manualLedger';
 import { localDateKey, nowIso, receiptNo, startOfDayIso, uuid } from '../lib/utils';
 
 export const DEFAULT_BRANCH_ID = 'MAIN';
@@ -1344,6 +1352,52 @@ export async function updateCreditAccount(id: string, patch: UpdateCreditTermsIn
     await db.credit_accounts.put(updated);
     await enqueue('credit_account', 'update', { ...updated, waive_reason: patch.waive_reason ?? '' });
   });
+}
+
+/* ---------------------------------- hand-keyed debtors & creditors ---------------------------------- */
+
+export type { ManualCreditorInput, ManualDebtorInput } from '../lib/manualLedger';
+
+export async function addManualDebtor(input: ManualDebtorInput): Promise<CreditAccount> {
+  // Read the currency stamps before opening the transaction: db.settings is not part of it.
+  const settings = await ensureSettings();
+  const account = buildManualReceivable(input, {
+    id: uuid(),
+    now: nowIso(),
+    defaultDueDate: dueInDays(30),
+    currencyCode: settings.currency_code ?? 'NGN',
+    currencySymbol: settings.currency_symbol || '₦',
+  });
+  await db.transaction('rw', [db.credit_accounts, db.sync_queue, db.audit_logs], async () => {
+    await db.credit_accounts.put(account);
+    await enqueue('credit_account', 'create', { ...account });
+    await logAudit({
+      action: 'manual_debtor_added',
+      entity_type: 'credit_account',
+      entity_id: account.id,
+      after: { customer_name: account.customer_name, amount: account.total_amount, notes: account.notes ?? '' },
+      actorId: account.created_by,
+      actorName: account.created_by_name ?? '',
+    });
+  });
+  return account;
+}
+
+export async function addManualCreditor(input: ManualCreditorInput): Promise<VendorCredit> {
+  const record = buildManualCreditor(input, { id: uuid(), now: nowIso() });
+  await db.transaction('rw', [db.vendor_credits, db.sync_queue, db.audit_logs], async () => {
+    await db.vendor_credits.put(record);
+    await enqueue('vendor_credit', 'create', { ...record });
+    await logAudit({
+      action: 'manual_creditor_added',
+      entity_type: 'vendor_credit',
+      entity_id: record.id,
+      after: { vendor_name: record.vendor_name, amount: Math.abs(record.net_balance), notes: record.notes ?? '' },
+      actorId: record.recorded_by,
+      actorName: record.recorded_by_name ?? '',
+    });
+  });
+  return record;
 }
 
 export function creditAccountDisplayStatus(account: CreditAccount, now: Date = new Date()): 'paid_off' | 'overdue' | 'partial' {
@@ -2973,7 +3027,7 @@ export async function listPartyBalances(): Promise<PartyBalance[]> {
       direction: payable ? 'payable' : 'receivable',
       party_name: credit.vendor_name,
       party_phone: credit.vendor_phone,
-      reference: credit.is_opening_balance ? 'Opening balance' : 'Items collected',
+      reference: vendorCreditReference(credit),
       branch_id: credit.branch_id,
       bill_total: round2(amount + credit.amount_paid),
       paid_so_far: round2(credit.amount_paid),
@@ -4136,9 +4190,6 @@ export interface ImportOutcome {
   receivables: number;
   payables: number;
 }
-
-/** Marks the ledger rows an import creates, so a re-import cannot double them up. */
-const IMPORT_OPENING_NOTE = 'Imported opening balance';
 
 /** Ledger movements come from a sheet correcting a count, not from an opening balance. */
 const IMPORT_LEDGER_NOTE = 'Bulk import stock correction';
