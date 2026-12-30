@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import {
   Banknote,
@@ -38,6 +38,7 @@ import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { useLowStockAlerts } from '../lib/lowStock';
 import { isNavLinkActive } from '../lib/navActive';
+import { DEFAULT_AUTO_LOCK_MINUTES } from '../lib/autoLock';
 import { BrandLogo } from './BrandLogo';
 import { SyncBadge } from './SyncBadge';
 import { NotificationBell } from './NotificationBell';
@@ -135,6 +136,31 @@ export function Layout() {
   const navHrefs = useMemo(() => navItems.map((item) => item.to), [navItems]);
 
   const title = PAGE_TITLES[location.pathname] ?? 'UchPOS';
+
+  // Kept in a ref so a session refresh (which re-creates `lock`) neither restarts the countdown nor
+  // leaves the timer holding a stale token.
+  const lockRef = useRef(lock);
+  lockRef.current = lock;
+
+  // The idle countdown runs for the whole signed-in shell, not just `/pos`: an unattended till is a risk
+  // on a report or the dashboard too.
+  useEffect(() => {
+    if (!user) return;
+    const minutes = settings.auto_lock_minutes ?? DEFAULT_AUTO_LOCK_MINUTES;
+    if (minutes <= 0) return;
+    let timer = window.setTimeout(() => lockRef.current(), minutes * 60_000);
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => lockRef.current(), minutes * 60_000);
+    };
+    const activityEvents: Array<keyof WindowEventMap> = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel'];
+    for (const eventName of activityEvents) window.addEventListener(eventName, reset, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      for (const eventName of activityEvents) window.removeEventListener(eventName, reset);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, settings.auto_lock_minutes]);
 
   const sidebarContent = (
     <>

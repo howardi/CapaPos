@@ -78,7 +78,7 @@ interface ManagerApproval {
 }
 
 export function PosPage() {
-  const { user, settings, lock } = useAuth();
+  const { user, settings } = useAuth();
   const { toast } = useToast();
   const symbol = settings.currency_symbol;
   const [restored] = useState<PosSnapshot | null>(readCartSnapshot);
@@ -132,8 +132,9 @@ export function PosPage() {
   const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride });
   latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride };
 
-  // Idle auto-lock and the Lock button both run through lock(), which calls this capturer first, so
-  // a half-built sale survives either hand-off. Nothing is stored when the till is already clean.
+  // Idle auto-lock is the shell's job (Layout), but the Lock button and the idle timer both run
+  // through lock(), which calls this capturer first, so a half-built sale survives either hand-off.
+  // Nothing is stored when the till is already clean.
   useEffect(() => {
     setPosCartCapturer(() => {
       const state = latestStateRef.current;
@@ -146,24 +147,6 @@ export function PosPage() {
     });
     return () => setPosCartCapturer(null);
   }, []);
-
-  useEffect(() => {
-    if (!user) return;
-    const minutes = settings.auto_lock_minutes ?? 15;
-    if (minutes <= 0) return;
-    let timer = window.setTimeout(lock, minutes * 60_000);
-    const reset = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(lock, minutes * 60_000);
-    };
-    const activityEvents: Array<keyof WindowEventMap> = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel'];
-    for (const eventName of activityEvents) window.addEventListener(eventName, reset, { passive: true });
-    return () => {
-      window.clearTimeout(timer);
-      for (const eventName of activityEvents) window.removeEventListener(eventName, reset);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, settings.auto_lock_minutes]);
 
   const q = query.trim().toLowerCase();
 
@@ -1231,7 +1214,9 @@ export function PosPage() {
       }}
     >
       {creditMode ? 'Complete Credit Sale' : 'Complete Sale'} {total > 0 && `— ${formatCurrency(total, settings)}`}
-      <Kbd className="!border-navy-950/40 !bg-navy-950/20 !text-navy-950">F8</Kbd>
+      <Kbd className="!border-white/40 !bg-black/25 !text-white dark:!border-navy-950/50 dark:!bg-navy-950/70 dark:!text-slate-100">
+        F8
+      </Kbd>
     </button>
   );
 
@@ -1763,7 +1748,7 @@ function TradeInModal({ open, onClose, onAdd }: TradeInModalProps) {
 function Kbd({ children, className = '' }: { children: React.ReactNode; className?: string }) {
   return (
     <kbd
-      className={`rounded border border-navy-500 bg-navy-700 px-1.5 py-0.5 font-mono text-[10px] leading-none text-slate-300 ${className}`}
+      className={`rounded border border-slate-500/50 bg-navy-700 px-1.5 py-0.5 font-mono text-[10px] leading-none text-slate-300 dark:border-navy-500 ${className}`}
     >
       {children}
     </kbd>

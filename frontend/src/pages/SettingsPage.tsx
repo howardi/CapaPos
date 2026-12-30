@@ -5,6 +5,7 @@ import { Camera, CreditCard, Download, Eraser, FileUp, KeyRound, LayoutTemplate,
 import { db, cacheUserAvatar, exportBackup, listCachedAuthProfiles, logAudit, restoreBackup, updateSettings } from '../db/dexie';
 import { AVATAR_BUDGET, compressImageToDataUrl } from '../lib/images';
 import { CUSTOMER_TYPES, defaultPosCustomerTypes, posVisibleCustomerTypes } from '../lib/customerTypes';
+import { DEFAULT_AUTO_LOCK_MINUTES, autoLockOptions } from '../lib/autoLock';
 import { IMPORT_KINDS, downloadTemplate, type ImportKind } from '../lib/dataImport';
 import { mayWipeDeviceCache, wipeLossWarning } from '../lib/signOutGuard';
 import { formatDateTime, uuid } from '../lib/utils';
@@ -667,7 +668,7 @@ function RetailSafetyForm() {
   const { settings, refreshSettings } = useAuth();
   const { toast } = useToast();
   const [form, setForm] = useState({
-    auto_lock_minutes: settings.auto_lock_minutes ?? 15,
+    auto_lock_minutes: settings.auto_lock_minutes ?? DEFAULT_AUTO_LOCK_MINUTES,
     allow_negative_stock: settings.allow_negative_stock ?? false,
     max_cashier_discount_pct: settings.max_cashier_discount_pct ?? '',
     min_model_stock: settings.min_model_stock ?? 2,
@@ -709,19 +710,21 @@ function RetailSafetyForm() {
 
       <div className="grid gap-5 sm:grid-cols-2">
         <div>
-          <label className="label">Idle auto-lock (minutes)</label>
-          <input
-            type="number"
-            min={1}
-            max={120}
+          <label className="label">Idle auto-lock</label>
+          <select
             className="input"
             value={form.auto_lock_minutes}
-            onChange={(e) =>
-              setForm({ ...form, auto_lock_minutes: Math.min(120, Math.max(1, Number(e.target.value) || 1)) })
-            }
-          />
+            onChange={(e) => setForm({ ...form, auto_lock_minutes: Number(e.target.value) })}
+          >
+            {autoLockOptions(form.auto_lock_minutes).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
           <p className="mt-1 text-xs text-slate-500">
-            Locks the POS screen after inactivity. The current cart is kept and restored after the PIN unlock.
+            Locks the terminal on any screen after this much inactivity. A half-built POS cart is kept and
+            restored after the PIN unlock.
           </p>
         </div>
         <div>
