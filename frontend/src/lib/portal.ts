@@ -31,12 +31,12 @@ export function verifyUrl(receiptNo: string, origin: string): string {
 export const QR_QUIET_ZONE_MODULES = 4;
 
 /**
- * QR edge length in CSS px, per paper size, sized from the payload above: a ~59-character verify URL is
- * version 4 (33 modules), 41 across once the quiet zone is counted, so even the smallest value here keeps
- * more than 2.5 px per module — roughly 6 printer dots on a 203dpi head, which is where thermal scanning
- * becomes reliable.
+ * QR edge length in CSS px, per paper size, shared by every document that prints a scannable code. Sized
+ * from the payload above: a ~59-character verify URL is version 4 (33 modules), 41 across once the quiet
+ * zone is counted, so even the smallest value here keeps more than 2.5 px per module — roughly 6 printer
+ * dots on a 203dpi head, which is where thermal scanning becomes reliable.
  */
-export const RECEIPT_QR_SIZE_PX = {
+export const PRINT_QR_SIZE_PX = {
   thermal_58mm: 112,
   thermal_80mm: 132,
   invoice_a4: 150,

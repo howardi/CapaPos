@@ -4,6 +4,8 @@ import { StoreHeader } from './StoreHeader';
 import { formatDate, formatDateTime, addDaysIso } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
+import { joinBrandModel } from '../lib/deviceName';
+import { PRINT_QR_SIZE_PX, QR_QUIET_ZONE_MODULES } from '../lib/portal';
 import type {
   PrintSettings,
   ReceiptFormat,
@@ -41,8 +43,8 @@ const PAPER_TO_FORMAT: Record<ReceiptPaperSize, ReceiptFormat> = {
 
 const TEMPLATE_FONT_FAMILY: Record<ReceiptTemplate['font_style'], string> = {
   sans: 'inherit',
-  mono: "'Courier New', Courier, monospace",
-  serif: "Georgia, 'Times New Roman', serif",
+  mono: "'UchPos Naira', 'Courier New', Courier, monospace",
+  serif: "'UchPos Naira', Georgia, 'Times New Roman', serif",
 };
 
 export function RepairTicketView({ ticket, mode, format, settingsOverride, template }: RepairTicketViewProps) {
@@ -109,7 +111,7 @@ export function RepairTicketView({ ticket, mode, format, settingsOverride, templ
     </div>
   );
 
-  const deviceLine = [ticket.brand, ticket.model, ticket.color].filter(Boolean).join(' ');
+  const deviceLine = [joinBrandModel(ticket.brand, ticket.model), ticket.color].filter(Boolean).join(' ');
 
   const meta = (
     <>
@@ -226,7 +228,7 @@ export function RepairTicketView({ ticket, mode, format, settingsOverride, templ
         {showPowered && <div style={{ textAlign: 'center', marginTop: 3 }}>Powered by UchPOS</div>}
         {print.show_qr_code && (
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: 5 }}>
-            <QRCodeSVG value={qrRef} size={fmt === 'thermal_80mm' ? 64 : 52} />
+            <QRCodeSVG value={qrRef} size={PRINT_QR_SIZE_PX[fmt]} marginSize={QR_QUIET_ZONE_MODULES} />
           </div>
         )}
       </div>
@@ -237,10 +239,10 @@ export function RepairTicketView({ ticket, mode, format, settingsOverride, templ
 
   const partsRows = ticket.parts_used.map((part, index) => (
     <tr key={index}>
-      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd' }}>
+      <td style={{ padding: '4px 6px', borderBottom: '1px solid #000' }}>
         {part.quantity}x {part.name}
       </td>
-      <td style={{ padding: '4px 6px', borderBottom: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap' }}>
+      <td style={{ padding: '4px 6px', borderBottom: '1px solid #000', textAlign: 'right', whiteSpace: 'nowrap' }}>
         {formatCurrency(part.unit_price * part.quantity, money)}
       </td>
     </tr>
@@ -375,7 +377,7 @@ export function RepairTicketView({ ticket, mode, format, settingsOverride, templ
           )}
           {print.show_qr_code && (
             <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <QRCodeSVG value={qrRef} size={84} />
+              <QRCodeSVG value={qrRef} size={PRINT_QR_SIZE_PX.invoice_a4} marginSize={QR_QUIET_ZONE_MODULES} />
               <div style={{ fontSize: 8.5 }}>{ticket.ticket_number}</div>
             </div>
           )}

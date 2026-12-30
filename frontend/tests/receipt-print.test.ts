@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { collapseRepeatedBrand, joinBrandModel } from '../src/lib/deviceName';
-import { publicPortalOrigin, QR_QUIET_ZONE_MODULES, RECEIPT_QR_SIZE_PX, verifyUrl } from '../src/lib/portal';
+import { publicPortalOrigin, QR_QUIET_ZONE_MODULES, PRINT_QR_SIZE_PX, verifyUrl } from '../src/lib/portal';
 import { formatMoney } from '../src/lib/utils';
 import { currencySymbol, formatCurrency } from '../src/utils/currency';
 
@@ -154,7 +154,7 @@ describe('receipt QR geometry', () => {
   });
 
   // A code that is technically correct but 1.4px per module is the one a customer blames the store for.
-  it.each(Object.entries(RECEIPT_QR_SIZE_PX))(
+  it.each(Object.entries(PRINT_QR_SIZE_PX))(
     'keeps at least 2.5px per module on %s',
     (format, size) => {
       const cells = modulesFor(payload) + QR_QUIET_ZONE_MODULES * 2;
@@ -167,7 +167,7 @@ describe('receipt QR geometry', () => {
   it('still clears 2.5px per module for a longer branch code', () => {
     const long = verifyUrl('RCP-MAINLAND-EAST-20261230-ABCDEFGH', 'https://uchpos.vercel.app');
     const cells = modulesFor(long) + QR_QUIET_ZONE_MODULES * 2;
-    expect(RECEIPT_QR_SIZE_PX.thermal_58mm / cells).toBeGreaterThanOrEqual(2.5);
+    expect(PRINT_QR_SIZE_PX.thermal_58mm / cells).toBeGreaterThanOrEqual(2.5);
   });
 });
 

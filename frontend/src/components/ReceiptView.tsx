@@ -7,7 +7,7 @@ import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { customerTypeLabel } from '../lib/customerTypes';
 import { a4BankRows, bankDisplayName, sortBankAccountsForReceipt, thermalBankLine } from '../lib/bankCurrency';
 import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
-import { QR_QUIET_ZONE_MODULES, RECEIPT_QR_SIZE_PX, verifyUrl } from '../lib/portal';
+import { QR_QUIET_ZONE_MODULES, PRINT_QR_SIZE_PX, verifyUrl } from '../lib/portal';
 import type { PrintSettings, ReceiptFormat, ReceiptPaperSize, ReceiptTemplate, Sale, StoreSettings } from '../lib/types';
 
 interface ReceiptViewProps {
@@ -276,7 +276,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         {showPowered && <div style={{ textAlign: 'center', marginTop: 3 }}>Powered by UchPOS</div>}
         {print.show_qr_code && (
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: 5 }}>
-            <QRCodeSVG value={receiptRef} size={RECEIPT_QR_SIZE_PX[fmt]} marginSize={QR_QUIET_ZONE_MODULES} />
+            <QRCodeSVG value={receiptRef} size={PRINT_QR_SIZE_PX[fmt]} marginSize={QR_QUIET_ZONE_MODULES} />
           </div>
         )}
         {print.show_qr_code && (
@@ -493,7 +493,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <QRCodeSVG
                 value={receiptRef}
-                size={RECEIPT_QR_SIZE_PX.invoice_a4}
+                size={PRINT_QR_SIZE_PX.invoice_a4}
                 marginSize={QR_QUIET_ZONE_MODULES}
               />
               <div style={{ fontSize: detailSize }}>{sale.receipt_no}</div>
