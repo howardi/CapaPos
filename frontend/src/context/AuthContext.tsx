@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { AuthCacheEntry, AuthUser, LoginResponse, OfflineUser, RegisterRequest, StoreSettings } from '../lib/types';
 import { derivePasswordVerifier, nowIso, pinHashMatches, verifyPasswordVerifier } from '../lib/utils';
 import type { SettingsStatus } from '../lib/onboarding';
+import { currentAppPath } from '../lib/authReturn';
 import { loginCursor } from '../lib/syncCursor';
 import {
   cacheAuthProfile,
@@ -408,13 +409,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   /**
-   * Locking keeps the token and the cached credentials, so this is a hand-off, not an exit — the
-   * next operator unlocks from `/login` rather than whichever till page the last one was left on,
-   * and `fromLock` sends them straight to the PIN pad instead of the online password form.
+   * Locking keeps the token and the cached credentials, so this is a hand-off, not an exit: the
+   * operator goes to the PIN pad (`fromLock`) and the route they were working on travels with them
+   * in `returnTo`, so unlocking puts the till back exactly where the last one left it.
    */
   const lock = useCallback(() => {
+    const returnTo = currentAppPath();
     persist({ token: session.token, user: null, offline: false });
-    navigate('/login', { replace: true, state: { fromLock: true } });
+    navigate('/login', { replace: true, state: { fromLock: true, returnTo } });
   }, [persist, session.token, navigate]);
 
   /**

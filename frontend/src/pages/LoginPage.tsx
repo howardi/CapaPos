@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { CloudOff, KeyRound, Lock, LogIn, Mail, User, Wifi } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -9,6 +9,7 @@ import { BrandLogo } from '../components/BrandLogo';
 import { UserAvatar } from '../components/UserAvatar';
 import { ApiError } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
+import { safeReturnPath } from '../lib/authReturn';
 
 interface UnlockProfile {
   id: string;
@@ -23,10 +24,13 @@ interface UnlockProfile {
 export function LoginPage() {
   const { login, offlineLogin, offlinePasswordLogin } = useAuth();
   const syncState = useSyncState();
+  const navigate = useNavigate();
   // A lock is a staff handover, not a cold start: the person at the till already has cached
-  // credentials, so the PIN pad must be up even when the network happens to be alive.
-  const unlockedHere = (useLocation().state as { fromLock?: boolean } | null)?.fromLock === true;
-  const [mode, setMode] = useState<'online' | 'pin'>(() => (unlockedHere ? 'pin' : 'online'));
+  // credentials, so the PIN pad must be up and it must send them back to the route the lock left.
+  const handoff = useLocation().state as { fromLock?: boolean; returnTo?: unknown } | null;
+  const fromLock = handoff?.fromLock === true;
+  const returnTo = fromLock ? safeReturnPath(handoff?.returnTo) : null;
+  const [mode, setMode] = useState<'online' | 'pin'>(() => (fromLock ? 'pin' : 'online'));
   const [method, setMethod] = useState<'pin' | 'password'>('pin');
   const [identifier, setIdentifier] = useState('');
   const [account, setAccount] = useState('');
@@ -79,8 +83,8 @@ export function LoginPage() {
 
   useEffect(() => {
     if (profiles.length === 0) return;
-    setMode(online && !unlockedHere ? 'online' : 'pin');
-  }, [online, profiles.length, unlockedHere]);
+    setMode(online && !fromLock ? 'online' : 'pin');
+  }, [online, profiles.length, fromLock]);
 
   // "Online" in the browser is not "the API answers", so probe before trusting the tab choice.
   useEffect(() => {
@@ -99,12 +103,18 @@ export function LoginPage() {
     (method === 'pin' ? pinRef : passwordRef).current?.focus();
   }, [mode, method, chosen?.id]);
 
+  /** A hand-off resumes the route the till was locked on; anything else starts on the dashboard. */
+  const resumeLockedRoute = () => {
+    if (fromLock) navigate(returnTo ?? '/', { replace: true });
+  };
+
   const submitOnline = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setError('');
     try {
       await login(account, password);
+      resumeLockedRoute();
     } catch (err) {
       if (err instanceof ApiError && err.status === 0) {
         // A sleeping server is not a dead end: hand the operator straight to the unlock
@@ -132,6 +142,7 @@ export function LoginPage() {
     try {
       if (method === 'pin') await offlineLogin(who, pin);
       else await offlinePasswordLogin(who, password);
+      resumeLockedRoute();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unlock failed');
       if (method === 'pin') {
