@@ -4,7 +4,13 @@ import { useAuth } from './context/AuthContext';
 import { onboardingDecision } from './lib/onboarding';
 import { Layout } from './components/Layout';
 
-const Homepage = lazy(() => import('./pages/Homepage').then((m) => ({ default: m.Homepage })));
+const Homepage = lazy(() => import('./pages/public/Homepage').then((m) => ({ default: m.Homepage })));
+const PublicLayout = lazy(() => import('./pages/public/PublicLayout').then((m) => ({ default: m.PublicLayout })));
+const FeaturesPage = lazy(() => import('./pages/public/FeaturesPage').then((m) => ({ default: m.FeaturesPage })));
+const PricingPage = lazy(() => import('./pages/public/PricingPage').then((m) => ({ default: m.PricingPage })));
+const PublicRepairsPage = lazy(() => import('./pages/public/RepairsPage').then((m) => ({ default: m.RepairsPage })));
+const OfflineSyncPage = lazy(() => import('./pages/public/OfflineSyncPage').then((m) => ({ default: m.OfflineSyncPage })));
+const ResourcesPage = lazy(() => import('./pages/public/ResourcesPage').then((m) => ({ default: m.ResourcesPage })));
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('./pages/RegisterPage').then((m) => ({ default: m.RegisterPage })));
 const VerifyPage = lazy(() => import('./pages/VerifyPage').then((m) => ({ default: m.VerifyPage })));
@@ -101,7 +107,14 @@ export default function App() {
     return (
       <Suspense fallback={<RouteFallback />}>
         <Routes>
-          <Route path="/" element={<Homepage />} />
+          <Route element={<PublicLayout />}>
+            <Route path="/" element={<Homepage />} />
+            <Route path="/features" element={<FeaturesPage />} />
+            <Route path="/pricing" element={<PricingPage />} />
+            <Route path="/repairs" element={<PublicRepairsPage />} />
+            <Route path="/offline-sync" element={<OfflineSyncPage />} />
+            <Route path="/resources" element={<ResourcesPage />} />
+          </Route>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="*" element={<Navigate to="/login" replace />} />
