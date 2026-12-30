@@ -833,3 +833,119 @@ describe('import all sheets', () => {
     expect(plans[1].rows[1].ignoreReason).toContain('Totals row');
   });
 });
+
+/* ------------------------------ branch mismatch ------------------------------ */
+
+const branchHeaders = ['Item Name', 'Brand', 'Model', 'IMEI', 'Qty', 'Price', 'Branch'];
+const branchMapping = autoMap(branchHeaders, FIELDS.inventory);
+const mainBranch: ImportCorpus = { ...emptyCorpus, branchName: 'Main' };
+
+function branchSheet(rows: string[][], options: ImportOptions = {}) {
+  return buildRows('inventory', tab(branchHeaders, rows), branchMapping, mainBranch, options);
+}
+
+const OFF_BRANCH_ROWS = [
+  ['iPhone 15 128GB', 'Apple', 'iPhone 15', '353988001234567', '', '780000', 'Port Harcourt Main'],
+  ['Anker PowerCore 26800', 'Anker', 'PB-26800', '', '50', '22000', 'Port Harcourt Main'],
+];
+
+describe('branch mismatch handling', () => {
+  it('reads a Branch column into the branch field', () => {
+    expect(branchMapping.branch_name).toBe(6);
+  });
+
+  it('accepts the sheet that names this till, whatever the case or an absent cell', () => {
+    const rows = branchSheet([
+      ['Anker PowerCore 26800', 'Anker', 'PB-26800', '', '50', '22000', 'Main'],
+      ['USB-C Cable 1m', 'Generic', '', '', '120', '1800', 'MAIN'],
+      ['Mystery Box', 'Generic', '', '', '10', '1200', ''],
+    ]);
+    expect(rows.every((r) => r.ok)).toBe(true);
+    expect(rows.some((r) => r.branchRedirect)).toBe(false);
+  });
+
+  it('rejects every row naming another branch while strict', () => {
+    const rows = branchSheet(OFF_BRANCH_ROWS);
+    expect(rows.map((r) => r.ok)).toEqual([false, false]);
+    expect(rows[0].error).toBe('Branch mismatch: Port Harcourt Main');
+    expect(rows[1].error).toBe('Branch mismatch: Port Harcourt Main');
+    expect(rows[0].record).toBeUndefined();
+  });
+
+  it('stocks an unmatched branch here under a fallback, flagged not failed', () => {
+    const rows = branchSheet(OFF_BRANCH_ROWS, { branchMode: 'current' });
+    expect(rows.map((r) => r.ok)).toEqual([true, true]);
+    expect(rows.map((r) => r.branchRedirect)).toEqual([true, true]);
+    for (const row of rows) {
+      expect(row.warning).toContain('Sheet branch "Port Harcourt Main" — saved to Main');
+      expect(row.error).toBeUndefined();
+    }
+    expect(rows[0].rowType).toBe('device');
+    expect(rows[0].record).toMatchObject({ imei_1: '353988001234567' });
+    expect(rows[1].record).toMatchObject({ quantity_on_hand: 50 });
+  });
+
+  it('leaves rows that name this till unflagged even in fallback mode', () => {
+    const rows = branchSheet([['Anker PowerCore 26800', 'Anker', 'PB-26800', '', '50', '22000', 'Main']], {
+      branchMode: 'current',
+    });
+    expect(rows[0].ok).toBe(true);
+    expect(rows[0].branchRedirect).toBeUndefined();
+    expect(rows[0].warning ?? '').not.toContain('Sheet branch');
+  });
+
+  it('carries the fallback through the whole-workbook plan', () => {
+    const plans = planSheets([tab(branchHeaders, OFF_BRANCH_ROWS)], mainBranch, {
+      fallbackKind: 'inventory',
+      branchMode: 'current',
+    });
+    expect(plans[0].rows.every((r) => r.ok && r.branchRedirect)).toBe(true);
+
+    const strict = planSheets([tab(branchHeaders, OFF_BRANCH_ROWS)], mainBranch, { fallbackKind: 'inventory' });
+    expect(strict[0].rows.every((r) => !r.ok)).toBe(true);
+  });
+
+  it('imports everything once the branch column is left unmapped', () => {
+    const unmapped = { ...branchMapping, branch_name: -1 };
+    const rows = buildRows('inventory', tab(branchHeaders, OFF_BRANCH_ROWS), unmapped, mainBranch);
+    expect(rows.every((r) => r.ok)).toBe(true);
+    expect(rows.some((r) => r.branchRedirect || r.warning?.includes('Sheet branch'))).toBe(false);
+  });
+
+  it('still refuses a row broken for some reason other than its branch', () => {
+    const rows = branchSheet(
+      [
+        ['iPhone 15', 'Apple', 'iPhone 15', '353988001234567', '', '780000', 'Port Harcourt'],
+        ['Cable', 'Generic', '', '', '120', 'freebie', 'Port Harcourt'],
+      ],
+      { branchMode: 'current' },
+    );
+    expect(rows[0].ok).toBe(true);
+    expect(rows[1].ok).toBe(false);
+    expect(rows[1].error).toMatch(/price/i);
+  });
+});
+
+describe('branch mismatch across the paste path', () => {
+  const pasted = readPastedTabs(
+    'Item name\tIMEI\tQty\tSell price\tBranch\n' +
+      'iPhone 15 128GB\t353988001234567\t\t780000\tPort Harcourt Main\n' +
+      'Anker PowerCore 26800\t\t50\t22000\tPort Harcourt Main\n',
+  );
+
+  it('blocks the whole sheet while strict', () => {
+    const plan = planSheets(pasted, mainBranch)[0];
+    expect(plan.kind).toBe('inventory');
+    expect(plan.rows.map((r) => r.ok)).toEqual([false, false]);
+    expect(plan.rows[0].error).toBe('Branch mismatch: Port Harcourt Main');
+  });
+
+  it('delivers every row once the fallback is picked', () => {
+    const plan = planSheets(pasted, mainBranch, { branchMode: 'current' })[0];
+    expect(plan.rows.every((r) => r.ok && r.branchRedirect)).toBe(true);
+    expect(plan.rows.map((r) => r.rowType)).toEqual(['device', 'bulk']);
+    for (const row of plan.rows) {
+      expect(row.warning).toContain('Sheet branch "Port Harcourt Main" — saved to Main');
+    }
+  });
+});

@@ -44,6 +44,25 @@ export const ROW_MODES: { value: RowMode; label: string; blurb: string }[] = [
   { value: 'accessory', label: 'Force Bulk / Accessory', blurb: 'Every row becomes a quantity item; identifiers are ignored.' },
 ];
 
+/**
+ * What a sheet branch name that is not this till means. A till only ever stocks its own branch, so the
+ * fallback reads the label as noise rather than inventing a branch nobody created.
+ */
+export type BranchMode = 'strict' | 'current';
+
+export const BRANCH_MODES: { value: BranchMode; label: string; blurb: string }[] = [
+  {
+    value: 'strict',
+    label: 'Use whatever the sheet says (strict)',
+    blurb: 'A row naming another branch is rejected so the mistake gets fixed in the sheet.',
+  },
+  {
+    value: 'current',
+    label: 'Assign unmatched branches to this branch',
+    blurb: 'A row naming another branch is imported here and flagged in amber instead of rejected.',
+  },
+];
+
 export interface ImportKindMeta {
   value: ImportKind;
   label: string;
@@ -378,6 +397,8 @@ export interface ImportRow {
   /** A blank or totals row: not an error, and nothing is written for it. */
   ignored?: boolean;
   ignoreReason?: string;
+  /** The sheet named another branch and the row was brought here instead of rejected. */
+  branchRedirect?: boolean;
   /** Display values for PREVIEW_FIELDS, in that order. */
   cells: string[];
   /** Absent on a rejected row: there is nothing to write. */
@@ -631,6 +652,8 @@ export interface ImportOptions {
   category?: string;
   /** Inventory sheets only: type every row from its identifiers, or force one side. */
   rowMode?: RowMode;
+  /** Rows naming a branch other than this till: reject them, or bring them into this branch. */
+  branchMode?: BranchMode;
 }
 
 /** Totals and footers a dealer leaves at the bottom of a sheet — never stock. */
@@ -686,7 +709,16 @@ export function buildRows(
 ): ImportRow[] {
   const inFile = new Set<string>();
   const branchName = corpus.branchName ?? '';
-  const branchOk = (name: string) => !name || !branchName || name.toLowerCase() === branchName.toLowerCase();
+  /**
+   * A till only stocks its own branch, so an unmatched sheet name is either a mistake to fix in the
+   * sheet or a column to ignore — never a branch to invent.
+   */
+  const branchFlag = (name: string): { error?: string; warning?: string } => {
+    if (!name || !branchName || name.toLowerCase() === branchName.toLowerCase()) return {};
+    return (options.branchMode ?? 'strict') === 'strict'
+      ? { error: `Branch mismatch: ${name}` }
+      : { warning: `Sheet branch "${name}" — saved to ${branchName}` };
+  };
   const universal = kind === 'inventory';
   const takenSkus = new Set(corpus.products.map((p) => p.sku.toLowerCase()));
 
@@ -772,9 +804,8 @@ export function buildRows(
     const numericError = qty.error ?? cost.error ?? retail.error ?? wholesale.error ?? reorder.error;
     if (numericError) return blank(numericError, name, sku, cells);
     if (qty.value < 0) return blank('Negative quantity', name, sku, cells);
-    if (!branchOk(cell(row, mapping, 'branch_name'))) {
-      return blank(`Branch mismatch: ${cell(row, mapping, 'branch_name')}`, name, sku, cells);
-    }
+    const branch = branchFlag(cell(row, mapping, 'branch_name'));
+    if (branch.error) return blank(branch.error, name, sku, cells);
 
     const skuKey = `sku:${sku.toLowerCase()}`;
     const barcodeKey = barcode ? `barcode:${barcode.toLowerCase()}` : '';
@@ -803,6 +834,7 @@ export function buildRows(
         : undefined);
 
     const notes: string[] = [];
+    if (branch.warning) notes.push(branch.warning);
     if (wholesale.value > 0 && retail.value > 0 && wholesale.value > retail.value) {
       notes.push('Wholesale price is above retail');
     } else if (existing) {
@@ -820,6 +852,7 @@ export function buildRows(
       cells,
       record,
       ...(existing ? { existingId: existing.id } : {}),
+      ...(branch.warning ? { branchRedirect: true } : {}),
       ...(notes.length ? { warning: notes.join(' · ') } : {}),
     };
   }
@@ -841,9 +874,8 @@ export function buildRows(
       if (!brand || !model) return blank('Missing brand or model', label, imei, cells);
       if (!imei) return blank('IMEI 1 required', label, '', cells);
     }
-    if (!branchOk(cell(row, mapping, 'branch_name'))) {
-      return blank(`Branch mismatch: ${cell(row, mapping, 'branch_name')}`, label, imei, cells);
-    }
+    const branch = branchFlag(cell(row, mapping, 'branch_name'));
+    if (branch.error) return blank(branch.error, label, imei, cells);
 
     const battery = readNumber(cell(row, mapping, 'battery_health_pct'), 'Battery health');
     const cost = readNumber(cell(row, mapping, 'cost_price'), 'Cost price');
@@ -890,6 +922,7 @@ export function buildRows(
         (!!serial && ((u.serial_number ?? '').toLowerCase() === serial.toLowerCase() || u.imei_1.toLowerCase() === serial.toLowerCase())),
     );
     const unitNotes: string[] = [];
+    if (branch.warning) unitNotes.push(branch.warning);
     if (existing) unitNotes.push('Identifier already on the system — reprices it in update mode');
     if (retail.value <= 0) unitNotes.push('No retail price in the sheet — it saves at 0');
     if (!brand) unitNotes.push('No brand in the sheet — the device saves with a blank brand');
@@ -903,6 +936,7 @@ export function buildRows(
       cells,
       record,
       ...(existing ? { existingId: existing.id } : {}),
+      ...(branch.warning ? { branchRedirect: true } : {}),
       ...(unitNotes.length ? { warning: unitNotes.join(' · ') } : {}),
     };
   }

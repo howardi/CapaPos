@@ -22,6 +22,7 @@ import { Modal } from './Modal';
 import { ResponsiveTable, type Column } from './ResponsiveTable';
 import { db, runDataImport, type ImportMode, type ImportOutcome } from '../db/dexie';
 import {
+  BRANCH_MODES,
   FIELDS,
   IMPORT_KINDS,
   PREVIEW_FIELDS,
@@ -38,6 +39,7 @@ import {
   retab,
   unmappedColumns,
   usableTabs,
+  type BranchMode,
   type ImportCorpus,
   type ImportKind,
   type ImportRow,
@@ -86,6 +88,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
   const [mapping, setMapping] = useState<Record<string, number>>({});
   const [targetCategory, setTargetCategory] = useState('');
   const [rowMode, setRowMode] = useState<RowMode>('auto');
+  const [branchMode, setBranchMode] = useState<BranchMode>('strict');
   const [mode, setMode] = useState<ImportMode>('skip');
   const [sheetUrl, setSheetUrl] = useState('');
   const [pasteText, setPasteText] = useState('');
@@ -113,20 +116,24 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
   const activeTab = tabs.find((t) => t.name === tabName) ?? tabs[0];
   /** Whole-workbook mode: every tab keeps its own detected kind, header row and column map. */
   const plans = useMemo<SheetPlan[]>(
-    () => (allSheets && corpus ? planSheets(tabs, corpus, { category: targetCategory, rowMode }) : []),
-    [allSheets, tabs, corpus, targetCategory, rowMode],
+    () => (allSheets && corpus ? planSheets(tabs, corpus, { category: targetCategory, rowMode, branchMode }) : []),
+    [allSheets, tabs, corpus, targetCategory, rowMode, branchMode],
   );
   const rows = useMemo<ImportRow[]>(() => {
     if (!corpus) return [];
     if (allSheets) return plans.flatMap((plan) => plan.rows);
-    return activeTab ? buildRows(kind, activeTab, mapping, corpus, { category: targetCategory, rowMode }) : [];
-  }, [allSheets, plans, activeTab, corpus, kind, mapping, targetCategory, rowMode]);
+    const options = { category: targetCategory, rowMode, branchMode };
+    return activeTab ? buildRows(kind, activeTab, mapping, corpus, options) : [];
+  }, [allSheets, plans, activeTab, corpus, kind, mapping, targetCategory, rowMode, branchMode]);
   const validRows = useMemo(() => rows.filter((r) => r.ok), [rows]);
   const matched = validRows.filter((r) => r.existingId).length;
   const fresh = validRows.length - matched;
   const ignored = rows.filter((r) => r.ignored).length;
   const invalid = rows.length - validRows.length - ignored;
   const warned = validRows.filter((r) => r.warning).length;
+  /** Rows the sheet attributes to a branch this till is not: rejected now, redirected in fallback mode. */
+  const branchBlocked = rows.filter((r) => r.error?.startsWith('Branch mismatch:')).length;
+  const branchRedirects = validRows.filter((r) => r.branchRedirect).length;
   const deviceRows = validRows.filter((r) => r.rowType === 'device').length;
   const bulkRows = validRows.filter((r) => r.rowType === 'bulk').length;
   /** Only a sheet whose rows were typed one at a time has a Device/Accessory column to show. */
@@ -168,6 +175,7 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
     setMapping({});
     setTargetCategory('');
     setRowMode('auto');
+    setBranchMode('strict');
     setAllSheets(false);
     setResult(null);
     setError('');
@@ -809,6 +817,41 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
               </div>
             )}
 
+            {(allSheets || kind === 'inventory' || kind === 'serialized' || kind === 'accessory') && (
+              <div>
+                <label className="label">Unmatched branch</label>
+                <select
+                  className="input max-w-xs"
+                  value={branchMode}
+                  onChange={(e) => setBranchMode(e.target.value as BranchMode)}
+                >
+                  {BRANCH_MODES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {BRANCH_MODES.find((m) => m.value === branchMode)?.blurb} Either way every row is stocked in{' '}
+                  {settings?.branch_name || 'this branch'} — the importer never creates a branch to hold it.
+                </p>
+                {branchBlocked > 0 && (
+                  <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">
+                    {branchBlocked} row{branchBlocked === 1 ? '' : 's'} name a branch this till is not. Tip:{' '}
+                    {allSheets
+                      ? ' select a fallback above, or pick one tab to unmap its branch column by hand.'
+                      : ` set ${fieldLabel('branch_name')} to “— not mapped —” to import into your current branch, or select a fallback branch above.`}
+                  </p>
+                )}
+                {branchRedirects > 0 && (
+                  <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">
+                    {branchRedirects} row{branchRedirects === 1 ? '' : 's'} named another branch and will be stocked in{' '}
+                    {settings?.branch_name || 'this branch'}. Transfer the stock out afterwards if that is wrong.
+                  </p>
+                )}
+              </div>
+            )}
+
             {!allSheets && (
               <div>
                 <div className="mb-2 flex items-center justify-between gap-2">
@@ -1003,6 +1046,13 @@ export function DataImportModal({ open, onClose, defaultKind = 'inventory', seed
                 </span>
                 {ignored > 0 && <span className="text-slate-500">· {ignored} totals/blank row{ignored === 1 ? '' : 's'} ignored</span>}
               </div>
+            )}
+
+            {branchRedirects > 0 && (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+                {branchRedirects} row{branchRedirects === 1 ? '' : 's'} name a branch this store does not have. They
+                stock under {settings?.branch_name || 'this branch'} — no branch is created for the other name.
+              </p>
             )}
 
             {warned > 0 && (
