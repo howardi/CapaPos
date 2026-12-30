@@ -159,8 +159,8 @@ export function Homepage() {
               Built for Real Shops. <span className="text-emerald-500">Online or Offline.</span>
             </h1>
             <p className="mt-5 max-w-xl text-base text-slate-300 sm:text-lg">
-              The ultimate POS and inventory system for phone, laptop, and repair stores. Track IMEI &amp; serials,
-              manage multi-branch stock, and run sales seamlessly with zero internet required.
+              The POS and inventory system for phone, laptop, and repair stores. Track IMEI &amp; serials, manage
+              multi-branch stock, and keep selling even when the internet drops.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
               <Link to="/register" className="btn-primary">
