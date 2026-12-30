@@ -54,10 +54,14 @@ _DELIVERY_FIELD_LIMITS = {
 # as Unspecified; anything else is either a client bug or a push built to corrupt the Money Out ledger.
 EXPENSE_PAYMENT_METHODS = {"cash", "bank_transfer", "pos_card", "other"}
 
-# The product picker squeezes a photo to 320px and 50KB before it is queued, so a longer string is not
+# The item picker squeezes a photo to 320px and 50KB before it is queued, so a longer string is not
 # an image this app made. Bounding it here is what stops a hostile client from parking megabytes of
-# arbitrary base64 on every product document a store owns.
-_MAX_PRODUCT_IMAGE_CHARS = 52_000
+# arbitrary base64 on every product or device document a store owns.
+_MAX_ITEM_IMAGE_CHARS = 52_000
+
+# What a canvas can encode. A bare `data:image/` test still admits SVG, which is markup rather than
+# pixels, so an item photo is accepted only as one of the raster types the picker can produce.
+_ITEM_IMAGE_PREFIXES = ("data:image/png", "data:image/webp", "data:image/jpeg")
 
 
 class _ForeignRecordError(Exception):
@@ -361,6 +365,13 @@ async def _apply_sale(
                 f"Insufficient stock for {item.get('name')}: "
                 f"server has {product.get('quantity_on_hand')}, sale needs {qty}",
             )
+
+    # A traded-in device photo is inserted verbatim with the rest of the unit below, so it is
+    # bounded here — the sale push path must not be a side door around the device update guard.
+    for trade_in in payload.get("trade_in_units") or []:
+        image_error = _item_image_error(trade_in, label="Device")
+        if image_error:
+            return _conflict(event.client_event_id, image_error)
 
     # Apply authoritative server cost prices so client-sent values cannot be spoofed.
     for item in serialized_items:
@@ -1342,19 +1353,20 @@ async def _apply_rider(
     return result
 
 
-def _product_image_error(payload: dict[str, Any]) -> str | None:
+def _item_image_error(payload: dict[str, Any], *, label: str = "Product") -> str | None:
     """An item photo is optional, small and an image — anything else is refused before it is stored.
 
-    A product without the key is normal (every row created before the photo picker exists), so absence is
+    A record without the key is normal (every row created before the photo picker exists), so absence is
     not an error; an empty string is how the app says "remove the photo", which the replace-upsert then drops.
+    Products and serialized units arrive through different write paths but share one budget and one check.
     """
     image = payload.get("image_url")
     if image is None or image == "":
         return None
-    if not isinstance(image, str) or not image.startswith("data:image/"):
-        return "Product image must be an image data URL"
-    if len(image) > _MAX_PRODUCT_IMAGE_CHARS:
-        return "Product image is too large to store"
+    if not isinstance(image, str) or not image.startswith(_ITEM_IMAGE_PREFIXES):
+        return f"{label} image must be an image data URL"
+    if len(image) > _MAX_ITEM_IMAGE_CHARS:
+        return f"{label} image is too large to store"
     return None
 
 
@@ -1425,7 +1437,7 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
             elif event.entity_type == "rider" and event.action in ("create", "update"):
                 result = await _apply_rider(db, event, payload, user)
             elif event.entity_type == "product":
-                image_error = _product_image_error(payload)
+                image_error = _item_image_error(payload)
                 if image_error:
                     result = _conflict(event.client_event_id, image_error)
                 else:
@@ -1440,7 +1452,11 @@ async def process_event(db, event: SyncEventIn, user: dict[str, Any]) -> SyncPus
                         db, event, payload, tenant_id, "products", preserve=preserve
                     )
             elif event.entity_type == "serialized_unit":
-                result, _ = await _apply_staleness_upsert(db, event, payload, tenant_id, "serialized_units")
+                image_error = _item_image_error(payload, label="Device")
+                if image_error:
+                    result = _conflict(event.client_event_id, image_error)
+                else:
+                    result, _ = await _apply_staleness_upsert(db, event, payload, tenant_id, "serialized_units")
             elif event.entity_type == "customer":
                 result = await _apply_customer(db, event, payload, user)
             elif event.entity_type == "transfer":

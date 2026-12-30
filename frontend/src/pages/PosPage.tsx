@@ -1411,17 +1411,25 @@ export function PosPage() {
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   {browseCells.units.map((unit) => (
                     <div key={unit.id} className="card flex min-w-0 flex-col gap-2 border-navy-600 p-3">
-                      <div className="min-w-0">
-                        <div className="line-clamp-2 text-sm font-semibold text-slate-200">
-                          {unit.brand} {unit.model}
-                        </div>
-                        <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[10px] text-emerald-400">
-                            {unit.imei_1 || unit.serial_number}
-                          </span>
-                          <span className="shrink-0 rounded-full bg-navy-800 px-1.5 py-0.5 text-[9px] font-semibold text-slate-400">
-                            {unit.condition}
-                          </span>
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <ItemImage
+                          name={`${unit.brand} ${unit.model}`}
+                          category={`${unit.brand} ${unit.model}`}
+                          imageUrl={unit.image_url}
+                          className="h-11 w-11 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="line-clamp-2 text-sm font-semibold text-slate-200">
+                            {unit.brand} {unit.model}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <span className="truncate font-mono text-[10px] text-emerald-400">
+                              {unit.imei_1 || unit.serial_number}
+                            </span>
+                            <span className="shrink-0 rounded-full bg-navy-800 px-1.5 py-0.5 text-[9px] font-semibold text-slate-400">
+                              {unit.condition}
+                            </span>
+                          </div>
                         </div>
                       </div>
                       <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">

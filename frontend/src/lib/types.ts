@@ -59,6 +59,8 @@ export type LedgerReason =
 export interface SerializedUnit {
   id: string;
   product_id?: string;
+  /** Compressed device photo, capped at 320px and 50KB by the uploader, so a till can hold the whole wall offline. */
+  image_url?: string;
   imei_1: string;
   imei_2?: string;
   serial_number?: string;

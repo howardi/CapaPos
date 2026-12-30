@@ -1064,6 +1064,92 @@ async def run() -> int:
             not (await db.products.find_one({"_id": prod_a})).get("image_url"),
         )
 
+        # ---------- device photo ----------
+        # A unit can be written two ways: a direct device edit, and the trade-in block a sale
+        # carries. Both go through one guard, or a till could smuggle a raw camera file past the
+        # picker by riding it into an accepted sale.
+        device_photo = dict(unit_doc(unit_a), image_url=TINY_WEBP, updated_at=ts(1100))
+        res_unit_photo = await push(client_a, [event("serialized_unit", "update", device_photo)])
+        check(
+            "a device accepts the photo the picker produced",
+            list(res_unit_photo.values())[0]["status"] == "applied",
+            str(list(res_unit_photo.values())),
+        )
+        check(
+            "the device photo is stored on the tenant's own unit",
+            (await db.serialized_units.find_one({"_id": unit_a}))["image_url"] == TINY_WEBP,
+        )
+
+        device_big = dict(device_photo, image_url="data:image/png;base64," + "A" * 60_000, updated_at=ts(1200))
+        res_unit_big = await push(client_a, [event("serialized_unit", "update", device_big)])
+        unit_big_v = list(res_unit_big.values())[0]
+        check(
+            "an oversized device photo is refused",
+            unit_big_v["status"] == "conflict" and "too large" in unit_big_v["message"],
+            str(unit_big_v)[:160],
+        )
+
+        device_svg = dict(device_photo, image_url="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", updated_at=ts(1300))
+        res_unit_svg = await push(client_a, [event("serialized_unit", "update", device_svg)])
+        check(
+            "a vector masquerading as a device photo is refused",
+            list(res_unit_svg.values())[0]["status"] == "conflict",
+            str(list(res_unit_svg.values()))[:160],
+        )
+        check(
+            "the refused device photos leave the stored one alone",
+            (await db.serialized_units.find_one({"_id": unit_a}))["image_url"] == TINY_WEBP,
+        )
+
+        device_pull = await pull(client_a)
+        pulled_unit = next(u for u in device_pull["serialized_units"] if u["id"] == unit_a)
+        check(
+            "the device photo rides the pull so every till shows it",
+            pulled_unit.get("image_url") == TINY_WEBP,
+            str(pulled_unit)[:160],
+        )
+
+        res_unit_clear = await push(
+            client_a,
+            [event("serialized_unit", "update", dict(device_photo, image_url="", updated_at=ts(1400)))],
+        )
+        check(
+            "removing a device photo is an accepted write",
+            list(res_unit_clear.values())[0]["status"] == "applied",
+            str(list(res_unit_clear.values())),
+        )
+        check(
+            "the removed device photo is gone from the server copy",
+            not (await db.serialized_units.find_one({"_id": unit_a})).get("image_url"),
+        )
+
+        smuggled_unit_id = uid("uni")
+        res_tradein_photo = await push(client_a, [event("sale", "create", {
+            "sale": {
+                "id": uid("sal"),
+                "receipt_no": f"ISO-A-{uuid.uuid4().hex[:6].upper()}",
+                "branch_id": "MAIN",
+                "items": [{"type": "accessory", "entity_id": prod_a, "name": "Isolation Test Charger",
+                           "qty": 1, "unit_price": 7500, "line_total": 7500, "cost_price": 4000}],
+                "subtotal": 7500, "discount": 0, "total": 7500,
+                "payments": [{"method": "Cash", "amount": 7500}],
+                "payment_status": "paid",
+                "created_at": ts(-30), "updated_at": ts(1500),
+            },
+            "trade_in_units": [dict(unit_doc(smuggled_unit_id), imei_1="999999999999977",
+                                    image_url="data:image/png;base64," + "A" * 60_000)],
+        })])
+        tradein_v = list(res_tradein_photo.values())[0]
+        check(
+            "a sale cannot smuggle an oversized device photo in as a trade-in",
+            tradein_v["status"] == "conflict" and "too large" in tradein_v["message"],
+            str(tradein_v)[:160],
+        )
+        check(
+            "the refused trade-in device was never registered",
+            await db.serialized_units.find_one({"_id": smuggled_unit_id}) is None,
+        )
+
         # ---------- single-record fetch ----------
         rec = (await client_a.get("/api/sync/record", params={"entity_type": "product", "record_id": prod_a})).json()
         check(

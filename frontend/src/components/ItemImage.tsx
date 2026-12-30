@@ -69,6 +69,8 @@ interface ItemImagePickerProps {
   name?: string;
   category?: string;
   onChange: (next: string) => void;
+  /** Overrides the footer note where one photo stands in for several records, e.g. a bulk intake batch. */
+  hint?: string;
 }
 
 /**
@@ -76,7 +78,7 @@ interface ItemImagePickerProps {
  * into IndexedDB and stall the till's outbox behind it. Clearing writes an empty string rather than
  * deleting the key, which is what tells the server "remove it" instead of "leave what you have".
  */
-export function ItemImagePicker({ value, name, category, onChange }: ItemImagePickerProps) {
+export function ItemImagePicker({ value, name, category, onChange, hint }: ItemImagePickerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -135,6 +137,7 @@ export function ItemImagePicker({ value, name, category, onChange }: ItemImagePi
       ) : (
         <p className="mt-1.5 text-[11px] text-slate-500">
           Resized to 320px and kept under 50KB, so the picture stores offline and syncs to every till.
+          {hint ? ` ${hint}` : ''}
         </p>
       )}
     </div>

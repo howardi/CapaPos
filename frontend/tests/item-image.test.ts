@@ -4,8 +4,9 @@ import { categoryIconFor } from '../src/components/ItemImage';
 import { PRODUCT_IMAGE_BUDGET } from '../src/lib/images';
 import { ACCESSORY_CATEGORIES, CORE_PRODUCT_CATEGORIES } from '../src/lib/categories';
 
-// The server's product-image ceiling in characters (backend/app/routes/sync.py). The picker is what
-// decides whether a photo reaches it, so a budget raised past this line makes every upload a conflict.
+// The server's item-photo ceiling in characters, shared by products and devices
+// (backend/app/routes/sync.py). The picker is what decides whether a photo reaches it, so a
+// budget raised past this line makes every upload a conflict.
 const SERVER_IMAGE_CEILING = 52_000;
 
 describe('item picture fallback icon', () => {
@@ -49,5 +50,22 @@ describe('item picture size budget', () => {
   it('stays square-ish and small enough to sync to every till', () => {
     expect(PRODUCT_IMAGE_BUDGET.maxSide).toBe(320);
     expect(PRODUCT_IMAGE_BUDGET.maxBytes).toBe(50 * 1024);
+  });
+});
+
+describe('device picture fallback', () => {
+  // A serialized unit has no category of its own, so the device forms hand the picker
+  // "brand model" and let these words pick the shape a photo would otherwise replace.
+  it('reads the family out of a brand-and-model name', () => {
+    expect(categoryIconFor('Apple iPhone 15')).toBe(Smartphone);
+    expect(categoryIconFor('Apple MacBook Air 13')).toBe(Laptop);
+    expect(categoryIconFor('Apple iPad Pro 11')).toBe(Tablet);
+    expect(categoryIconFor('Xiaomi Redmi Watch 4')).toBe(Watch);
+  });
+
+  it('answers the neutral box for a brand no needle knows', () => {
+    expect(categoryIconFor('Infinix Hot 40')).toBe(Package);
+    expect(categoryIconFor('Tecno Spark 20')).toBe(Package);
+    expect(categoryIconFor(' ')).toBe(Package);
   });
 });

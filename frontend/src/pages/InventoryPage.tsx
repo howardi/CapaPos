@@ -860,16 +860,23 @@ function SerializedTab() {
             key: 'device',
             header: 'Device',
             render: (unit) => (
-              <div>
-                <div className="font-medium text-slate-200">
-                  {unit.brand} {unit.model}
+              <div className="flex items-center gap-2.5">
+                <ItemImage
+                  name={`${unit.brand} ${unit.model}`}
+                  category={`${unit.brand} ${unit.model}`}
+                  imageUrl={unit.image_url}
+                />
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-200">
+                    {unit.brand} {unit.model}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    {[unit.storage, unit.ram, unit.color].filter(Boolean).join(' • ')}
+                  </div>
+                  {unit.trade_in_customer && (
+                    <div className="text-[10px] text-fuchsia-300">Trade-in from {unit.trade_in_customer}</div>
+                  )}
                 </div>
-                <div className="text-[10px] text-slate-500">
-                  {[unit.storage, unit.ram, unit.color].filter(Boolean).join(' • ')}
-                </div>
-                {unit.trade_in_customer && (
-                  <div className="text-[10px] text-fuchsia-300">Trade-in from {unit.trade_in_customer}</div>
-                )}
               </div>
             ),
           },
@@ -967,12 +974,20 @@ function SerializedTab() {
                 checked={selection.picked.has(unit.id)}
                 onChange={() => selection.toggle(unit.id)}
               />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold text-slate-100">
-                  {unit.brand} {unit.model}
-                </div>
-                <div className="truncate font-mono text-[11px] text-emerald-300">
-                  {unit.imei_1 || unit.serial_number || '—'}
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <ItemImage
+                  name={`${unit.brand} ${unit.model}`}
+                  category={`${unit.brand} ${unit.model}`}
+                  imageUrl={unit.image_url}
+                  className="h-10 w-10"
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-slate-100">
+                    {unit.brand} {unit.model}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-emerald-300">
+                    {unit.imei_1 || unit.serial_number || '—'}
+                  </div>
                 </div>
               </div>
               {statusBadge(unit.status)}
@@ -1106,6 +1121,7 @@ function AddStockModal({ open, onClose }: { open: boolean; onClose: () => void }
   const [price, setPrice] = useState('');
   const [warranty, setWarranty] = useState('12');
   const [lines, setLines] = useState('');
+  const [image, setImage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -1138,6 +1154,7 @@ function AddStockModal({ open, onClose }: { open: boolean; onClose: () => void }
         cost_price: costPrice,
         selling_price: sellingPrice,
         warranty_months: Number(warranty) || 12,
+        image_url: image || undefined,
       }));
       const created = await addSerializedUnits(inputs, settings.branch_id);
       toast('success', `${created.length} device${created.length > 1 ? 's' : ''} added to stock`);
@@ -1234,6 +1251,15 @@ function AddStockModal({ open, onClose }: { open: boolean; onClose: () => void }
             <span className="font-mono">imei_1, imei_2, serial</span>
           </p>
         </div>
+        <div className="sm:col-span-3">
+          <ItemImagePicker
+            value={image}
+            name={`${brand} ${model}`.trim() || 'New device'}
+            category={`${brand} ${model}`.trim()}
+            onChange={setImage}
+            hint="One photo for every device in this batch — change it per unit later."
+          />
+        </div>
         {error && <p className="text-xs text-red-300 sm:col-span-3">{error}</p>}
       </form>
     </Modal>
@@ -1254,6 +1280,7 @@ function EditUnitModal({
   const [status, setStatus] = useState<string>(unit.status);
   const [battery, setBattery] = useState(unit.battery_health_pct != null ? String(unit.battery_health_pct) : '');
   const [condition, setCondition] = useState<UnitCondition>(unit.condition);
+  const [image, setImage] = useState(unit.image_url ?? '');
   const [busy, setBusy] = useState(false);
 
   async function submit(event: React.FormEvent) {
@@ -1265,6 +1292,7 @@ function EditUnitModal({
         cost_price: Number(costPrice),
         status: status as SerializedUnit['status'],
         condition,
+        image_url: image,
         battery_health_pct: battery.trim() ? Number(battery) : null,
       });
       onClose();
@@ -1322,6 +1350,12 @@ function EditUnitModal({
           <label className="label">Battery health %</label>
           <input type="number" min={1} max={100} className="input" value={battery} onChange={(e) => setBattery(e.target.value)} />
         </div>
+        <ItemImagePicker
+          value={image}
+          name={`${unit.brand} ${unit.model}`}
+          category={`${unit.brand} ${unit.model}`}
+          onChange={setImage}
+        />
       </form>
     </Modal>
   );
