@@ -6,6 +6,12 @@ export interface StoreHeaderProps {
   print: PrintSettings;
   format: ReceiptFormat;
   fontSize?: number;
+  /**
+   * Store name size, in px. Left unset every document keeps the old header; the A4 receipt passes its own
+   * ramp band so paper readability can be raised there without re-laying-out repair tickets, statements
+   * and the report sheets that share this header.
+   */
+  storeNameSize?: number;
   /** Right-aligned block on A4 (invoice meta, report title). */
   right?: ReactNode;
   /** Bold line rendered under the store name. */
@@ -27,6 +33,7 @@ export function StoreHeader({
   print,
   format,
   fontSize = 12,
+  storeNameSize,
   right,
   subheading,
   alignment,
@@ -36,6 +43,7 @@ export function StoreHeader({
   const is58 = format === 'thermal_58mm';
   const size = LOGO_SIZE[format];
   const contactSize = Math.max(7.5, fontSize - (is58 ? 1.5 : 1));
+  const nameSize = storeNameSize ?? (isA4 ? fontSize + 7 : Math.round(fontSize * 1.25));
 
   const logo =
     print.show_logo && store.store_logo_url ? (
@@ -75,7 +83,7 @@ export function StoreHeader({
   const brand = (
     <>
       {logo}
-      <div style={{ fontWeight: 'bold', fontSize: isA4 ? fontSize + 7 : Math.round(fontSize * 1.25) }}>
+      <div style={{ fontWeight: 'bold', fontSize: nameSize }}>
         {store.store_name}
       </div>
       {!isA4 && subheading && <div style={{ fontWeight: 'bold', fontSize: contactSize }}>{subheading}</div>}
@@ -89,7 +97,7 @@ export function StoreHeader({
 
   const brandText = (
     <>
-      <div style={{ fontWeight: 'bold', fontSize: isA4 ? fontSize + 7 : Math.round(fontSize * 1.25) }}>
+      <div style={{ fontWeight: 'bold', fontSize: nameSize }}>
         {store.store_name}
       </div>
       {!isA4 && subheading && <div style={{ fontWeight: 'bold', fontSize: contactSize }}>{subheading}</div>}

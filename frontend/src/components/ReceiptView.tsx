@@ -8,6 +8,7 @@ import { customerTypeLabel } from '../lib/customerTypes';
 import { a4BankRows, bankDisplayName, sortBankAccountsForReceipt, thermalBankLine } from '../lib/bankCurrency';
 import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
 import { QR_QUIET_ZONE_MODULES, PRINT_QR_SIZE_PX, verifyUrl } from '../lib/portal';
+import { A4_BODY_PX, A4_POINTS, SIGNATURE_MARK_PX, a4Px, pointsToPx } from '../lib/receiptPaper';
 import type { PrintSettings, ReceiptFormat, ReceiptPaperSize, ReceiptTemplate, Sale, StoreSettings } from '../lib/types';
 
 interface ReceiptViewProps {
@@ -17,10 +18,13 @@ interface ReceiptViewProps {
   template?: ReceiptTemplate;
 }
 
+// The A4 body sits on the 10pt band from receiptPaper; thermal keeps its own tighter ramp untouched,
+// because a 58mm roll has a fixed number of characters per line and every receipt in the field re-wraps
+// if that base moves.
 const BASE_FONT: Record<ReceiptFormat, number> = {
   thermal_58mm: 10.5,
   thermal_80mm: 12,
-  invoice_a4: 12,
+  invoice_a4: A4_BODY_PX,
 };
 
 const FONT_SCALE_FACTOR: Record<PrintSettings['font_scale'], number> = {
@@ -77,9 +81,13 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
     : {};
   const print: PrintSettings = { ...DEFAULT_PRINT_SETTINGS, ...(store.print ?? {}), ...templatePrint };
   const fontSize = Math.round(BASE_FONT[fmt] * FONT_SCALE_FACTOR[print.font_scale] * 10) / 10;
-  // SKU, IMEI/SN and warranty run a step below the item name but must still print as solid ink on A4,
-  // so they get their own size instead of whatever the body happens to be.
-  const detailSize = Math.max(fontSize - 2, 9.5);
+  // SKU, IMEI/SN and warranty run a step below the item name but must still print as solid ink on A4, so
+  // they get their own size with an absolute 8.5pt floor: a till set to Compact may be short on paper, but
+  // a serial number nobody can read off the receipt is worse than a receipt that runs one line longer.
+  const detailSize = Math.max(fontSize - 2, pointsToPx(A4_POINTS.small_print));
+  const storeNameSize = a4Px(A4_POINTS.store_name, fontSize);
+  const headingSize = a4Px(A4_POINTS.heading, fontSize);
+  const totalSize = a4Px(A4_POINTS.total, fontSize);
   const fontFamily = template && template.font_style !== 'sans' ? TEMPLATE_FONT_FAMILY[template.font_style] : undefined;
   const accent = fmt === 'invoice_a4' && template ? template.accent_color : '#000';
   const footerText = template ? template.footer_note : store.receipt_footer || 'Powered by UchPOS';
@@ -323,11 +331,12 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
         print={print}
         format={fmt}
         fontSize={fontSize}
+        storeNameSize={storeNameSize}
         alignment={template?.header_alignment}
         accentColor={accent}
         right={
           <>
-            <div style={{ fontWeight: 'bold', fontSize: fontSize + 2, letterSpacing: 1 }}>
+            <div style={{ fontWeight: 'bold', fontSize: headingSize, letterSpacing: 1 }}>
               {isCorporateInvoice ? 'INVOICE' : 'RECEIPT'}
             </div>
             <div>No: {sale.receipt_no}</div>
@@ -410,7 +419,7 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             )}
           {sale.dispatch_fee ? line('Dispatch fee', formatCurrency(sale.dispatch_fee, money)) : null}
           <div style={{ borderTop: `1px solid ${accent}`, margin: '4px 0' }} />
-          {line('TOTAL', formatCurrency(sale.total, money), true, fontSize + 2)}
+          {line('TOTAL', formatCurrency(sale.total, money), true, totalSize)}
         </div>
       </div>
 
@@ -439,7 +448,10 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
           alignItems: 'flex-end',
           gap: 16,
           marginTop: 'auto',
-          paddingTop: 28,
+          // The pads inside the signature row carry the space the old `marginTop: 40` blocks used to buy,
+          // so the foot only needs enough air to separate it from Payment — that reclaim is what keeps a
+          // multi-item invoice on one sheet after the body moved up to 10pt.
+          paddingTop: 20,
         }}
       >
         {showBank && (
@@ -459,45 +471,91 @@ export function ReceiptView({ sale, format, settingsOverride, template }: Receip
             ))}
           </div>
         )}
-        <div style={{ textAlign: 'center', fontSize: detailSize }}>
-          {footerText && <div>{footerText}</div>}
-          {showPowered && <div>Powered by UchPOS</div>}
+        {/* The signature pair and the closing block share one column so the two rules can be built from
+            identical pads: a fixed mark height above each line puts both rules on the same y whatever the
+            customer's mark looks like, which is what the old side-by-side columns got wrong — a drawn
+            signature under the customer line, or the QR under Authorised by, moved one rule off the other.
+            Equal pads plus top alignment, rather than `items-end`: the name and stamp that sit *below* the
+            customer's rule make that cell taller, so bottom-aligning the cells lifts its rule up again. */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: '1 1 380px', minWidth: 0 }}>
           {(print.show_signature_line || hasAcceptance) && (
-            <div style={{ marginTop: 40 }}>
-              {sale.customer_signature ? (
-                <img
-                  src={sale.customer_signature}
-                  alt="Customer signature"
-                  style={{ height: 52, maxWidth: 200, display: 'block', margin: '0 auto 2px' }}
-                />
-              ) : (
-                signedName && <div style={{ minHeight: 24, lineHeight: '24px' }}>{signedName}</div>
-              )}
-              <div style={{ width: 200, borderTop: `1px solid ${accent}`, paddingTop: 2 }}>Customer signature</div>
-              {(signedName || signedStamp) && (
-                <div style={{ width: 200, textAlign: 'left', fontSize: Math.max(fontSize - 2, 8), marginTop: 2 }}>
-                  {signedName ? `${signedName}${signedStamp ? ' — ' : ''}` : ''}
-                  {signedStamp}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: print.show_signature_line ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)',
+                gap: 24,
+                alignItems: 'start',
+              }}
+            >
+              <div style={{ minWidth: 0, display: 'flex', justifyContent: 'center' }}>
+                <div style={{ width: '100%', maxWidth: 260, fontSize: detailSize }}>
+                  <div
+                    style={{
+                      height: SIGNATURE_MARK_PX,
+                      display: 'flex',
+                      alignItems: 'flex-end',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {sale.customer_signature && (
+                      <img
+                        src={sale.customer_signature}
+                        alt="Customer signature"
+                        style={{ maxHeight: SIGNATURE_MARK_PX, maxWidth: '100%', display: 'block' }}
+                      />
+                    )}
+                    {!sale.customer_signature && signedName && <div>{signedName}</div>}
+                  </div>
+                  <div style={{ borderTop: `1px solid ${accent}`, paddingTop: 2, textAlign: 'center' }}>
+                    Customer signature
+                  </div>
+                  {(signedName || signedStamp) && (
+                    <div style={{ textAlign: 'center', marginTop: 2 }}>
+                      {signedName ? `${signedName}${signedStamp ? ' — ' : ''}` : ''}
+                      {signedStamp}
+                    </div>
+                  )}
+                </div>
+              </div>
+              {print.show_signature_line && (
+                <div style={{ minWidth: 0, display: 'flex', justifyContent: 'center' }}>
+                  <div style={{ width: '100%', maxWidth: 260, fontSize: detailSize }}>
+                    <div style={{ height: SIGNATURE_MARK_PX }} />
+                    <div style={{ borderTop: `1px solid ${accent}`, paddingTop: 2, textAlign: 'center' }}>
+                      Authorised by
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
           )}
-        </div>
-        <div style={{ textAlign: 'center', fontSize: detailSize }}>
-          {print.show_signature_line && (
-            <div style={{ marginTop: 40 }}>
-              <div style={{ width: 200, borderTop: `1px solid ${accent}`, paddingTop: 2 }}>Authorised by</div>
-            </div>
-          )}
-          {print.show_qr_code && (
-            <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <QRCodeSVG
-                value={receiptRef}
-                size={PRINT_QR_SIZE_PX.invoice_a4}
-                marginSize={QR_QUIET_ZONE_MODULES}
-              />
-              <div style={{ fontSize: detailSize }}>{sale.receipt_no}</div>
-              <div style={{ fontSize: detailSize, marginTop: 2 }}>Scan QR to verify purchase &amp; warranty</div>
+          {(footerText || showPowered || print.show_qr_code) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-end',
+                justifyContent: 'space-between',
+                gap: 16,
+                flexWrap: 'wrap',
+              }}
+            >
+              {(footerText || showPowered) && (
+                <div style={{ fontSize: detailSize, minWidth: 0 }}>
+                  {footerText && <div>{footerText}</div>}
+                  {showPowered && <div>Powered by UchPOS</div>}
+                </div>
+              )}
+              {print.show_qr_code && (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', fontSize: detailSize }}>
+                  <QRCodeSVG
+                    value={receiptRef}
+                    size={PRINT_QR_SIZE_PX.invoice_a4}
+                    marginSize={QR_QUIET_ZONE_MODULES}
+                  />
+                  <div style={{ marginTop: 2 }}>{sale.receipt_no}</div>
+                  <div style={{ marginTop: 2 }}>Scan QR to verify purchase &amp; warranty</div>
+                </div>
+              )}
             </div>
           )}
         </div>

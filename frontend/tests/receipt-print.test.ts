@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collapseRepeatedBrand, joinBrandModel } from '../src/lib/deviceName';
 import { publicPortalOrigin, QR_QUIET_ZONE_MODULES, PRINT_QR_SIZE_PX, verifyUrl } from '../src/lib/portal';
+import { A4_BODY_PX, A4_POINTS, SIGNATURE_MARK_PX, a4Px, pointsToPx } from '../src/lib/receiptPaper';
 import { formatMoney } from '../src/lib/utils';
 import { currencySymbol, formatCurrency } from '../src/utils/currency';
 
@@ -168,6 +169,77 @@ describe('receipt QR geometry', () => {
     const long = verifyUrl('RCP-MAINLAND-EAST-20261230-ABCDEFGH', 'https://uchpos.vercel.app');
     const cells = modulesFor(long) + QR_QUIET_ZONE_MODULES * 2;
     expect(PRINT_QR_SIZE_PX.thermal_58mm / cells).toBeGreaterThanOrEqual(2.5);
+  });
+});
+
+/** CSS px back to the points a print dialog quotes: 1pt = 4/3px, so pt = px × 3/4. */
+function ptOf(px: number): number {
+  return px * 0.75;
+}
+
+/** The `fontSize` line in ReceiptView — the ramp is checked against the same rounding it ships with. */
+function bodyAt(scale: number): number {
+  return Math.round(A4_BODY_PX * scale * 10) / 10;
+}
+
+describe('A4 paper ramp', () => {
+  it('converts points the way a print dialog counts them', () => {
+    expect(pointsToPx(12)).toBe(16);
+    expect(pointsToPx(9)).toBe(12);
+    // Rounded up, never down: a band is a readability floor, and 13.33px promises just under 10pt.
+    expect(ptOf(pointsToPx(10))).toBeGreaterThanOrEqual(10);
+    expect(ptOf(pointsToPx(8.5))).toBeGreaterThanOrEqual(8.5);
+  });
+
+  it('lands every A4 line on the band the readability pass asks for', () => {
+    expect(ptOf(A4_BODY_PX)).toBeGreaterThanOrEqual(10);
+    expect(ptOf(A4_BODY_PX)).toBeLessThanOrEqual(10.5);
+    expect(ptOf(pointsToPx(A4_POINTS.store_name))).toBeGreaterThanOrEqual(17);
+    expect(ptOf(pointsToPx(A4_POINTS.store_name))).toBeLessThanOrEqual(18);
+    expect(ptOf(pointsToPx(A4_POINTS.heading))).toBeGreaterThanOrEqual(13);
+    expect(ptOf(pointsToPx(A4_POINTS.heading))).toBeLessThanOrEqual(14);
+    expect(ptOf(pointsToPx(A4_POINTS.total))).toBe(12);
+    expect(ptOf(pointsToPx(A4_POINTS.small_print))).toBeGreaterThanOrEqual(8.5);
+    expect(ptOf(pointsToPx(A4_POINTS.small_print))).toBeLessThanOrEqual(9);
+  });
+
+  it('lifts the small print off the sizes that used to print under 8.5pt', () => {
+    // Before the pass these ran at 7.5pt (SKU, warranty, signature labels, QR caption) and 8.25pt
+    // (address, top-right metadata) on the default A4, and the small-print floor was 9.5px = 7.1pt.
+    const previousSmallPrintFloorPx = 9.5;
+    expect(ptOf(previousSmallPrintFloorPx)).toBeLessThan(8.5);
+    expect(ptOf(pointsToPx(A4_POINTS.small_print))).toBeGreaterThan(ptOf(previousSmallPrintFloorPx));
+  });
+
+  it('carries the whole ramp with the till font scale instead of freezing one line', () => {
+    for (const [scale, name] of [
+      [0.9, 'Compact'],
+      [1, 'Normal'],
+      [1.15, 'Large'],
+    ] as const) {
+      const body = bodyAt(scale);
+      // A tenth of a point absorbs the 0.1px the component rounds the body size to.
+      const onBand = (points: number) =>
+        expect(Math.abs(ptOf(a4Px(points, body)) - points * scale), `${name} ${points}pt`).toBeLessThan(0.1);
+      onBand(A4_POINTS.store_name);
+      onBand(A4_POINTS.heading);
+      onBand(A4_POINTS.total);
+      expect(a4Px(A4_POINTS.body, body)).toBeCloseTo(body, 1);
+    }
+  });
+
+  it('keeps the serial-number size on its floor even in Compact', () => {
+    // `body - 2` is the step the details run at; at Compact it sinks to 7.7pt, so the floor is absolute
+    // rather than relative to a body that has already been shrunk.
+    const compact = bodyAt(0.9);
+    expect(ptOf(compact - 2)).toBeLessThan(8.5);
+    expect(ptOf(Math.max(compact - 2, pointsToPx(A4_POINTS.small_print)))).toBeGreaterThanOrEqual(8.5);
+  });
+
+  it('reserves the mark height the signature has always printed at', () => {
+    // The pad is what puts both rules on one y, so it must stay the size of the drawn mark: shrinking it
+    // would shrink the customer's signature, growing it would grow the page.
+    expect(SIGNATURE_MARK_PX).toBe(52);
   });
 });
 

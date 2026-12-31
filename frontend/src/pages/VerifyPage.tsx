@@ -17,6 +17,7 @@ import { useSignaturePad } from '../components/useSignaturePad';
 import type { SignatureResult } from '../components/useSignaturePad';
 import { whatsappLink } from '../lib/whatsapp';
 import { verifyUrl } from '../lib/portal';
+import { A4_POINTS, pointsToPx } from '../lib/receiptPaper';
 import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
 import { formatDate, formatDateTime, formatMoney } from '../lib/utils';
 import type { VerifiedReceipt, VerifiedReceiptItem } from '../lib/types';
@@ -81,13 +82,21 @@ function warrantyPrint(item: VerifiedReceiptItem): string {
 
 /**
  * The copy the buyer saves for themselves, laid out on the same paper class the till prints so it
- * matches the receipt handed over at the counter. It is built from the verified payload and nothing
- * else: a cost price, a margin or a database id is not merely hidden here, it never reaches the
+ * matches the receipt handed over at the counter, and on the same A4 ramp — a buyer reprinting from the
+ * portal gets the same readability, not the small screen sizes. It is built from the verified payload and
+ * nothing else: a cost price, a margin or a database id is not merely hidden here, it never reaches the
  * object this reads, so widening the endpoint later cannot leak it onto a customer's printer.
  */
 function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
   const money = (value: number) => formatMoney(value, receipt.currency_symbol || '₦');
   const signedName = (receipt.signed_name ?? '').trim();
+  const type = {
+    storeName: pointsToPx(A4_POINTS.store_name),
+    heading: pointsToPx(A4_POINTS.heading),
+    body: pointsToPx(A4_POINTS.body),
+    total: pointsToPx(A4_POINTS.total),
+    small: pointsToPx(A4_POINTS.small_print),
+  };
   return (
     <div className="receipt invoice-a4" style={{ padding: '14mm 12mm' }}>
       <div
@@ -109,18 +118,18 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
               style={{ display: 'block', height: '14mm', maxWidth: '60mm', objectFit: 'contain', marginBottom: '3mm' }}
             />
           )}
-          <div style={{ fontSize: '17px', fontWeight: 700 }}>{receipt.store.name || 'Receipt'}</div>
+          <div style={{ fontSize: type.storeName, fontWeight: 700 }}>{receipt.store.name || 'Receipt'}</div>
           {receipt.store.branch_name && <div style={{ fontSize: '12px' }}>{receipt.store.branch_name}</div>}
           {receipt.store.phone && <div style={{ fontSize: '12px' }}>Tel {receipt.store.phone}</div>}
         </div>
         <div style={{ textAlign: 'right', fontSize: '12px' }}>
-          <div style={{ fontSize: '13px', fontWeight: 700, letterSpacing: '1px' }}>DUPLICATE RECEIPT</div>
+          <div style={{ fontSize: type.heading, fontWeight: 700, letterSpacing: '1px' }}>DUPLICATE RECEIPT</div>
           <div style={{ marginTop: '2mm', fontFamily: 'monospace', fontSize: '13px' }}>{receipt.receipt_no}</div>
           <div style={{ marginTop: '1mm' }}>{formatDateTime(receipt.purchased_at)}</div>
         </div>
       </div>
 
-      <table style={{ width: '100%', marginTop: '6mm', borderCollapse: 'collapse', fontSize: '12px' }}>
+      <table style={{ width: '100%', marginTop: '6mm', borderCollapse: 'collapse', fontSize: type.body }}>
         <thead>
           <tr style={{ borderBottom: '1px solid #000', textAlign: 'left' }}>
             <th style={{ padding: '2mm 0' }}>Item</th>
@@ -136,10 +145,10 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
               <tr key={`${item.name}-${index}`} style={{ borderBottom: '1px solid #000', verticalAlign: 'top' }}>
                 <td style={{ padding: '2.5mm 0' }}>
                   <div style={{ fontWeight: 600 }}>{heading}</div>
-                  <div style={{ fontSize: '11px' }}>{specLine(item, heading)}</div>
+                  <div style={{ fontSize: type.small }}>{specLine(item, heading)}</div>
                 </td>
                 <td style={{ padding: '2.5mm 0', textAlign: 'right' }}>{item.qty}</td>
-                <td style={{ padding: '2.5mm 0 2.5mm 6mm', fontFamily: 'monospace', fontSize: '11px' }}>
+                <td style={{ padding: '2.5mm 0 2.5mm 6mm', fontFamily: 'monospace', fontSize: type.small }}>
                   {item.identifier || '—'}
                 </td>
                 <td style={{ padding: '2.5mm 0', textAlign: 'right' }}>{warrantyPrint(item)}</td>
@@ -151,7 +160,7 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
 
       {receipt.total !== null && receipt.total !== undefined && (
         <div className="invoice-totals" style={{ marginTop: '5mm', display: 'flex', justifyContent: 'flex-end' }}>
-          <div style={{ width: '72mm', fontSize: '13px' }}>
+          <div style={{ width: '72mm', fontSize: type.total }}>
             <div
               style={{
                 display: 'flex',
@@ -169,7 +178,7 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
         </div>
       )}
 
-      <div className="invoice-foot" style={{ marginTop: 'auto', paddingTop: '10mm', fontSize: '11px' }}>
+      <div className="invoice-foot" style={{ marginTop: 'auto', paddingTop: '10mm', fontSize: type.small }}>
         {receipt.store.warranty_terms && (
           <div style={{ marginBottom: '3mm' }}>
             <div style={{ fontWeight: 700 }}>Warranty terms</div>
