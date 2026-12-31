@@ -6,10 +6,12 @@ import { useAuth } from '../context/AuthContext';
 import { db, listCachedAuthProfiles } from '../db/dexie';
 import { useSyncState } from '../context/SyncContext';
 import { BrandLogo } from '../components/BrandLogo';
+import { PasswordField } from '../components/PasswordField';
 import { UserAvatar } from '../components/UserAvatar';
 import { ApiError } from '../services/api';
 import { syncEngine } from '../services/syncEngine';
 import { safeReturnPath } from '../lib/authReturn';
+import { forgetRememberedAccount, readRememberedAccount, rememberAccount } from '../lib/loginRemember';
 import { isRosterVisible } from '../lib/staffRoster';
 
 interface UnlockProfile {
@@ -28,13 +30,17 @@ export function LoginPage() {
   const navigate = useNavigate();
   // A lock is a staff handover, not a cold start: the person at the till already has cached
   // credentials, so the PIN pad must be up and it must send them back to the route the lock left.
-  const handoff = useLocation().state as { fromLock?: boolean; returnTo?: unknown } | null;
+  const handoff = useLocation().state as { fromLock?: boolean; returnTo?: unknown; tab?: string } | null;
   const fromLock = handoff?.fromLock === true;
+  // The recovery screen sends a locked-out staffer straight to the one credential that still works
+  // without a reset, so a tab request from there is honoured exactly like a lock hand-off is.
+  const startInPin = fromLock || handoff?.tab === 'pin';
   const returnTo = fromLock ? safeReturnPath(handoff?.returnTo) : null;
-  const [mode, setMode] = useState<'online' | 'pin'>(() => (fromLock ? 'pin' : 'online'));
+  const [mode, setMode] = useState<'online' | 'pin'>(() => (startInPin ? 'pin' : 'online'));
   const [method, setMethod] = useState<'pin' | 'password'>('pin');
+  const [account, setAccount] = useState(() => readRememberedAccount(window.localStorage));
+  const [remember, setRemember] = useState(() => Boolean(readRememberedAccount(window.localStorage)));
   const [identifier, setIdentifier] = useState('');
-  const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
   const [selectedId, setSelectedId] = useState('');
@@ -87,8 +93,8 @@ export function LoginPage() {
 
   useEffect(() => {
     if (profiles.length === 0) return;
-    setMode(online && !fromLock ? 'online' : 'pin');
-  }, [online, profiles.length, fromLock]);
+    setMode(online && !startInPin ? 'online' : 'pin');
+  }, [online, profiles.length, startInPin]);
 
   // "Online" in the browser is not "the API answers", so probe before trusting the tab choice. The
   // pad can sit open long enough for that first answer to go stale — a sleeping server wakes, a
@@ -134,6 +140,11 @@ export function LoginPage() {
     setError('');
     try {
       await login(account, password);
+      // Only the name survives in storage, and only while the box is ticked — a till handed to the
+      // next shift must not keep advertising who was here before.
+      if (remember) rememberAccount(window.localStorage, account);
+      else forgetRememberedAccount(window.localStorage);
+      setPassword('');
       resumeLockedRoute();
     } catch (err) {
       if (err instanceof ApiError && err.status === 0) {
@@ -251,18 +262,31 @@ export function LoginPage() {
                 <label className="label" htmlFor="password">
                   Password
                 </label>
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                <PasswordField
+                  id="password"
+                  icon={Lock}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                  required
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-slate-400">
                   <input
-                    id="password"
-                    type="password"
-                    className="input pl-9"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="current-password"
-                    required
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0 accent-emerald-500"
+                    checked={remember}
+                    onChange={(e) => setRemember(e.target.checked)}
                   />
-                </div>
+                  Remember me on this device
+                </label>
+                <Link
+                  to="/forgot-password"
+                  className="shrink-0 text-xs font-medium text-emerald-300 hover:text-emerald-200"
+                >
+                  Forgot password?
+                </Link>
               </div>
               <button type="submit" className="btn-primary w-full" disabled={busy}>
                 <LogIn className="h-4 w-4" />
@@ -338,14 +362,14 @@ export function LoginPage() {
                   <label className="label" htmlFor="pin">
                     4–6 digit PIN
                   </label>
-                  <input
+                  <PasswordField
                     id="pin"
                     ref={pinRef}
-                    type="password"
+                    secretLabel="PIN"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     maxLength={6}
-                    className="input text-center font-mono text-xl tracking-[0.5em]"
+                    className="pl-11 text-center font-mono text-xl tracking-[0.5em]"
                     value={pin}
                     onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     required
@@ -356,19 +380,15 @@ export function LoginPage() {
                   <label className="label" htmlFor="offline-password">
                     Password
                   </label>
-                  <div className="relative">
-                    <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-                    <input
-                      id="offline-password"
-                      ref={passwordRef}
-                      type="password"
-                      className="input pl-9"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      autoComplete="current-password"
-                      required
-                    />
-                  </div>
+                  <PasswordField
+                    id="offline-password"
+                    ref={passwordRef}
+                    icon={Lock}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                  />
                   <p className="mt-1.5 text-[11px] text-slate-500">
                     Checked against an encrypted verifier stored on this device — your password
                     itself is never saved.
@@ -387,6 +407,13 @@ export function LoginPage() {
               >
                 {method === 'pin' ? 'Unlock with a cached password instead' : 'Unlock with a PIN instead'}
               </button>
+
+              <p className="text-center text-xs text-slate-500">
+                Forgotten it?{' '}
+                <Link to="/forgot-password" className="font-medium text-emerald-300 hover:text-emerald-200">
+                  How to get a reset
+                </Link>
+              </p>
             </form>
           )}
 

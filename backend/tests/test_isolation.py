@@ -456,6 +456,15 @@ async def run() -> int:
             "customer_signature": "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
         })])
         check("a non-image payload is refused", list(res_sig_html.values())[0]["status"] == "conflict", str(list(res_sig_html.values())))
+        res_sig_svg = await push(client_a, [event("sale_signature", "update", {
+            "sale_id": sale_id_a,
+            "customer_signature": "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+",
+        })])
+        check(
+            "an SVG mark is refused as markup rather than pixels",
+            list(res_sig_svg.values())[0]["status"] == "conflict",
+            str(list(res_sig_svg.values())),
+        )
         still_signed = await db.sales.find_one({"_id": sale_id_a})
         check(
             "refused signatures left the accepted mark intact",
@@ -1703,6 +1712,94 @@ async def run() -> int:
             settled["pod_settled"] is True and float(settled["pod_amount_due"]) == 7500
             and settled["delivery_status"] == "pending_dispatch",
             str({k: settled.get(k) for k in ("pod_settled", "pod_amount_due", "delivery_status")}),
+        )
+
+        # ---------- proof of delivery captured at the door ----------
+        pod_sig = "data:image/png;base64," + "P" * 2048
+        pod_photo = "data:image/webp;base64," + "Q" * 4096
+        res_pod = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "delivery_status": "delivered", "delivered_at": ts(),
+            "pod_recipient": "Zainab Obi", "pod_signature": pod_sig,
+            "pod_note": "Left with the security desk at Block C.", "pod_photo": pod_photo,
+            "pod_by": rider_id, "pod_by_name": "Praise Gokada", "updated_at": ts(),
+        })])
+        check(
+            "A closes its own parcel with a proof of delivery",
+            list(res_pod.values())[0]["status"] == "applied",
+            str(list(res_pod.values())),
+        )
+        proof = await db.sales.find_one({"_id": sale_id_a})
+        check(
+            "every proof column lands on the sale",
+            proof["delivery_status"] == "delivered" and proof["pod_recipient"] == "Zainab Obi"
+            and proof["pod_signature"] == pod_sig and proof["pod_photo"] == pod_photo
+            and proof["pod_by_name"] == "Praise Gokada",
+            str({k: proof.get(k) for k in ("delivery_status", "pod_recipient", "pod_by_name")}),
+        )
+        check("the doorstep proof carries its own timestamp", bool(proof.get("delivered_at")))
+        check(
+            "the proof of delivery leaves the money and the till signature where they were",
+            float(proof["total"]) == 15000 and proof["customer_signature"] == sig_a,
+            str({k: proof.get(k) for k in ("total", "customer_signature")}),
+        )
+        for label, hostile in (
+            ("oversized signature", {"pod_signature": "data:image/png;base64," + "S" * 46_000}),
+            ("svg signature", {"pod_signature": "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+"}),
+            ("html signature", {"pod_signature": "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="}),
+            ("oversized photo", {"pod_photo": "data:image/jpeg;base64," + "H" * 53_000}),
+            ("svg photo", {"pod_photo": "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+"}),
+            ("photo parked as an object", {"pod_photo": {"huge": "base64"}}),
+        ):
+            res_hostile = await push(client_a, [event("sale_delivery", "update", {
+                "sale_id": sale_id_a, "updated_at": ts(), **hostile,
+            })])
+            check(
+                f"a {label} is refused",
+                list(res_hostile.values())[0]["status"] == "conflict",
+                str(list(res_hostile.values())),
+            )
+        held = await db.sales.find_one({"_id": sale_id_a})
+        check(
+            "a refused proof never overwrote the accepted one",
+            held["pod_signature"] == pod_sig and held["pod_photo"] == pod_photo,
+        )
+        res_long_pod = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": waybill_id, "pod_recipient": "R" * 300, "pod_note": "n" * 900,
+            "pod_by": "u" * 200, "pod_by_name": "N" * 300, "updated_at": ts(),
+        })])
+        check(
+            "a long doorstep note is kept, cut rather than rejected",
+            list(res_long_pod.values())[0]["status"] == "applied",
+            str(list(res_long_pod.values())),
+        )
+        trimmed = await db.sales.find_one({"_id": waybill_id})
+        check(
+            "the proof copy is cut to the ceilings the app's own form enforces",
+            len(trimmed["pod_recipient"]) == 120 and len(trimmed["pod_note"]) == 300
+            and len(trimmed["pod_by"]) == 64 and len(trimmed["pod_by_name"]) == 120,
+            str({k: len(str(trimmed.get(k) or "")) for k in
+                 ("pod_recipient", "pod_note", "pod_by", "pod_by_name")}),
+        )
+        res_foreign_pod = await push(client_b, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "pod_recipient": "Someone Else", "pod_signature": pod_sig,
+            "updated_at": ts(),
+        })])
+        check(
+            "B cannot write a proof onto A's parcel",
+            list(res_foreign_pod.values())[0]["status"] == "conflict",
+            str(list(res_foreign_pod.values())),
+        )
+        pull_pod = await pull(client_a)
+        check(
+            "A's pull hands the proof back to every till in the store",
+            any(s.get("pod_recipient") == "Zainab Obi" and s.get("pod_signature") == pod_sig
+                for s in pull_pod["sales"]),
+            str([s.get("pod_recipient") for s in pull_pod["sales"]]),
+        )
+        pull_pod_b = await pull(client_b)
+        check(
+            "B's pull carries no proof from A's parcel",
+            all(not s.get("pod_recipient") for s in pull_pod_b["sales"]),
         )
 
         # ---------- imported opening balances + the sheet proxy ----------

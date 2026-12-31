@@ -25,5 +25,8 @@ export function formatCurrency(amount: number, currency?: CurrencyContext): stri
   // Sign is decided after the display rounding, so a sub-kobo balance never prints as "-₦0.00".
   const factor = 10 ** decimals;
   const negative = Math.round(Math.abs(value) * factor) / factor > 0 && value < 0;
-  return `${negative ? '-' : ''}${symbol}${formatted}`;
+  // A code like AED or KSh is a word, not a glyph, and butts straight into the first digit without a
+  // gap — "AED829,500" reads as a typo. A single letter (the rand) and any real sign stay tight.
+  const gap = /^[A-Za-z]{2,}$/.test(symbol) ? ' ' : '';
+  return `${negative ? '-' : ''}${symbol}${gap}${formatted}`;
 }

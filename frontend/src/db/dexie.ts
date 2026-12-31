@@ -1088,6 +1088,12 @@ export interface SaleDeliveryPatch {
   payment_on_delivery?: boolean;
   pod_amount_due?: number;
   pod_settled?: boolean;
+  pod_recipient?: string;
+  pod_signature?: string;
+  pod_note?: string;
+  pod_photo?: string;
+  pod_by?: string;
+  pod_by_name?: string;
 }
 
 /**
@@ -1124,6 +1130,12 @@ export async function updateSaleDelivery(
       payment_on_delivery: updated.payment_on_delivery ?? false,
       pod_amount_due: updated.pod_amount_due,
       pod_settled: updated.pod_settled ?? false,
+      pod_recipient: updated.pod_recipient,
+      pod_signature: updated.pod_signature,
+      pod_note: updated.pod_note,
+      pod_photo: updated.pod_photo,
+      pod_by: updated.pod_by,
+      pod_by_name: updated.pod_by_name,
       dispatched_at: updated.dispatched_at,
       delivered_at: updated.delivered_at,
       updated_at: ts,

@@ -8,7 +8,14 @@ from pymongo.errors import DuplicateKeyError
 
 from ..audit import log_audit
 from ..db import get_db
-from ..models import MAX_SIGNATURE_CHARS, SyncEventIn, SyncPushIn, SyncPushOut, SyncPushResult
+from ..models import (
+    MAX_SIGNATURE_CHARS,
+    SIGNATURE_IMAGE_PREFIXES,
+    SyncEventIn,
+    SyncPushIn,
+    SyncPushOut,
+    SyncPushResult,
+)
 from ..security import current_user, new_id, now_iso, settings_doc_id
 from .billing import resolve_tenant_id
 
@@ -48,6 +55,13 @@ _DELIVERY_FIELD_LIMITS = {
     "rider_name": 120,
     "rider_phone": 40,
     "delivery_address": 400,
+    # Proof of delivery. The recipient and the staff account that tapped confirm are one line each;
+    # the note is a doorstep sentence, and `pod_by_name` is the copy that survives the staff member
+    # later leaving the roster.
+    "pod_recipient": 120,
+    "pod_note": 300,
+    "pod_by": 64,
+    "pod_by_name": 120,
 }
 
 # How an expense left the shop. Absent means "recorded before this field existed", which the app shows
@@ -62,6 +76,14 @@ _MAX_ITEM_IMAGE_CHARS = 52_000
 # What a canvas can encode. A bare `data:image/` test still admits SVG, which is markup rather than
 # pixels, so an item photo is accepted only as one of the raster types the picker can produce.
 _ITEM_IMAGE_PREFIXES = ("data:image/png", "data:image/webp", "data:image/jpeg")
+
+# The two images a delivery confirmation can carry, each capped at what the app's own compression
+# helper produces. A base64 blob parked on a sale document is downloaded by every till that pulls it,
+# so an unbounded field here would stall a whole store's outbox behind one rider's phone photo.
+_DELIVERY_IMAGE_LIMITS = {
+    "pod_signature": (MAX_SIGNATURE_CHARS, "signature"),
+    "pod_photo": (_MAX_ITEM_IMAGE_CHARS, "photo"),
+}
 
 
 class _ForeignRecordError(Exception):
@@ -603,7 +625,9 @@ async def _apply_sale_signature(
         return _conflict(event.client_event_id, "Signature image is too large to store")
     signed_name = str(payload.get("customer_signed_name") or "")[:120]
     signed_at = str(payload.get("customer_signed_at") or "")[:40] or now_iso()
-    if signature and not signature.startswith("data:image/"):
+    if signature and not signature.startswith(SIGNATURE_IMAGE_PREFIXES):
+        # A bare `data:image/` test admits SVG, which is markup a viewer will execute rather than the
+        # pixels a canvas produces.
         return _conflict(event.client_event_id, "Signature must be an image data URL")
 
     ts = now_iso()
@@ -655,6 +679,18 @@ async def _apply_sale_delivery(
     for key, limit in _DELIVERY_FIELD_LIMITS.items():
         if payload.get(key) is not None:
             changes[key] = str(payload[key])[:limit]
+    for key, (limit, label) in _DELIVERY_IMAGE_LIMITS.items():
+        if payload.get(key) is None:
+            continue
+        image = payload[key]
+        if not isinstance(image, str) or len(image) > limit:
+            return _conflict(
+                event.client_event_id,
+                f"Delivery {label} is missing or larger than this store may keep",
+            )
+        if image and not image.startswith(SIGNATURE_IMAGE_PREFIXES):
+            return _conflict(event.client_event_id, f"Delivery {label} must be a PNG, WebP or JPEG image")
+        changes[key] = image
     for key in ("payment_on_delivery", "pod_settled"):
         if key in payload:
             changes[key] = bool(payload[key])

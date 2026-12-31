@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Trash2, Truck, X } from 'lucide-react';
+import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, PenLine, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Trash2, Truck, X } from 'lucide-react';
 import { db, deleteRider, logAudit, returnSale, updateRider, updateSaleDelivery, voidSale, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
 import { round2 } from '../lib/money';
@@ -14,6 +14,7 @@ import { Modal } from '../components/Modal';
 import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
+import { DeliveryPodModal } from '../components/DeliveryPodModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { ManagerOverrideModal } from '../components/ManagerOverrideModal';
 import { overrideTrail } from '../lib/managerOverride';
@@ -461,6 +462,7 @@ function DeliveriesTab() {
   const [podOnly, setPodOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState<Sale | null>(null);
+  const [podFor, setPodFor] = useState<Sale | null>(null);
   const [showRiders, setShowRiders] = useState(false);
   const [addingRider, setAddingRider] = useState(false);
 
@@ -567,8 +569,16 @@ function DeliveriesTab() {
         {status === 'out_for_delivery' && (
           <>
             <button
+              className="btn-primary !px-3 !py-1.5 text-xs"
+              onClick={() => setPodFor(sale)}
+              title="Take a name and a signature at the door, then close the parcel"
+            >
+              <PenLine className="h-3.5 w-3.5" /> Confirm Delivery
+            </button>
+            <button
               className="btn-secondary !px-3 !py-1.5 text-xs !text-emerald-300"
               onClick={() => setStatus(sale, 'delivered')}
+              title="Closes the parcel with no proof attached — for a paper sign-off or a returned call"
             >
               <Check className="h-3.5 w-3.5" /> Mark Delivered
             </button>
@@ -585,13 +595,15 @@ function DeliveriesTab() {
             <MessageCircle className="h-3.5 w-3.5" /> WhatsApp Rider
           </a>
         )}
-        <SaleSignatureButton
-          sale={sale}
-          idleLabel="Capture Proof of Delivery"
-          signedLabel="POD Captured"
-          title="Ask the receiver to sign for the parcel"
-          modalTitle="Proof of Delivery"
-        />
+        {status !== 'out_for_delivery' && (
+          <SaleSignatureButton
+            sale={sale}
+            idleLabel="Capture Customer Signature"
+            signedLabel="Re-sign"
+            title="Ask the receiver to sign — this prints on the receipt"
+            modalTitle="Customer signature"
+          />
+        )}
         {holdsMoney(sale) &&
           (isManager ? (
             <button
@@ -843,8 +855,13 @@ function DeliveriesTab() {
                   {status === 'delivered' && sale.delivered_at && (
                     <div className="text-[11px] text-slate-500">{formatDateTime(sale.delivered_at)}</div>
                   )}
-                  {!isSigned(sale) && status === 'delivered' && (
-                    <div className="text-[11px] text-amber-400/80">no signature</div>
+                  {!isSigned(sale) && !sale.pod_signature && status === 'delivered' && (
+                    <div className="text-[11px] text-amber-400/80">no proof</div>
+                  )}
+                  {sale.pod_signature && (
+                    <div className="text-[11px] text-emerald-400/80" title={sale.pod_recipient}>
+                      signed{sale.pod_photo ? ' + photo' : ''}
+                    </div>
                   )}
                 </div>
               );
@@ -899,6 +916,9 @@ function DeliveriesTab() {
       )}
 
       {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
+      {podFor && (
+        <DeliveryPodModal sale={podFor} open onClose={() => setPodFor(null)} onSaved={() => setPodFor(null)} />
+      )}
       <RidersModal
         open={showRiders}
         onClose={closeDirectory}
@@ -1556,6 +1576,43 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
           </p>
         )}
       </div>
+      {(sale.pod_signature || sale.pod_recipient) && (
+        <div className="mb-3 rounded-lg border border-navy-700 bg-navy-800/60 p-3">
+          <h3 className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+            <PenLine className="h-3.5 w-3.5" /> Proof of delivery
+          </h3>
+          <p className="mt-1 text-xs text-slate-300">
+            {sale.pod_recipient || 'Receiver'}
+            {sale.delivered_at ? ` · ${formatDateTime(sale.delivered_at)}` : ''}
+          </p>
+          {sale.pod_by_name && (
+            <p className="mt-0.5 text-[11px] text-slate-500">Confirmed by {sale.pod_by_name}</p>
+          )}
+          {sale.pod_note && <p className="mt-1 text-[11px] italic text-slate-400">“{sale.pod_note}”</p>}
+          <div className="mt-2 flex flex-wrap items-end gap-3">
+            {sale.pod_signature && (
+              <figure className="m-0">
+                <img
+                  src={sale.pod_signature}
+                  alt={`Signature of ${sale.pod_recipient || 'the receiver'}`}
+                  className="h-20 w-40 rounded-md bg-white object-contain p-1"
+                />
+                <figcaption className="mt-1 text-[10px] text-slate-500">Receiver&apos;s mark</figcaption>
+              </figure>
+            )}
+            {sale.pod_photo && (
+              <figure className="m-0">
+                <img
+                  src={sale.pod_photo}
+                  alt="Drop-off"
+                  className="h-20 w-20 rounded-md border border-navy-700 object-cover"
+                />
+                <figcaption className="mt-1 text-[10px] text-slate-500">Drop-off photo</figcaption>
+              </figure>
+            )}
+          </div>
+        </div>
+      )}
       <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
         <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setReceipt(true)}>
           <Printer className="h-3.5 w-3.5" /> Print / View Receipt

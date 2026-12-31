@@ -18,6 +18,7 @@ import { useToast } from '../context/ToastContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { useTheme } from '../context/ThemeContext';
 import { Modal } from '../components/Modal';
+import { PasswordField } from '../components/PasswordField';
 import { UserAvatar } from '../components/UserAvatar';
 import { DataImportModal } from '../components/DataImportModal';
 import { ReceiptView } from '../components/ReceiptView';
@@ -2416,16 +2417,28 @@ function UsersManagement() {
               </select>
             </div>
             <div>
-              <label className="label">Password (min 6 chars)</label>
-              <input type="password" className="input" value={addForm.password} onChange={(e) => setAddForm({ ...addForm, password: e.target.value })} required minLength={6} />
+              <label className="label" htmlFor="new-user-password">
+                Password (min 6 chars)
+              </label>
+              <PasswordField
+                id="new-user-password"
+                autoComplete="new-password"
+                value={addForm.password}
+                onChange={(e) => setAddForm({ ...addForm, password: e.target.value })}
+                required
+                minLength={6}
+              />
             </div>
             <div>
-              <label className="label">PIN (4–6 digits, for offline unlock)</label>
-              <input
-                type="password"
+              <label className="label" htmlFor="new-user-pin">
+                PIN (4–6 digits, for offline unlock)
+              </label>
+              <PasswordField
+                id="new-user-pin"
+                secretLabel="PIN"
                 inputMode="numeric"
                 maxLength={6}
-                className="input font-mono"
+                className="font-mono"
                 value={addForm.pin}
                 onChange={(e) => setAddForm({ ...addForm, pin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
                 required
@@ -2485,14 +2498,16 @@ function UsersManagement() {
           </p>
           <form onSubmit={submitReset} className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="label">
+              <label className="label" htmlFor="reset-secret">
                 {reset.kind === 'password' ? 'New password (min 6 chars)' : 'New PIN (4–6 digits)'}
               </label>
-              <input
-                type="password"
+              <PasswordField
+                id="reset-secret"
+                secretLabel={reset.kind === 'pin' ? 'PIN' : 'password'}
+                autoComplete="new-password"
                 inputMode={reset.kind === 'pin' ? 'numeric' : undefined}
                 maxLength={reset.kind === 'pin' ? 6 : 128}
-                className="input font-mono"
+                className="font-mono"
                 value={resetForm.value}
                 onChange={(e) =>
                   setResetForm({
@@ -2507,10 +2522,14 @@ function UsersManagement() {
             </div>
             {reset.kind === 'password' && (
               <div>
-                <label className="label">Confirm new password</label>
-                <input
-                  type="password"
-                  className="input font-mono"
+                <label className="label" htmlFor="reset-secret-confirm">
+                  Confirm new password
+                </label>
+                <PasswordField
+                  id="reset-secret-confirm"
+                  secretLabel="confirmation"
+                  autoComplete="new-password"
+                  className="font-mono"
                   value={resetForm.confirm}
                   onChange={(e) => setResetForm({ ...resetForm, confirm: e.target.value })}
                   required

@@ -19,6 +19,7 @@ import { updateSettings } from '../db/dexie';
 import { phonePlaceholder } from '../lib/whatsapp';
 import { api } from '../services/api';
 import { BrandLogo } from '../components/BrandLogo';
+import { PasswordField } from '../components/PasswordField';
 import { CURRENCIES, type ReceiptFormat } from '../lib/types';
 
 const PAPER_TO_FORMAT: Record<string, ReceiptFormat> = {
@@ -259,10 +260,12 @@ export function OnboardingPage() {
               </h1>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="label">Your 4-digit Manager Override PIN *</label>
-                  <input
-                    className="input"
-                    type="password"
+                  <label className="label" htmlFor="owner-pin">
+                    Your 4-digit Manager Override PIN *
+                  </label>
+                  <PasswordField
+                    id="owner-pin"
+                    secretLabel="PIN"
                     inputMode="numeric"
                     maxLength={4}
                     value={ownerPin}
@@ -272,10 +275,12 @@ export function OnboardingPage() {
                   <p className="mt-1 text-[10px] text-slate-500">Used to approve overrides like discounts and refunds.</p>
                 </div>
                 <div>
-                  <label className="label">Confirm PIN *</label>
-                  <input
-                    className="input"
-                    type="password"
+                  <label className="label" htmlFor="owner-pin2">
+                    Confirm PIN *
+                  </label>
+                  <PasswordField
+                    id="owner-pin2"
+                    secretLabel="PIN confirmation"
                     inputMode="numeric"
                     maxLength={4}
                     value={ownerPin2}
@@ -299,12 +304,27 @@ export function OnboardingPage() {
                     <input className="input" value={staffUsername} onChange={(e) => setStaffUsername(e.target.value)} placeholder="ada" autoCapitalize="none" />
                   </div>
                   <div>
-                    <label className="label">Password (6+ characters)</label>
-                    <input className="input" type="password" value={staffPassword} onChange={(e) => setStaffPassword(e.target.value)} />
+                    <label className="label" htmlFor="staff-password">
+                      Password (6+ characters)
+                    </label>
+                    <PasswordField
+                      id="staff-password"
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                    />
                   </div>
                   <div>
-                    <label className="label">Staff PIN (4–6 digits)</label>
-                    <input className="input" type="password" inputMode="numeric" value={staffPin} onChange={(e) => setStaffPin(e.target.value.replace(/\D/g, ''))} placeholder="••••" />
+                    <label className="label" htmlFor="staff-pin">
+                      Staff PIN (4–6 digits)
+                    </label>
+                    <PasswordField
+                      id="staff-pin"
+                      secretLabel="PIN"
+                      inputMode="numeric"
+                      value={staffPin}
+                      onChange={(e) => setStaffPin(e.target.value.replace(/\D/g, ''))}
+                      placeholder="••••"
+                    />
                   </div>
                 </div>
               )}

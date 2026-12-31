@@ -4,6 +4,7 @@ import { ArrowLeft, CloudOff, LogIn, ShieldCheck, Store, UserPlus } from 'lucide
 import { useAuth } from '../context/AuthContext';
 import { useSyncState } from '../context/SyncContext';
 import { BrandLogo } from '../components/BrandLogo';
+import { PasswordField } from '../components/PasswordField';
 import { CURRENCIES } from '../lib/types';
 
 const TRIAL_COPY = '3 months';
@@ -203,10 +204,8 @@ export function RegisterPage() {
                     <label className="label" htmlFor="password">
                       Password
                     </label>
-                    <input
+                    <PasswordField
                       id="password"
-                      type="password"
-                      className="input"
                       value={form.password}
                       onChange={set('password')}
                       autoComplete="new-password"
@@ -219,10 +218,9 @@ export function RegisterPage() {
                     <label className="label" htmlFor="confirm">
                       Repeat password
                     </label>
-                    <input
+                    <PasswordField
                       id="confirm"
-                      type="password"
-                      className="input"
+                      secretLabel="confirmation"
                       value={form.confirm}
                       onChange={set('confirm')}
                       autoComplete="new-password"
@@ -236,13 +234,13 @@ export function RegisterPage() {
                   <label className="label" htmlFor="pin">
                     Till PIN (4–6 digits)
                   </label>
-                  <input
+                  <PasswordField
                     id="pin"
-                    type="password"
+                    secretLabel="PIN"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     maxLength={6}
-                    className="input max-w-[12rem] text-center font-mono text-lg tracking-[0.4em]"
+                    className="max-w-[12rem] pl-11 text-center font-mono text-lg tracking-[0.4em]"
                     value={form.pin}
                     onChange={(e) => setForm((p) => ({ ...p, pin: e.target.value.replace(/\D/g, '').slice(0, 6) }))}
                     required

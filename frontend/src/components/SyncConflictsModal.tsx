@@ -218,9 +218,33 @@ export function SyncConflictsModal({ open, onClose }: SyncConflictsModalProps) {
   const [bulk, setBulk] = useState<'local' | 'server' | null>(null);
   const [falseConflicts, setFalseConflicts] = useState(0);
   const settled = useRef<Set<string>>(new Set());
+  const sawConflicts = useRef(false);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   const canResolve = user!.role !== 'cashier';
   const total = conflicts?.length ?? 0;
   const rows = rowsRef.current;
+
+  // The sheet exists to answer one question per conflict, so an answered sheet has nothing left to
+  // show. It must not stay open on "No conflicts waiting" — but a bulk resolve can surface a
+  // replacement event a beat after the last row retires, so the close waits long enough to see it.
+  // Opening it with nothing in it is a look, not a resolution, so that case keeps the sheet up.
+  useEffect(() => {
+    if (!open) {
+      sawConflicts.current = false;
+      return;
+    }
+    if (total > 0) {
+      sawConflicts.current = true;
+      return;
+    }
+    if (!sawConflicts.current || busy !== null || bulk !== null) return;
+    const timer = setTimeout(() => {
+      toast('success', 'All conflicts resolved');
+      closeRef.current();
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [open, total, busy, bulk, toast]);
 
   const setRow = useCallback((id: string, patch: RowState) => {
     rowsRef.current = { ...rowsRef.current, [id]: patch };
@@ -366,23 +390,25 @@ export function SyncConflictsModal({ open, onClose }: SyncConflictsModalProps) {
               {counts.pending > 0 ? `${counts.pending} change${counts.pending === 1 ? '' : 's'} still queued` : 'Nothing else queued'}
               {!syncState.online && ' • offline: keeping the server version needs a connection'}
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                className="btn-secondary !py-1.5 text-xs"
-                onClick={() => setBulk('local')}
-                disabled={!canResolve || total === 0 || busy !== null}
-              >
-                <ArrowUpFromLine className="h-3.5 w-3.5" /> Resolve All: Keep Local
-              </button>
-              <button
-                className="btn-primary !py-1.5 text-xs"
-                onClick={() => setBulk('server')}
-                disabled={!canResolve || total === 0 || busy !== null}
-              >
-                {busy === 'all-server' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownToLine className="h-3.5 w-3.5" />}
-                Resolve All: Keep Server
-              </button>
-            </div>
+            {total > 0 && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  className="btn-secondary !py-1.5 text-xs"
+                  onClick={() => setBulk('local')}
+                  disabled={!canResolve || busy !== null}
+                >
+                  <ArrowUpFromLine className="h-3.5 w-3.5" /> Resolve All: Keep Local
+                </button>
+                <button
+                  className="btn-primary !py-1.5 text-xs"
+                  onClick={() => setBulk('server')}
+                  disabled={!canResolve || busy !== null}
+                >
+                  {busy === 'all-server' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownToLine className="h-3.5 w-3.5" />}
+                  Resolve All: Keep Server
+                </button>
+              </div>
+            )}
           </div>
         }
       >

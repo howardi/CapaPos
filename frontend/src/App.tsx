@@ -12,6 +12,9 @@ const PublicRepairsPage = lazy(() => import('./pages/public/RepairsPage').then((
 const OfflineSyncPage = lazy(() => import('./pages/public/OfflineSyncPage').then((m) => ({ default: m.OfflineSyncPage })));
 const ResourcesPage = lazy(() => import('./pages/public/ResourcesPage').then((m) => ({ default: m.ResourcesPage })));
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+const ForgotPasswordPage = lazy(() =>
+  import('./pages/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })),
+);
 const RegisterPage = lazy(() => import('./pages/RegisterPage').then((m) => ({ default: m.RegisterPage })));
 const VerifyPage = lazy(() => import('./pages/VerifyPage').then((m) => ({ default: m.VerifyPage })));
 const SignPage = lazy(() => import('./pages/SignPage').then((m) => ({ default: m.SignPage })));
@@ -116,6 +119,7 @@ export default function App() {
             <Route path="/resources" element={<ResourcesPage />} />
           </Route>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>

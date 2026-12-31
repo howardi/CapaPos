@@ -1350,8 +1350,8 @@ export function PosPage() {
               )}
             </div>
           )}
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <div className="flex min-w-0 flex-1 flex-wrap gap-2 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap sm:no-scrollbar">
+          <div className="mt-3 flex items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap gap-2 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap sm:thin-scroll sm:pb-1 sm:pr-2">
               {browseTabs.map((tab) => {
                 const count = inStockOnly ? tab.in_stock : tab.total;
                 const active = browseCategory === tab.key;

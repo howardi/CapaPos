@@ -12,7 +12,10 @@ export const CURRENCIES: CurrencyDef[] = [
   { code: 'USD', symbol: '$', name: 'US Dollar', decimal_places: 2 },
   { code: 'GBP', symbol: '£', name: 'British Pound', decimal_places: 2 },
   { code: 'EUR', symbol: '€', name: 'Euro', decimal_places: 2 },
-  { code: 'GHS', symbol: '₵', name: 'Ghanaian Cedi', decimal_places: 2 },
+  // No single glyph for the dirham survives every thermal print face, so it carries its ISO code,
+  // which is how UAE receipts and invoices write it anyway.
+  { code: 'AED', symbol: 'AED', name: 'UAE Dirham', decimal_places: 2 },
+  { code: 'GHS', symbol: 'GH₵', name: 'Ghanaian Cedi', decimal_places: 2 },
   { code: 'KES', symbol: 'KSh', name: 'Kenyan Shilling', decimal_places: 2 },
   { code: 'ZAR', symbol: 'R', name: 'South African Rand', decimal_places: 2 },
   { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', decimal_places: 2 },
@@ -205,6 +208,17 @@ export interface Sale {
   /** Exactly what the rider owes the shop — left undefined until POD is switched on. */
   pod_amount_due?: number;
   pod_settled?: boolean;
+  /**
+   * Proof of delivery, captured by whoever is standing at the door: who took the parcel, their mark,
+   * an optional note or photo of the drop-off, and the staff account that tapped confirm. The
+   * timestamp is `delivered_at`, so a parcel marked delivered by the office has no proof attached.
+   */
+  pod_recipient?: string;
+  pod_signature?: string;
+  pod_note?: string;
+  pod_photo?: string;
+  pod_by?: string;
+  pod_by_name?: string;
   dispatched_at?: string;
   delivered_at?: string;
   currency_code?: string;

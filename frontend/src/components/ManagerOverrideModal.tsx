@@ -5,6 +5,7 @@ import { approvableManagers, requestManagerApproval } from '../lib/managerOverri
 import { ApiError } from '../services/api';
 import type { ManagerApproval } from '../lib/types';
 import { Modal } from './Modal';
+import { PasswordField } from './PasswordField';
 
 /**
  * The manager PIN gate for a cashier's override: a void, an over-limit discount, a below-cost
@@ -120,12 +121,15 @@ export function ManagerOverrideModal({
             )}
           </div>
           <div>
-            <label className="label">PIN</label>
-            <input
-              type="password"
+            <label className="label" htmlFor="override-pin">
+              PIN
+            </label>
+            <PasswordField
+              id="override-pin"
+              secretLabel="PIN"
               inputMode="numeric"
               maxLength={6}
-              className="input font-mono"
+              className="font-mono"
               value={pin}
               onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
               autoFocus
