@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   POD_NOTE_MAX_CHARS,
   POD_RECIPIENT_MAX_CHARS,
+  dispatchFeePayer,
   dispatchSplit,
   podAmountDue,
   podDraftError,
@@ -231,5 +232,22 @@ describe('dispatch money at checkout', () => {
       dispatchSplit({ subtotal: 60000, discount_amount: 0, payments: [{ amount: 20000 }], pod_amount_due: 40000, dispatch_fee: 0 }),
     ).toEqual({ riderFee: 0, itemsDue: 40000 });
     expect(dispatchSplit({})).toEqual({ riderFee: 0, itemsDue: 0 });
+  });
+});
+
+describe('dispatch fee payer', () => {
+  it('round-trips the two names the POS writes', () => {
+    expect(dispatchFeePayer({ dispatch_fee_payer: 'customer_on_delivery' })).toBe('customer_on_delivery');
+    expect(dispatchFeePayer({ dispatch_fee_payer: 'store_prepaid' })).toBe('store_prepaid');
+  });
+
+  it('reads an absent or unrecognised payer as nothing recorded', () => {
+    // A sale document is whatever the pushing client wrote, and this value is printed into a note that
+    // tells a bike boy to ask a customer for money — anything that is not one of the two names says nothing.
+    expect(dispatchFeePayer({})).toBeNull();
+    expect(dispatchFeePayer({ dispatch_fee_payer: undefined })).toBeNull();
+    expect(dispatchFeePayer({ dispatch_fee_payer: 'manager_decides' })).toBeNull();
+    expect(dispatchFeePayer({ dispatch_fee_payer: 'STORE_PREPAID' })).toBeNull();
+    expect(dispatchFeePayer({ dispatch_fee_payer: 42 })).toBeNull();
   });
 });

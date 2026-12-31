@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Minus, Plus, Repeat, ScanBarcode, Trash2, User as UserIcon, X, CreditCard, ChevronUp, Package, Truck, Building2, Bike, Banknote } from 'lucide-react';
-import type { CreditAccount, Customer, CustomerType, InstallmentPlan, ManagerApproval, Payment, PaymentMethod, PriceTier, Product, Rider, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
+import type { CreditAccount, Customer, CustomerType, DispatchFeePayer, InstallmentPlan, ManagerApproval, Payment, PaymentMethod, PriceTier, Product, Rider, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
 import { localDateKey, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { joinBrandModel } from '../lib/deviceName';
@@ -51,6 +51,7 @@ interface PosSnapshot {
   installmentPlan: InstallmentPlan;
   dueDate: string;
   dispatchFee: string;
+  feePayer: DispatchFeePayer;
   riderId: string;
   oneOffRiderName: string;
   oneOffRiderPhone: string;
@@ -108,6 +109,9 @@ export function PosPage() {
   const [browseCategory, setBrowseCategory] = useState('All');
   const [inStockOnly, setInStockOnly] = useState(true);
   const [dispatchFee, setDispatchFee] = useState(() => restored?.dispatchFee ?? '');
+  // The common arrangement is the buyer settling the bike boy at the door, so that is what a fresh
+  // parcel starts on; a shop that pays its riders itself taps over to the other half of the toggle.
+  const [feePayer, setFeePayer] = useState<DispatchFeePayer>(() => restored?.feePayer ?? 'customer_on_delivery');
   const [riderId, setRiderId] = useState(() => restored?.riderId ?? '');
   const [oneOffRiderName, setOneOffRiderName] = useState(() => restored?.oneOffRiderName ?? '');
   const [oneOffRiderPhone, setOneOffRiderPhone] = useState(() => restored?.oneOffRiderPhone ?? '');
@@ -128,8 +132,8 @@ export function PosPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride });
-  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride };
+  const latestStateRef = useRef({ cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, feePayer, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride });
+  latestStateRef.current = { cart, discountType, discountValue, customerId, customerName, customerPhone, payments, paymentMethod, paymentAmount, tradeIns, creditMode, installmentPlan, dueDate, dispatchFee, feePayer, riderId, oneOffRiderName, oneOffRiderPhone, deliveryAddress, podOn, podAmount, dispatchOverride };
 
   // Idle auto-lock is the shell's job (Layout), but the Lock button and the idle timer both run
   // through lock(), which calls this capturer first, so a half-built sale survives either hand-off.
@@ -593,6 +597,7 @@ export function PosPage() {
                 riderName: selectedRider?.name ?? (oneOffRiderName.trim() || undefined),
                 riderPhone: selectedRider?.phone ?? (oneOffRiderPhone.trim() || undefined),
                 deliveryAddress: deliveryAddress.trim() || undefined,
+                dispatchFeePayer: feePayer,
                 paymentOnDelivery: podOn,
                 ...(podOn && podAmount.trim() !== '' ? { podAmountDue: round2(Number(podAmount) || 0) } : {}),
               },
@@ -1024,6 +1029,41 @@ export function PosPage() {
                   placeholder="0"
                   aria-label="Dispatch fee"
                 />
+              </div>
+            )}
+            {dispatchFeeValue > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Who pays the rider">
+                <span className="text-[10px] uppercase tracking-wide text-slate-400">Rider fee</span>
+                <div className="flex overflow-hidden rounded-lg border border-navy-600">
+                  <button
+                    className="px-2 py-1 text-[11px] transition-colors"
+                    aria-pressed={feePayer === 'customer_on_delivery'}
+                    onClick={() => setFeePayer('customer_on_delivery')}
+                  >
+                    <UserIcon
+                      className={`mr-1 inline h-3.5 w-3.5 ${
+                        feePayer === 'customer_on_delivery' ? 'text-amber-300' : 'text-slate-500'
+                      }`}
+                    />
+                    <span className={feePayer === 'customer_on_delivery' ? 'text-amber-200' : 'text-slate-400'}>
+                      Customer pays rider (on delivery)
+                    </span>
+                  </button>
+                  <button
+                    className="border-l border-navy-600 px-2 py-1 text-[11px] transition-colors"
+                    aria-pressed={feePayer === 'store_prepaid'}
+                    onClick={() => setFeePayer('store_prepaid')}
+                  >
+                    <Building2
+                      className={`mr-1 inline h-3.5 w-3.5 ${
+                        feePayer === 'store_prepaid' ? 'text-emerald-300' : 'text-slate-500'
+                      }`}
+                    />
+                    <span className={feePayer === 'store_prepaid' ? 'text-emerald-200' : 'text-slate-400'}>
+                      Paid in store (store pays rider)
+                    </span>
+                  </button>
+                </div>
               </div>
             )}
             <input

@@ -1,5 +1,6 @@
 import { PRODUCT_IMAGE_BUDGET, SIGNATURE_MAX_BYTES } from './images';
 import { amountDue, money, round2, sumMoney } from './money';
+import type { DispatchFeePayer } from './types';
 
 /**
  * The doorstep proof, in one place, because the same numbers are written twice more: once in the
@@ -107,4 +108,14 @@ export function dispatchSplit(sale: PodSplitSale): { riderFee: number; itemsDue:
   return legacy
     ? { riderFee: round2(Math.max(0, stored - itemsDue)), itemsDue }
     : { riderFee: fee, itemsDue: stored };
+}
+
+/**
+ * Who settles the rider's fee, or null on a receipt rung up before the toggle existed. The stored value is
+ * matched against the two names rather than handed through, because a sale document is whatever the
+ * pushing client wrote and this string is about to be printed into a customer's WhatsApp note.
+ */
+export function dispatchFeePayer(sale: { dispatch_fee_payer?: unknown }): DispatchFeePayer | null {
+  const payer = sale.dispatch_fee_payer;
+  return payer === 'customer_on_delivery' || payer === 'store_prepaid' ? payer : null;
 }

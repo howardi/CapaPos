@@ -7,7 +7,7 @@ import { db, deleteRider, logAudit, returnSale, updateRider, updateSaleDelivery,
 import { returnRefund } from '../lib/profitLoss';
 import { round2 } from '../lib/money';
 import { canDeleteRider, sortRiders } from '../lib/riders';
-import { dispatchSplit } from '../lib/deliveryPod';
+import { dispatchFeePayer, dispatchSplit } from '../lib/deliveryPod';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
@@ -446,6 +446,19 @@ const DELIVERY_STATUS_BADGE: Record<DeliveryStatus, string> = {
   failed: 'bg-red-500/15 text-red-300',
 };
 
+/**
+ * The one thing a rider wants at the gate, said in two words: does he collect the fee off the buyer, or
+ * is the shop settling him? Absent on a parcel that was dispatched before the POS asked, rather than
+ * guessed at — a wrong "Collect" line has a bike boy asking a customer for money she already paid.
+ */
+function feePayerBadge(sale: Sale): { label: string; tone: string } | null {
+  const payer = dispatchFeePayer(sale);
+  if (!payer || dispatchSplit(sale).riderFee <= 0) return null;
+  return payer === 'store_prepaid'
+    ? { label: 'Fee: Paid in store', tone: 'bg-emerald-500/15 text-emerald-300' }
+    : { label: 'Fee: Collect', tone: 'bg-amber-500/15 text-amber-300' };
+}
+
 const DELIVERY_FILTERS: Array<{ value: 'all' | DeliveryStatus; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'pending_dispatch', label: DELIVERY_STATUS_LABEL.pending_dispatch },
@@ -798,18 +811,22 @@ function DeliveriesTab() {
           {
             key: 'rider',
             header: 'Rider',
-            render: (sale) => (
-              <div className="min-w-0">
-                {sale.rider_name ? (
-                  <>
-                    <div className="truncate text-sm text-slate-200">{sale.rider_name}</div>
-                    <div className="truncate text-[11px] text-slate-500">{sale.rider_phone || 'no phone on file'}</div>
-                  </>
-                ) : (
-                  <span className="text-xs text-slate-500">Unassigned</span>
-                )}
-              </div>
-            ),
+            render: (sale) => {
+              const fee = feePayerBadge(sale);
+              return (
+                <div className="min-w-0">
+                  {sale.rider_name ? (
+                    <>
+                      <div className="truncate text-sm text-slate-200">{sale.rider_name}</div>
+                      <div className="truncate text-[11px] text-slate-500">{sale.rider_phone || 'no phone on file'}</div>
+                    </>
+                  ) : (
+                    <span className="text-xs text-slate-500">Unassigned</span>
+                  )}
+                  {fee && <div className={`badge mt-0.5 ${fee.tone}`}>{fee.label}</div>}
+                </div>
+              );
+            },
           },
           {
             key: 'address',
@@ -887,7 +904,9 @@ function DeliveriesTab() {
         emptyState={
           <p className="px-3 py-8 text-center text-xs text-slate-500">No deliveries match the current filters.</p>
         }
-        mobileCard={(sale) => (
+        mobileCard={(sale) => {
+          const fee = feePayerBadge(sale);
+          return (
           <div>
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -920,10 +939,17 @@ function DeliveriesTab() {
                   ? `${formatCurrency(dispatchSplit(sale).itemsDue, settings)}${sale.pod_settled ? ' · settled' : ' · with rider'}`
                   : 'Paid at till'}
               </span>
+              {fee && (
+                <>
+                  <span className="text-slate-500">Rider fee</span>
+                  <span className={`badge justify-self-end ${fee.tone}`}>{fee.label}</span>
+                </>
+              )}
             </div>
             <div className="mt-3 border-t border-navy-700 pt-2">{actions(sale)}</div>
           </div>
-        )}
+          );
+        }}
       />
         </>
       )}

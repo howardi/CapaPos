@@ -388,3 +388,122 @@ describe('customer dispatch note', () => {
     expect(decodeURIComponent(href.split('&body=')[1])).toContain('Rider fee: ₦2,000.00');
   });
 });
+
+describe('who pays the rider', () => {
+  /** The same parcel with the goods settled at the counter, so only the ₦2,000 fee is in question. */
+  const goodsSettled = { pod_amount_due: 0, payments: [{ method: 'Cash' as const, amount: 150000 }] };
+
+  it('tells the rider to take his fee off the buyer at the door', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ ...goodsSettled, dispatch_fee_payer: 'customer_on_delivery' }),
+    });
+    expect(text).toContain('*Delivery fee (rider pay): ₦2,000.00* — collect from customer.');
+    expect(text).toContain('Items payment: PAID — Do not collect for items.');
+    expect(text).not.toContain('Payment: PAID — Do not collect.');
+    expect(text).not.toContain('paid by store');
+  });
+
+  it('says the shop settles the rider when the fee was paid in store', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ ...goodsSettled, dispatch_fee_payer: 'store_prepaid' }),
+    });
+    expect(text).toContain('*Delivery fee (rider pay): ₦2,000.00* — paid by store.');
+    expect(text).toContain('Payment: PAID — Do not collect.');
+    expect(text).not.toContain('collect from customer');
+    expect(text).not.toContain('Items payment');
+  });
+
+  it('keeps collecting the items balance whatever the fee arrangement is', () => {
+    for (const payer of ['customer_on_delivery', 'store_prepaid'] as const) {
+      const text = buildRiderDispatchMessage({
+        settings: SETTINGS,
+        sale: dispatched({ dispatch_fee_payer: payer }),
+      });
+      expect(text).toContain(`*Delivery fee (rider pay): ₦2,000.00* — ${payer === 'store_prepaid' ? 'paid by store' : 'collect from customer'}.`);
+      expect(text).toContain('*Collect for items (POD): ₦15,000.00*');
+      expect(text).toContain('Return the cash to the store the same day.');
+      expect(text).not.toContain('₦17,000.00');
+      expect(text).not.toContain('Items payment');
+    }
+  });
+
+  it('still names items as already collected on a settled parcel whose fee is the buyers', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ pod_settled: true, dispatch_fee_payer: 'customer_on_delivery' }),
+    });
+    expect(text).toContain('POD money: already settled at the counter — nothing to collect for items.');
+    expect(text).not.toContain('Collect for items');
+  });
+
+  it('leaves the settled line alone when the store already covered the fee', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ pod_settled: true, dispatch_fee_payer: 'store_prepaid' }),
+    });
+    expect(text).toContain('POD money: already settled at the counter — nothing to collect.');
+    expect(text).not.toContain('nothing to collect for items');
+    expect(text).toContain('— paid by store.');
+  });
+
+  it('says nothing about who pays on a receipt the POS never asked about', () => {
+    const text = buildRiderDispatchMessage({ settings: SETTINGS, sale: dispatched(goodsSettled) });
+    expect(text).toContain('*Delivery fee (rider pay): ₦2,000.00*');
+    expect(text).not.toContain('collect from customer');
+    expect(text).not.toContain('paid by store');
+    expect(text).toContain('Payment: PAID — Do not collect.');
+  });
+
+  it('stays out of the fee talk when the parcel rode free', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ ...goodsSettled, dispatch_fee: 0, total: 150000, dispatch_fee_payer: 'customer_on_delivery' }),
+    });
+    expect(text).not.toContain('Delivery fee');
+    expect(text).not.toContain('collect from customer');
+    expect(text).toContain('Payment: PAID — Do not collect.');
+  });
+
+  it('tells the buyer the fee goes to the rider at the door', () => {
+    const text = buildCustomerDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ dispatch_fee_payer: 'customer_on_delivery' }),
+      ...NOTE,
+    });
+    expect(text).toContain('Rider fee: ₦2,000.00 (pay directly to the rider on delivery)');
+    expect(text).toContain('Balance due on delivery: ₦15,000.00');
+    expect(text).not.toContain('Paid in store');
+    expect(text).not.toContain('POD');
+  });
+
+  it('reassures the buyer that a store-paid fee is not his to hand over', () => {
+    const text = buildCustomerDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ ...goodsSettled, dispatch_fee_payer: 'store_prepaid' }),
+      ...NOTE,
+    });
+    expect(text).toContain('Rider fee: ₦2,000.00 (Paid in store)');
+    expect(text).not.toContain('pay directly to the rider');
+    expect(text).not.toContain('Balance due on delivery');
+  });
+
+  it('leaves an unrecorded payer out of the buyer note and the email', () => {
+    // A client that pushed something else entirely is treated the same as a receipt from before the toggle.
+    const unlisted = { ...dispatched(goodsSettled), dispatch_fee_payer: 'manager_decides' } as Sale;
+    for (const receipt of [dispatched(goodsSettled), unlisted]) {
+      const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: receipt, ...NOTE });
+      expect(text).toContain('Rider fee: ₦2,000.00\n');
+      expect(text).not.toContain('Paid in store');
+      expect(text).not.toContain('pay directly to the rider');
+    }
+    const mail = buildCustomerDispatchEmail({
+      settings: SETTINGS,
+      sale: dispatched({ ...goodsSettled, dispatch_fee_payer: 'store_prepaid' }),
+      ...NOTE,
+    });
+    expect(mail.body).not.toContain('*');
+    expect(mail.body).toContain('Rider fee: ₦2,000.00 (Paid in store)');
+  });
+});

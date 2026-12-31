@@ -196,6 +196,12 @@ export interface Sale {
   delivery_address?: string;
   dispatch_fee?: number;
   /**
+   * Who settles the rider's fee: the buyer hands it over at the door, or it was already paid at the
+   * counter and the store settles the rider. Missing on receipts rung up before the toggle existed, and
+   * those stay silent about who pays rather than guessing a store's practice backwards.
+   */
+  dispatch_fee_payer?: DispatchFeePayer;
+  /**
    * Dispatch tracking. Every field is optional so a counter sale still checks out in two taps;
    * the rider name and phone are copied onto the sale rather than joined, so a receipt printed
    * months later still says who actually carried the box.
@@ -565,6 +571,9 @@ export interface Rider {
 }
 
 export type DeliveryStatus = 'pending_dispatch' | 'out_for_delivery' | 'delivered' | 'failed';
+
+/** The two ways a shop settles its bike boy, spelled out so a rider never has to ask at the gate. */
+export type DispatchFeePayer = 'customer_on_delivery' | 'store_prepaid';
 
 export type POStatus = 'draft' | 'ordered' | 'partially_received' | 'received' | 'cancelled';
 

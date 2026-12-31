@@ -10,6 +10,7 @@ import type {
   Customer,
   CustomerType,
   DeliveryStatus,
+  DispatchFeePayer,
   Expense,
   ExpensePaymentMethod,
   InstallmentPlan,
@@ -135,6 +136,8 @@ export interface CheckoutDeliveryInput {
   deliveryAddress?: string;
   paymentOnDelivery?: boolean;
   podAmountDue?: number;
+  /** Only meaningful next to a dispatch fee: who settles the rider at the end of the trip. */
+  dispatchFeePayer?: DispatchFeePayer;
 }
 
 export class UchPosError extends Error {}
@@ -937,6 +940,9 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
     ...(customer?.tax_reg_no ? { customer_tax_reg_no: customer.tax_reg_no } : {}),
     ...(customer?.delivery_address ? { delivery_address: customer.delivery_address } : {}),
     ...(dispatchFee > 0 ? { dispatch_fee: dispatchFee } : {}),
+    ...(dispatchFee > 0 && delivery?.dispatchFeePayer
+      ? { dispatch_fee_payer: delivery.dispatchFeePayer }
+      : {}),
     ...deliveryFields,
     sold_by: input.soldBy,
     sold_by_name: input.soldByName,

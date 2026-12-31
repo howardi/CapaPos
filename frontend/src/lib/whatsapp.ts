@@ -10,7 +10,7 @@ import type {
 import { WARRANTY_CLAIM_STATUS_LABEL } from './types';
 import { formatCurrency } from '../utils/currency';
 import { collapseRepeatedBrand } from './deviceName';
-import { dispatchSplit } from './deliveryPod';
+import { dispatchFeePayer, dispatchSplit } from './deliveryPod';
 import { money, round2, sumMoney } from './money';
 import { verifyUrl } from './portal';
 
@@ -347,7 +347,8 @@ export interface RiderDispatchArgs {
 /**
  * This note is read by the rider at the gate, not the customer, so it answers the three things that
  * decide whether a parcel comes back correct: where to go, who to call, and exactly what cash to return.
- * The cash comes from `dispatchSplit` — the fee is the rider's pay, the items balance is the till's.
+ * The cash comes from `dispatchSplit` — the fee is the rider's pay, the items balance is the till's — and
+ * `dispatchFeePayer` says who settles that pay: the buyer handing it over at the gate, or the store after.
  */
 export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   const { settings, sale, customerPhone } = args;
@@ -367,12 +368,26 @@ export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
     lines.push('This receipt was returned — do not deliver.');
   } else {
     const { riderFee, itemsDue } = dispatchSplit(sale);
-    if (riderFee > 0) lines.push(`*Delivery fee (rider pay): ${formatCurrency(riderFee, settings)}*`);
+    const payer = dispatchFeePayer(sale);
+    const feeTail =
+      payer === 'store_prepaid'
+        ? ' — paid by store.'
+        : payer === 'customer_on_delivery'
+          ? ' — collect from customer.'
+          : '';
+    if (riderFee > 0) lines.push(`*Delivery fee (rider pay): ${formatCurrency(riderFee, settings)}*${feeTail}`);
+    // A fee the buyer hands over at the gate is money this rider never brings back, so every "nothing to
+    // collect" line below has to name items — otherwise it reads as an instruction to collect nothing.
+    const collectingFee = payer === 'customer_on_delivery' && riderFee > 0;
     if (sale.pod_settled) {
-      lines.push('POD money: already settled at the counter — nothing to collect.');
+      lines.push(
+        `POD money: already settled at the counter — nothing to collect${collectingFee ? ' for items' : ''}.`,
+      );
     } else if (sale.payment_on_delivery && itemsDue > 0) {
       lines.push(`*Collect for items (POD): ${formatCurrency(itemsDue, settings)}*`);
       lines.push('Return the cash to the store the same day.');
+    } else if (collectingFee) {
+      lines.push('Items payment: PAID — Do not collect for items.');
     } else {
       lines.push('Payment: PAID — Do not collect.');
     }
@@ -430,7 +445,16 @@ export function buildCustomerDispatchMessage(args: CustomerDispatchArgs): string
   lines.push(`Items: ${formatCurrency(goodsBill, settings)}`);
   lines.push(`Items Paid: ${formatCurrency(round2(goodsBill - owed), settings)}`);
   if (owed > 0) lines.push(`Balance due on delivery: ${formatCurrency(owed, settings)}`);
-  if (riderFee > 0) lines.push(`Rider fee: ${formatCurrency(riderFee, settings)}`);
+  if (riderFee > 0) {
+    const payer = dispatchFeePayer(sale);
+    const feeNote =
+      payer === 'store_prepaid'
+        ? ' (Paid in store)'
+        : payer === 'customer_on_delivery'
+          ? ' (pay directly to the rider on delivery)'
+          : '';
+    lines.push(`Rider fee: ${formatCurrency(riderFee, settings)}${feeNote}`);
+  }
   const paid = sumMoney((sale.payments ?? []).map((payment) => payment.amount));
   if (paid > 0) lines.push(`Total Paid: ${formatCurrency(paid, settings)}`);
   if (sale.status !== 'returned') {
