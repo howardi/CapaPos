@@ -147,7 +147,8 @@ describe('mobile cards are untouched', () => {
       tableSource.indexOf('className="table-frame'),
     );
     expect(mobileBranch).toContain('<div className="space-y-3">');
-    expect(mobileBranch).toContain('className="card p-4"');
+    // Still the bare card surface — a row may add a pointer affordance, never a sticky frame.
+    expect(mobileBranch).toContain('className={`card p-4');
     expect(mobileBranch).not.toContain('<table');
     expect(mobileBranch).not.toContain('table-frame');
   });

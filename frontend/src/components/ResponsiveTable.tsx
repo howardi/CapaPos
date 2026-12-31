@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(
@@ -37,6 +37,12 @@ interface ResponsiveTableProps<T> {
   mobileCard: (row: T) => ReactNode;
   emptyState?: ReactNode;
   minWidth?: string;
+  /**
+   * Whole-row activation, for the tables where a row is a pointer to a record rather than a set of
+   * cells. Left undefined the markup stays exactly what it was, which is what most of the till's
+   * tables want.
+   */
+  onRowClick?: (row: T) => void;
 }
 
 const ALIGN: Record<NonNullable<Column<unknown>['align']>, string> = {
@@ -52,6 +58,7 @@ export function ResponsiveTable<T>({
   mobileCard,
   emptyState,
   minWidth = '760px',
+  onRowClick,
 }: ResponsiveTableProps<T>) {
   const isMobile = useIsMobile();
 
@@ -59,11 +66,29 @@ export function ResponsiveTable<T>({
     return <>{emptyState ?? <div className="py-10 text-center text-sm text-slate-500">No records found</div>}</>;
   }
 
+  /** A row that opens something has to answer to the keyboard too, or it is mouse-only by the back door. */
+  function activation(row: T) {
+    if (!onRowClick) return {};
+    return {
+      onClick: () => onRowClick(row),
+      onKeyDown: (event: KeyboardEvent) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        onRowClick(row);
+      },
+      tabIndex: 0,
+    };
+  }
+
   if (isMobile) {
     return (
       <div className="space-y-3">
         {data.map((row) => (
-          <div key={rowKey(row)} className="card p-4">
+          <div
+            key={rowKey(row)}
+            className={`card p-4${onRowClick ? ' cursor-pointer transition-colors hover:border-navy-500' : ''}`}
+            {...activation(row)}
+          >
             {mobileCard(row)}
           </div>
         ))}
@@ -91,7 +116,11 @@ export function ResponsiveTable<T>({
         </thead>
         <tbody>
           {data.map((row) => (
-            <tr key={rowKey(row)} className="hover:bg-navy-800">
+            <tr
+              key={rowKey(row)}
+              className={`hover:bg-navy-800${onRowClick ? ' cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-500' : ''}`}
+              {...activation(row)}
+            >
               {columns.map((column) => (
                 <td
                   key={column.key}

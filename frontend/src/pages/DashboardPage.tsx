@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
@@ -19,7 +19,8 @@ import { useAuth } from '../context/AuthContext';
 import { useSyncCounts, useSyncState } from '../context/SyncContext';
 import { syncEngine } from '../services/syncEngine';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import { formatDateTime, greetingName, localDateKey, startOfDayIso } from '../lib/utils';
+import { collapseRepeatedBrand } from '../lib/deviceName';
+import { formatDateTime, greetingName, localDateKey, startOfDayIso, titleCaseName } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import type { Sale } from '../lib/types';
 
@@ -33,6 +34,7 @@ function greeting(now: Date): string {
 
 export function DashboardPage() {
   const { user, settings } = useAuth();
+  const navigate = useNavigate();
   const syncState = useSyncState();
   const counts = useSyncCounts();
   const canViewCosts = user!.role !== 'cashier';
@@ -88,7 +90,7 @@ export function DashboardPage() {
   const recentColumns: Column<Sale>[] = [
     { key: 'receipt', header: 'Receipt', nowrap: true, render: (sale) => <span className="font-mono text-xs">{sale.receipt_no}</span> },
     { key: 'time', header: 'Time', nowrap: true, render: (sale) => <span className="text-xs text-slate-400">{formatDateTime(sale.created_at)}</span> },
-    { key: 'customer', header: 'Customer', render: (sale) => sale.customer_name ?? 'Walk-in' },
+    { key: 'customer', header: 'Customer', render: (sale) => titleCaseName(sale.customer_name) || 'Walk-in' },
     { key: 'items', header: 'Items', align: 'right' as const, render: (sale) => sale.items.reduce((n, i) => n + i.qty, 0) },
     {
       key: 'total',
@@ -217,6 +219,7 @@ export function DashboardPage() {
                   columns={recentColumns}
                   rowKey={(sale) => sale.id}
                   minWidth="620px"
+                  onRowClick={(sale) => navigate(`/sales?receipt=${encodeURIComponent(sale.receipt_no)}`)}
                   mobileCard={(sale) => (
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
@@ -227,7 +230,7 @@ export function DashboardPage() {
                       </div>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                         <span>{formatDateTime(sale.created_at)}</span>
-                        <span>{sale.customer_name ?? 'Walk-in'}</span>
+                        <span>{titleCaseName(sale.customer_name) || 'Walk-in'}</span>
                         <span>
                           {sale.items.reduce((n, i) => n + i.qty, 0)} item
                           {sale.items.reduce((n, i) => n + i.qty, 0) === 1 ? '' : 's'}
@@ -297,7 +300,7 @@ export function DashboardPage() {
                 {alerts.slice(0, 6).map((alert) => (
                   <li key={alert.key} className="flex items-center justify-between rounded-lg bg-navy-800/60 px-3 py-2">
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-slate-200">{alert.name}</div>
+                      <div className="truncate text-xs font-medium text-slate-200">{collapseRepeatedBrand(alert.name)}</div>
                       <div className="text-[10px] text-slate-500">
                         {alert.kind === 'accessory' ? `SKU ${alert.detail}` : 'Serialized model'}
                       </div>

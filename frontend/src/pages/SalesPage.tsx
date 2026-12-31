@@ -177,6 +177,7 @@ function ReceiptsTab() {
   const [voiding, setVoiding] = useState<GatedAction | null>(null);
   const [gating, setGating] = useState<{ sale: Sale; kind: OverrideKind } | null>(null);
   const [gateNote, setGateNote] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
 
   /**
    * Gate first, then open the work. Asking for the PIN before the cashier picks any lines means
@@ -253,6 +254,25 @@ function ReceiptsTab() {
   }
 
   const sales = useLiveQuery(() => db.sales.orderBy('created_at').reverse().toArray(), [], []);
+
+  /**
+   * The dashboard hands over the receipt its row was pointing at. Opening it here, rather than carrying a
+   * sale object between pages, keeps one copy of the detail view — and the param is spent as soon as it is
+   * read, so closing the modal does not reopen it and a second click on the same row still does something.
+   */
+  const deepLink = searchParams.get('receipt');
+
+  useEffect(() => {
+    if (!deepLink) return;
+    // An empty list is not yet a verdict: useLiveQuery hands back its default while the query is running.
+    if (sales.length === 0) return;
+    const match = sales.find((sale) => sale.receipt_no === deepLink);
+    if (match) setViewing(match);
+    else toast('error', `Receipt ${deepLink} is not on this device`);
+    const params = new URLSearchParams(searchParams);
+    params.delete('receipt');
+    setSearchParams(params, { replace: true });
+  }, [deepLink, sales, searchParams, setSearchParams, toast]);
 
   const typeCounts = useMemo(() => {
     const counts = new Map<CustomerType, number>();

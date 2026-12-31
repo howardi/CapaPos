@@ -215,6 +215,16 @@ export function greetingName(
 }
 
 /**
+ * The way a saved name should be shown, which is not necessarily the way it was typed: a walk-up sale
+ * keyed at the counter often ends up as "otobong". Only the leading letter of each word is folded up, so
+ * an acronym keeps the caps its owner gave it ("LTD"), a hyphenated name keeps its shape ("Walk-in") and
+ * an interior capital survives ("MacDonald"). Nothing is written back — the record keeps what was entered.
+ */
+export function titleCaseName(name?: string | null): string {
+  return (name ?? '').replace(/(\S)(\S*)/g, (_, first: string, rest: string) => first.toUpperCase() + rest);
+}
+
+/**
  * The letters shown until a user uploads a photo. Two words give "HW"; a single word gives its first
  * two letters, which still reads as a person rather than a blank circle.
  */

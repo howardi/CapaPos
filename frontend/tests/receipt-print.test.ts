@@ -44,6 +44,8 @@ describe('collapseRepeatedBrand', () => {
       'Samsung Galaxy S22 Ultra 256GB Burgundy',
     );
     expect(collapseRepeatedBrand('Infinix Zero Infinix Zero 8 128GB')).toBe('Infinix Zero 8 128GB');
+    // The stock sheet entry behind a low-stock alert: brand column plus a model that repeats it.
+    expect(collapseRepeatedBrand('Acer Acer Aspire 5 Core i5 8GB/512GB SSD')).toBe('Acer Aspire 5 Core i5 8GB/512GB SSD');
   });
 
   it('keeps the model’s own casing and collapses a brand repeated with different case', () => {
