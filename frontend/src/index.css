@@ -404,15 +404,60 @@ html.dark {
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
 }
-/* The roll is a strip whose height follows the printout, so nothing is propped open to a page. The gutter
-   is the thermal head's unprintable edge, and a border-box 80mm reserves it instead of running the first
-   and last column off the paper. */
+/* The roll is a strip whose height follows the printout, so nothing is propped open to a page. Its width
+   follows the paper too: a hard 80mm is wider than what a thermal driver reports as printable — 72mm is
+   common — and the part that falls off the right edge is exactly the Returns box and every right-aligned
+   amount, which is the one column the owner reads. `width: 100%` lets the sheet fill whatever page box the
+   driver gives, and `max-width: 80mm` stops it stretching across A4 when someone prints the roll to letter
+   paper. The 3mm side gutter is the thermal head's unprintable edge. */
 .zreport-sheet.zreport-80 {
-  width: 80mm;
+  width: 100%;
+  max-width: 80mm;
   height: auto;
-  padding: 5mm 4mm;
+  padding: 4mm 3mm;
   font-size: 11px;
   line-height: 1.35;
+  overflow-wrap: break-word;
+}
+/* Nothing inside the roll gets to be wider than the roll. Tables, grids and flex rows all take their own
+   min-content width when left alone, and a long amount is min-content. */
+.zreport-80,
+.zreport-80 * {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+/* Three figures across 74mm is tight enough that the gaps have to give before the numbers do. */
+.zreport-80 .zreport-summary {
+  gap: 4px;
+}
+.zreport-80 .zreport-summary > * {
+  min-width: 0;
+  padding: 4px 2px;
+}
+/* The Tailwind type ramp is built for a screen at arm's length; on an 80mm head the same sizes push a
+   fourteen-character amount past the edge. These are the same bands the label rows and the Net Total want,
+   written once here so no caller has to remember to pass a smaller size. */
+.zreport-80 .text-xs {
+  font-size: 8pt;
+}
+.zreport-80 .text-sm {
+  font-size: 8.5pt;
+}
+.zreport-80 .text-base {
+  font-size: 10pt;
+}
+/* A label and an amount share one line and only one of them may lose: the words wrap, the figure never
+   shrinks, because a clipped digit on a Z-report is a variance nobody can reconcile. */
+.zreport-80 .flex.justify-between {
+  gap: 6px;
+}
+.zreport-80 .flex.justify-between > :first-child {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.zreport-80 .flex.justify-between > :last-child {
+  flex-shrink: 0;
+  text-align: right;
 }
 /* A4 takes the page box instead of insisting on a hard 210mm, which the printer's own edge would clip, and
    the same rule keeps the sheet inside the preview pane on a phone. The 10mm / 12mm gutter is the margin the

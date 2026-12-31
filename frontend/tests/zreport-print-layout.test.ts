@@ -31,6 +31,13 @@ const sheetBox = ruleBody(/\.zreport-sheet\s*\{/);
 const thermalSheet = ruleBody(/\.zreport-sheet\.zreport-80\s*\{/);
 const a4Sheet = ruleBody(/\.zreport-sheet\.zreport-a4\s*\{/);
 const printHost = ruleBody(/body > #zreport-print-area\s*\{/);
+const rollBox = ruleBody(/\.zreport-80,\s*\.zreport-80 \*\s*\{/);
+const rollSummary = ruleBody(/\.zreport-80 \.zreport-summary\s*\{/);
+const rollSummaryBox = ruleBody(/\.zreport-80 \.zreport-summary > \*\s*\{/);
+const rollRow = ruleBody(/\.zreport-80 \.flex\.justify-between\s*\{/);
+const rollLabel = ruleBody(/\.zreport-80 \.flex\.justify-between > :first-child\s*\{/);
+const rollAmount = ruleBody(/\.zreport-80 \.flex\.justify-between > :last-child\s*\{/);
+const rollFont = (utility: string) => ruleBody(new RegExp(`\\.zreport-80 \\.(text-${utility})\\s*\\{`));
 
 /** The report markup only, not the toolbar that surrounds it on the page. */
 function sheetRegion(source: string): string {
@@ -53,14 +60,14 @@ describe('the z-report paper box', () => {
     expect(sheetBox).toContain('font-variant-numeric: tabular-nums');
   });
 
-  it('gives the 80mm roll a printable gutter instead of running ink off the edge', () => {
-    expect(thermalSheet).toContain('width: 80mm');
-    const padding = thermalSheet.match(/padding:\s*(\d+)mm(?: (\d+)mm)?/);
+  it('takes the page box on the roll and keeps a gutter inside the head', () => {
+    expect(thermalSheet).toContain('width: 100%');
+    expect(thermalSheet).toContain('max-width: 80mm');
+    const padding = thermalSheet.match(/padding:\s*(\d+)mm (\d+)mm/);
     expect(padding).not.toBeNull();
-    for (const mm of [padding![1], padding![2] ?? padding![1]]) {
-      expect(Number(mm)).toBeGreaterThanOrEqual(4);
-      expect(Number(mm)).toBeLessThanOrEqual(8);
-    }
+    expect(Number(padding![1])).toBeGreaterThanOrEqual(4);
+    expect(Number(padding![2])).toBeGreaterThanOrEqual(3);
+    expect(Number(padding![2])).toBeLessThan(Number(padding![1]));
   });
 
   it('takes the page box on A4 and keeps its 10mm / 12mm margin', () => {
@@ -83,6 +90,46 @@ describe('the z-report paper box', () => {
   it('replaces the bare width rule the preview used to be built from', () => {
     expect(css).not.toMatch(/^\.zreport-80\s*\{/m);
     expect(css).not.toContain('zreport-80 mx-auto');
+  });
+});
+
+describe('nothing on the roll reaches past its right edge', () => {
+  it('clips nothing by making every box in the roll measure the roll', () => {
+    expect(rollBox).toContain('box-sizing: border-box');
+    expect(rollBox).toContain('max-width: 100%');
+    expect(thermalSheet).toContain('overflow-wrap: break-word');
+  });
+
+  it('lets the three summary boxes give up gap and padding before the figures give up digits', () => {
+    expect(rollSummary).toContain('gap: 4px');
+    expect(rollSummaryBox).toContain('min-width: 0');
+    expect(rollSummaryBox).toContain('padding: 4px 2px');
+  });
+
+  it.each([
+    ['table cells and labels', 'xs', 8],
+    ['row lines', 'sm', 8.5],
+    ['the Net Total', 'base', 10],
+  ])('sets %s on the roll to %spt', (_label, utility, pt) => {
+    expect(rollFont(utility)).toContain(`font-size: ${pt}pt`);
+  });
+
+  it('wraps the label and shrinks the amount never', () => {
+    expect(rollRow).toContain('gap: 6px');
+    expect(rollLabel).toContain('min-width: 0');
+    expect(rollAmount).toContain('flex-shrink: 0');
+    expect(rollAmount).toContain('text-align: right');
+  });
+
+  it('hangs those rules off a marker class both reports actually carry', () => {
+    expect(zreportSource).toContain('zreport-summary');
+    expect(shiftsSource).toContain('zreport-summary');
+  });
+
+  it('leaves the A4 sheet on its own geometry', () => {
+    expect(a4Sheet).toContain('max-width: 210mm');
+    expect(a4Sheet).toContain('padding: 10mm 12mm');
+    expect(css).not.toMatch(/\.zreport-a4[^,{]*\{[^}]*(?:max-width:\s*80mm|font-size:\s*8pt)/);
   });
 });
 

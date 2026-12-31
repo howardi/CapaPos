@@ -327,7 +327,7 @@ export function ZReportPage() {
               </>
             }
           >
-            <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="zreport-summary mt-4 grid grid-cols-3 gap-2 text-center text-xs">
               <div className="rounded border border-slate-300 p-2">
                 <div className="text-slate-500">Sales</div>
                 <div className="text-sm font-bold">{report.completed.length}</div>
