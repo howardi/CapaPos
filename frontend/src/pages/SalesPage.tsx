@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, Filter, History, ListOrdered, MessageCircle, PenLine, Plus, Printer, ReceiptText, RotateCcw, Search, Send, Settings2, Trash2, Truck, Archive, X } from 'lucide-react';
+import { Banknote, Ban, Bike, Check, ChevronDown, Download, Eye, FileSpreadsheet, Filter, History, ListOrdered, MessageCircle, PenLine, Plus, Printer, ReceiptText, RotateCcw, Search, Send, Settings2, Trash2, Truck, Archive, X } from 'lucide-react';
 import { db, deleteRider, logAudit, returnSale, updateRider, updateSaleDelivery, voidSale, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
 import { round2 } from '../lib/money';
@@ -27,6 +27,15 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
+import { ItemsCell } from '../components/ItemsCell';
+import {
+  allRowsOpen,
+  bulkToggleLabel,
+  itemSearchHaystack,
+  multiItemKeys,
+  toggleKey,
+} from '../lib/orderItems';
+import { collapseRepeatedBrand } from '../lib/deviceName';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
 import { DeliveryPodModal } from '../components/DeliveryPodModal';
 import { NotifyCustomerModal } from '../components/NotifyCustomerModal';
@@ -106,6 +115,52 @@ interface GatedAction {
   sale: Sale;
   approval: ManagerApproval | null;
   note: string;
+}
+
+/**
+ * Which item cells are open, keyed by row.
+ *
+ * Kept as a set of ids rather than a boolean per row so the state survives the list re-sorting, and as
+ * one hook shared by both tabs so a receipt row and a delivery row expand the same way.
+ */
+function useItemExpansion(rows: readonly Sale[]) {
+  const [openKeys, setOpenKeys] = useState<Set<string>>(() => new Set());
+  const keys = useMemo(() => multiItemKeys(rows, (row) => row.id, (row) => row.items), [rows]);
+  function toggle(key: string) {
+    setOpenKeys((current) => toggleKey(current, key));
+  }
+  return { keys, openKeys, toggle, setOpenKeys };
+}
+
+/**
+ * The convenience that only pays for itself once a list has several multi-item orders in it — with two
+ * rows, tapping each pill is faster than reading what a global button would do to them.
+ */
+function ExpandItemsToggle({
+  keys,
+  openKeys,
+  onChange,
+}: {
+  keys: string[];
+  openKeys: ReadonlySet<string>;
+  onChange: (next: Set<string>) => void;
+}) {
+  if (keys.length < 2) return null;
+  const allOpen = allRowsOpen(openKeys, keys);
+  return (
+    <button
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-navy-600 bg-navy-800 px-2.5 py-1.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-200"
+      onClick={() => onChange(allOpen ? new Set() : new Set(keys))}
+      title={
+        allOpen
+          ? 'Fold every multi-item order back to a single line'
+          : 'Open every multi-item order at once'
+      }
+    >
+      <ChevronDown className={`h-3.5 w-3.5 transition-transform ${allOpen ? 'rotate-180' : ''}`} />
+      {bulkToggleLabel(allOpen)}
+    </button>
+  );
 }
 
 function ReceiptsTab() {
@@ -214,13 +269,14 @@ function ReceiptsTab() {
       if (statusFilter !== 'all' && sale.status !== statusFilter) return false;
       if (typeFilter !== 'all' && (sale.customer_type ?? 'walk_in') !== typeFilter) return false;
       if (!q) return true;
+      // Every line of the order answers to search, even the ones the collapsed cell is hiding.
       const hay =
-        `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.company_name ?? ''} ${sale.items
-          .map((i) => i.serial_or_sku)
-          .join(' ')}`.toLowerCase();
+        `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.company_name ?? ''} ${itemSearchHaystack(sale.items)}`.toLowerCase();
       return hay.includes(q);
     });
   }, [sales, search, statusFilter, typeFilter]);
+
+  const expansion = useItemExpansion(filtered);
 
   const columns: Column<Sale>[] = [
     {
@@ -254,13 +310,11 @@ function ReceiptsTab() {
       key: 'items',
       header: 'Items',
       render: (sale) => (
-        <div className="space-y-0.5">
-          {sale.items.map((item, index) => (
-            <div key={index} className="truncate text-xs text-slate-400">
-              {item.qty}× {item.name}
-            </div>
-          ))}
-        </div>
+        <ItemsCell
+          items={sale.items}
+          open={expansion.openKeys.has(sale.id)}
+          onToggle={() => expansion.toggle(sale.id)}
+        />
       ),
     },
     {
@@ -338,6 +392,11 @@ function ReceiptsTab() {
           <option value="completed">Completed</option>
           <option value="returned">Returned</option>
         </select>
+        <ExpandItemsToggle
+          keys={expansion.keys}
+          openKeys={expansion.openKeys}
+          onChange={expansion.setOpenKeys}
+        />
         <div className="hidden flex-1 sm:block" />
         <span className="text-xs text-slate-500">{filtered.length} sale{filtered.length === 1 ? '' : 's'}</span>
       </div>
@@ -377,9 +436,13 @@ function ReceiptsTab() {
                 </>
               )}
               <span className="text-slate-500">Items</span>
-              <span className="truncate text-right text-slate-300">
-                {sale.items.map((item) => `${item.qty}× ${item.name}`).join(', ')}
-              </span>
+              <ItemsCell
+                items={sale.items}
+                open={expansion.openKeys.has(sale.id)}
+                onToggle={() => expansion.toggle(sale.id)}
+                narrow
+                align="right"
+              />
               <span className="text-slate-500">Total</span>
               <span className="text-right font-semibold text-emerald-300">{formatCurrency(sale.total, settings)}</span>
             </div>
@@ -552,11 +615,16 @@ function DeliveriesTab() {
       if (filters.rider !== 'all' && filters.rider !== 'unassigned' && sale.rider_id !== filters.rider) return false;
       if (filters.podOnly && !holdsMoney(sale)) return false;
       if (!q) return true;
-      return `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.rider_name ?? ''} ${sale.delivery_address ?? ''}`
+      return (
+        `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.rider_name ?? ''} ${sale.delivery_address ?? ''} ` +
+        `${itemSearchHaystack(sale.items)}`
+      )
         .toLowerCase()
         .includes(q);
     });
   }, [deliveries, filters]);
+
+  const expansion = useItemExpansion(filtered);
 
   // Select All means every row the owner can currently see, and only the ones that may be archived —
   // ticking a parcel still holding cash would let a bulk tap bury money that is owed back.
@@ -872,7 +940,7 @@ function DeliveriesTab() {
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
           <input
             className="input w-full pl-9"
-            placeholder="Receipt, customer, rider or address…"
+            placeholder="Receipt, customer, rider, item or address…"
             value={filters.search}
             onChange={(e) => setFilter('search', e.target.value)}
           />
@@ -885,6 +953,11 @@ function DeliveriesTab() {
             {formatCurrency(moneyOnTheRoad, settings)} with riders
           </span>
         </div>
+        <ExpandItemsToggle
+          keys={expansion.keys}
+          openKeys={expansion.openKeys}
+          onChange={expansion.setOpenKeys}
+        />
         <div className="hidden flex-1 sm:block" />
         <span className="text-xs text-slate-500">{pluralDeliveries(filtered.length)}</span>
       </div>
@@ -977,13 +1050,11 @@ function DeliveriesTab() {
             key: 'items',
             header: 'Items',
             render: (sale) => (
-              <div className="space-y-0.5">
-                {sale.items.map((item, index) => (
-                  <div key={index} className="truncate text-xs text-slate-400">
-                    {item.qty}× {item.name}
-                  </div>
-                ))}
-              </div>
+              <ItemsCell
+                items={sale.items}
+                open={expansion.openKeys.has(sale.id)}
+                onToggle={() => expansion.toggle(sale.id)}
+              />
             ),
           },
           {
@@ -1078,9 +1149,13 @@ function DeliveriesTab() {
               <span className="text-slate-500">Address</span>
               <span className="text-right text-slate-300">{sale.delivery_address || '—'}</span>
               <span className="text-slate-500">Items</span>
-              <span className="truncate text-right text-slate-300">
-                {sale.items.map((item) => `${item.qty}× ${item.name}`).join(', ')}
-              </span>
+              <ItemsCell
+                items={sale.items}
+                open={expansion.openKeys.has(sale.id)}
+                onToggle={() => expansion.toggle(sale.id)}
+                narrow
+                align="right"
+              />
               <span className="text-slate-500">POD</span>
               <span className="text-right font-semibold text-amber-300">
                 {sale.payment_on_delivery
@@ -1885,7 +1960,7 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
                     />
                   )}
                   <div className="min-w-0">
-                    <div className="text-slate-200">{item.name}</div>
+                    <div className="text-slate-200">{collapseRepeatedBrand(item.name)}</div>
                     <div className="font-mono text-[10px] text-slate-500">
                       {item.type === 'serialized' ? `IMEI/SN ${item.serial_or_sku}` : `SKU ${item.serial_or_sku}`}
                     </div>
@@ -1934,7 +2009,7 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
             </p>
             {sale.returned_items.map((item, index) => (
               <p key={index} className="text-xs text-red-300/90">
-                {item.name} — refund {formatCurrency(item.refund_amount, settings)}
+                {collapseRepeatedBrand(item.name)} — refund {formatCurrency(item.refund_amount, settings)}
                 {item.restocked ? ' (restocked)' : ''}
               </p>
             ))}
