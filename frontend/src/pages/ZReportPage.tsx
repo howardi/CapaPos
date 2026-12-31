@@ -10,7 +10,7 @@ import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { lineTotals, money, round2, sumMoney } from '../lib/money';
 import { computeProfitLoss, returnMaths, type ProfitLossPeriod } from '../lib/profitLoss';
 import type { PaymentMethod, Sale } from '../lib/types';
-import { StoreHeader } from '../components/StoreHeader';
+import { ZReportSheet } from '../components/ZReportSheet';
 
 export function ZReportPage() {
   const { user, settings } = useAuth();
@@ -311,37 +311,22 @@ export function ZReportPage() {
           description="Pick a date range with sales to generate the end-of-day Z-report."
         />
       ) : (
-        <div className="card bg-white p-6 text-slate-900">
-          <div id="zreport-print-area" className={`bg-white text-slate-900 ${width80 ? 'zreport-80 mx-auto' : ''}`}>
-            {width80 ? (
-              <div className="border-b-2 border-slate-900 pb-3 text-center">
-                <StoreHeader store={settings} print={print} format="thermal_80mm" fontSize={12} />
-                <p className="mt-2 text-sm font-bold uppercase tracking-widest">End-of-Day Z-Report</p>
-                <p className="text-xs">
+        <div className="card bg-white p-4 text-slate-900">
+          <ZReportSheet
+            settings={settings}
+            print={print}
+            thermal={width80}
+            title="End-of-Day Z-Report"
+            meta={
+              <>
+                <p>
                   {formatDate(range.from)}
                   {fromDate !== toDate ? ` — ${formatDate(range.to)}` : ''}
                 </p>
-                <p className="text-[10px] text-slate-500">Generated {formatDateTime(new Date().toISOString())}</p>
-              </div>
-            ) : (
-              <StoreHeader
-                store={settings}
-                print={print}
-                format="invoice_a4"
-                fontSize={12.5}
-                subheading="End-of-Day Z-Report"
-                right={
-                  <>
-                    <p className="text-xs">
-                      {formatDate(range.from)}
-                      {fromDate !== toDate ? ` — ${formatDate(range.to)}` : ''}
-                    </p>
-                    <p className="text-[10px] text-slate-500">Generated {formatDateTime(new Date().toISOString())}</p>
-                  </>
-                }
-              />
-            )}
-
+                <p className="text-slate-500">Generated {formatDateTime(new Date().toISOString())}</p>
+              </>
+            }
+          >
             <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
               <div className="rounded border border-slate-300 p-2">
                 <div className="text-slate-500">Sales</div>
@@ -482,10 +467,10 @@ export function ZReportPage() {
               </div>
             </div>
 
-            <p className="mt-6 border-t border-slate-300 pt-2 text-center text-[10px] text-slate-500">
+            <p className="zreport-small mt-6 border-t border-slate-300 pt-2 text-center text-slate-500">
               {settings.receipt_footer}
             </p>
-          </div>
+          </ZReportSheet>
         </div>
       )}
     </div>

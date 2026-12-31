@@ -389,9 +389,50 @@ html.dark {
   }
 }
 
-.zreport-80 {
+/* ---------- Shift / end-of-day Z-report sheets ---------- */
+
+/* Paper, not a panel: white sheet, black ink, columns that stay stacked. `UchPos Naira` leads the stack for
+   the one codepoint the till's own face cannot be trusted to draw on paper — its unicode-range is U+20A6
+   alone, so every other glyph still comes from Inter. Tabular figures are what hold a label-left /
+   amount-right table in a rule instead of drifting with each digit's width. */
+.zreport-sheet {
+  box-sizing: border-box;
+  margin: 0 auto;
+  background: #fff;
+  color: #000;
+  font-family: 'UchPos Naira', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+/* The roll is a strip whose height follows the printout, so nothing is propped open to a page. The gutter
+   is the thermal head's unprintable edge, and a border-box 80mm reserves it instead of running the first
+   and last column off the paper. */
+.zreport-sheet.zreport-80 {
   width: 80mm;
+  height: auto;
+  padding: 5mm 4mm;
   font-size: 11px;
+  line-height: 1.35;
+}
+/* A4 takes the page box instead of insisting on a hard 210mm, which the printer's own edge would clip, and
+   the same rule keeps the sheet inside the preview pane on a phone. The 10mm / 12mm gutter is the margin
+   `@page { margin: 0 }` gives up. */
+.zreport-sheet.zreport-a4 {
+  width: 100%;
+  max-width: 210mm;
+  height: auto;
+  padding: 10mm 12mm;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+/* The lines a report carries under its heading and at its foot: quiet next to the totals on the roll, and
+   lifted to 8.5pt on A4, which is where a printed line stops being readable. */
+.zreport-sheet .zreport-small {
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.zreport-sheet.zreport-a4 .zreport-small {
+  font-size: 8.5pt;
 }
 
 @media print {
@@ -495,14 +536,45 @@ html.dark {
   #zreport-print-area * {
     visibility: visible;
   }
-  #zreport-print-area {
-    position: absolute;
-    left: 0;
-    top: 0;
+  /* The Z-report prints from a copy ZReportSheet portals straight onto <body>, so the till's own tree comes
+     out of the layout instead of only hiding: the sheet used to sit `position: absolute` inside a fixed,
+     bottom-anchored, max-h-[92dvh] overflow-hidden modal, which is how a page of blank paper landed above
+     the store name — and an absolutely positioned box never paginates, so an A4 report lost every section
+     past the first page. */
+  body:has(> #zreport-print-area) > *:not(#zreport-print-area) {
+    display: none !important;
+  }
+  body > #zreport-print-area {
+    position: static;
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     margin: 0;
-    box-shadow: none;
+    padding: 0;
     background: #fff;
     color: #000;
+    box-shadow: none;
+  }
+  /* One ink on the roll: the slate greys and red negatives that read on screen come out of a thermal head
+     as smudges. A4 keeps them, because the owner reads the negatives on a report. */
+  body > #zreport-print-area .zreport-80,
+  body > #zreport-print-area .zreport-80 * {
+    color: #000 !important;
+    border-color: #000 !important;
+    opacity: 1 !important;
+    text-shadow: none !important;
+  }
+  /* A summary block split across the fold reads as a misprint, and a heading left alone at the foot of a
+     page is worse, so sections stay whole and stay bound to their table. */
+  body > #zreport-print-area .zreport-sheet > *,
+  body > #zreport-print-area tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  body > #zreport-print-area .zreport-sheet h3 {
+    break-after: avoid;
+    page-break-after: avoid;
   }
   #pnl-print-area,
   #pnl-print-area * {

@@ -33,7 +33,7 @@ import { Modal } from '../components/Modal';
 import { ManagerOverrideModal } from '../components/ManagerOverrideModal';
 import { overrideTrail } from '../lib/managerOverride';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
-import { StoreHeader } from '../components/StoreHeader';
+import { ZReportSheet } from '../components/ZReportSheet';
 import { formatCurrency } from '../utils/currency';
 import { formatDateTime, localDateKey } from '../lib/utils';
 import { DEFAULT_PRINT_SETTINGS, type CashDrawerShift, type ManagerApproval, type ShiftTally } from '../lib/types';
@@ -901,31 +901,19 @@ function ShiftZReportModal({
         </div>
       }
     >
-      <div className="card bg-white p-5 text-slate-900">
-        <div id="zreport-print-area" className={`bg-white text-slate-900 ${thermal ? 'zreport-80 mx-auto' : ''}`}>
-          {thermal ? (
-            <div className="border-b-2 border-slate-900 pb-3 text-center">
-              <StoreHeader store={settings} print={print} format="thermal_80mm" fontSize={12} />
-              <p className="mt-2 text-sm font-bold uppercase tracking-widest">Shift Z-Report</p>
-              <p className="text-xs">{who}</p>
-              <p className="text-[10px] text-slate-500">{span}</p>
-            </div>
-          ) : (
-            <StoreHeader
-              store={settings}
-              print={print}
-              format="invoice_a4"
-              fontSize={12.5}
-              subheading="Shift Z-Report"
-              right={
-                <>
-                  <p className="text-xs">{who}</p>
-                  <p className="text-[10px] text-slate-500">{span}</p>
-                </>
-              }
-            />
-          )}
-
+      <div className="card bg-white p-4 text-slate-900">
+        <ZReportSheet
+          settings={settings}
+          print={print}
+          thermal={thermal}
+          title="Shift Z-Report"
+          meta={
+            <>
+              <p>{who}</p>
+              <p className="text-slate-500">{span}</p>
+            </>
+          }
+        >
           <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
             <div className="rounded border border-slate-300 p-2">
               <div className="text-slate-500">Sales</div>
@@ -1010,11 +998,11 @@ function ShiftZReportModal({
             </div>
           )}
 
-          <div className="mt-4 border-t border-slate-300 pt-2 text-center text-[10px] text-slate-500">
+          <div className="zreport-small mt-4 border-t border-slate-300 pt-2 text-center text-slate-500">
             <p>Locked at close — this shift cannot be re-counted or edited.</p>
             {settings.receipt_footer && <p className="mt-1">{settings.receipt_footer}</p>}
           </div>
-        </div>
+        </ZReportSheet>
       </div>
     </Modal>
   );
