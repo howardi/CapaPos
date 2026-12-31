@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, PenLine, Plus, Printer, ReceiptText, RotateCcw, Search, Settings2, Trash2, Truck, X } from 'lucide-react';
+import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, PenLine, Plus, Printer, ReceiptText, RotateCcw, Search, Send, Settings2, Trash2, Truck, X } from 'lucide-react';
 import { db, deleteRider, logAudit, returnSale, updateRider, updateSaleDelivery, voidSale, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
 import { round2 } from '../lib/money';
@@ -15,6 +15,7 @@ import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
 import { DeliveryPodModal } from '../components/DeliveryPodModal';
+import { NotifyCustomerModal } from '../components/NotifyCustomerModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { ManagerOverrideModal } from '../components/ManagerOverrideModal';
 import { overrideTrail } from '../lib/managerOverride';
@@ -463,6 +464,7 @@ function DeliveriesTab() {
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState<Sale | null>(null);
   const [podFor, setPodFor] = useState<Sale | null>(null);
+  const [notifyFor, setNotifyFor] = useState<Sale | null>(null);
   const [showRiders, setShowRiders] = useState(false);
   const [addingRider, setAddingRider] = useState(false);
 
@@ -474,16 +476,16 @@ function DeliveriesTab() {
   const riders = useLiveQuery(() => db.riders.toArray(), [], [] as Rider[]);
   const directory = useMemo(() => sortRiders(riders.filter((rider) => !rider.deleted)), [riders]);
   const activeCount = useMemo(() => directory.filter((rider) => rider.active).length, [directory]);
-  const customerPhones = useLiveQuery(
+  const customerContacts = useLiveQuery(
     async () => {
-      const byId: Record<string, string> = {};
+      const byId: Record<string, { phone?: string; email?: string }> = {};
       for (const customer of await db.customers.toArray()) {
-        if (customer.phone) byId[customer.id] = customer.phone;
+        if (customer.phone || customer.email) byId[customer.id] = { phone: customer.phone, email: customer.email };
       }
       return byId;
     },
     [],
-    {} as Record<string, string>,
+    {} as Record<string, { phone?: string; email?: string }>,
   );
 
   // What each bike boy is still carrying back to the till — the number an owner wants before closing.
@@ -548,7 +550,7 @@ function DeliveriesTab() {
     const text = buildRiderDispatchMessage({
       settings,
       sale,
-      customerPhone: sale.customer_id ? customerPhones[sale.customer_id] : undefined,
+      customerPhone: sale.customer_id ? customerContacts[sale.customer_id]?.phone : undefined,
     });
     return whatsappLink(sale.rider_phone ?? '', text, settings);
   }
@@ -590,6 +592,13 @@ function DeliveriesTab() {
             </button>
           </>
         )}
+        <button
+          className="btn-secondary !px-3 !py-1.5 text-xs !text-emerald-300"
+          onClick={() => setNotifyFor(sale)}
+          title="Send the buyer their rider's name and number, the address and the digital receipt"
+        >
+          <Send className="h-3.5 w-3.5" /> Notify Customer
+        </button>
         {riderKnown && (
           <a className="btn-secondary !px-3 !py-1.5 text-xs" href={dispatchHref(sale)} target="_blank" rel="noreferrer">
             <MessageCircle className="h-3.5 w-3.5" /> WhatsApp Rider
@@ -776,8 +785,10 @@ function DeliveriesTab() {
             render: (sale) => (
               <div className="min-w-0">
                 <div className="truncate text-sm text-slate-200">{sale.customer_name || 'Walk-in'}</div>
-                {sale.customer_id && customerPhones[sale.customer_id] && (
-                  <div className="truncate text-[11px] text-slate-500">{customerPhones[sale.customer_id]}</div>
+                {sale.customer_id && customerContacts[sale.customer_id]?.phone && (
+                  <div className="truncate text-[11px] text-slate-500">
+                    {customerContacts[sale.customer_id]?.phone}
+                  </div>
                 )}
               </div>
             ),
@@ -918,6 +929,15 @@ function DeliveriesTab() {
       {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
       {podFor && (
         <DeliveryPodModal sale={podFor} open onClose={() => setPodFor(null)} onSaved={() => setPodFor(null)} />
+      )}
+      {notifyFor && (
+        <NotifyCustomerModal
+          sale={notifyFor}
+          open
+          onClose={() => setNotifyFor(null)}
+          customerPhone={notifyFor.customer_id ? customerContacts[notifyFor.customer_id]?.phone : undefined}
+          customerEmail={notifyFor.customer_id ? customerContacts[notifyFor.customer_id]?.email : undefined}
+        />
       )}
       <RidersModal
         open={showRiders}
@@ -1506,6 +1526,7 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
   // Local copy so the acceptance mark lands in the header the moment it is captured.
   const [sale, setSale] = useState(saleProp);
   const [receipt, setReceipt] = useState(false);
+  const [notifying, setNotifying] = useState(false);
   useEffect(() => setSale(saleProp), [saleProp]);
     const customer = useLiveQuery(
     async () => (sale.customer_id ? db.customers.get(sale.customer_id) : undefined),
@@ -1629,6 +1650,15 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
             <MessageCircle className="h-3.5 w-3.5" /> Send receipt on WhatsApp
           </a>
         )}
+        {sale.delivery_status && (
+          <button
+            className="btn-secondary !px-3 !py-1.5 text-xs !text-emerald-300"
+            onClick={() => setNotifying(true)}
+            title="Send the buyer their rider's name and number, the address and the digital receipt"
+          >
+            <Send className="h-3.5 w-3.5" /> Notify Customer
+          </button>
+        )}
       </div>
       <div className="overflow-x-auto">
         <table className="w-full" style={{ minWidth: '440px' }}>
@@ -1712,6 +1742,15 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
       </div>
     </Modal>
       {receipt && <ReceiptModal sale={sale} credit={credit} onClose={() => setReceipt(false)} />}
+      {notifying && (
+        <NotifyCustomerModal
+          sale={sale}
+          open
+          onClose={() => setNotifying(false)}
+          customerPhone={phone || undefined}
+          customerEmail={customer?.email}
+        />
+      )}
     </>
   );
 }

@@ -7,14 +7,22 @@ import {
   recordIdFor,
   serverDocFor,
 } from '../src/lib/syncConflicts';
-import { buildRiderDispatchMessage, whatsappLink } from '../src/lib/whatsapp';
+import {
+  buildCustomerDispatchEmail,
+  buildCustomerDispatchMessage,
+  buildRiderDispatchMessage,
+  mailtoLink,
+  whatsappLink,
+} from '../src/lib/whatsapp';
 import type { Sale, StoreSettings, SyncEvent } from '../src/lib/types';
 
 const SETTINGS = {
   store_name: 'Capa Electronics',
+  branch_id: 'MAIN',
   phone: '+2348030000000',
   currency_symbol: '₦',
   currency_decimal_places: 2,
+  currency_code: 'NGN',
 } as StoreSettings;
 
 /** Mirrors the payload `updateSaleDelivery` queues when a tap walks a parcel out. */
@@ -226,5 +234,112 @@ describe('rider dispatch note', () => {
       SETTINGS,
     );
     expect(href.split('?')[0]).toBe('https://wa.me/2348031112222');
+  });
+});
+
+/** ₦156,000 of goods, ₦135,000 tendered, a ₦2,000 fee riding inside the ₦17,000 POD figure. */
+function dispatched(overrides: Partial<Sale> = {}): Sale {
+  return sale({
+    customer_id: 'cus-9',
+    delivery_status: 'out_for_delivery',
+    payment_on_delivery: true,
+    pod_amount_due: 17000,
+    dispatch_fee: 2000,
+    ...overrides,
+  });
+}
+
+const NOTE = { origin: 'https://uchpos.vercel.app' };
+
+describe('customer dispatch note', () => {
+  it('sends the buyer their rider, the address, the split money and the receipt link', () => {
+    const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: dispatched(), ...NOTE });
+    expect(text).toContain('Capa Electronics — Delivery Update');
+    expect(text).toContain('Branch: MAIN');
+    expect(text).toContain('Hi Ada Obi, your order is on the way.');
+    expect(text).toContain('Receipt: MAIN-0042');
+    expect(text).toContain('1x iPhone 13');
+    expect(text).toContain('2x Charger');
+    expect(text).toContain('Items: ₦156,000.00');
+    expect(text).toContain('Items Paid: ₦141,000.00');
+    expect(text).toContain('Balance due on delivery: ₦15,000.00');
+    expect(text).toContain('Rider fee: ₦2,000.00');
+    expect(text).toContain('Total Paid: ₦135,000.00');
+    expect(text).toContain('Name: Praise — tel:2348031112222');
+    expect(text).toContain('Deliver to: 12 Aba Road, PH');
+    expect(text).toContain('Your digital receipt: https://uchpos.vercel.app/#/verify/MAIN-0042');
+    expect(text).toContain('Questions? Call +2348030000000');
+  });
+
+  it('never recycles the rider cash instruction into the buyer note', () => {
+    const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: dispatched(), ...NOTE });
+    expect(text).not.toContain('Return the cash to the store');
+    expect(text).not.toContain('Collect for items');
+    expect(text).not.toContain('POD');
+  });
+
+  it('leaves the balance line out once the goods are settled', () => {
+    const text = buildCustomerDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ pod_amount_due: 2000 }),
+      ...NOTE,
+    });
+    expect(text).toContain('Items Paid: ₦156,000.00');
+    expect(text).not.toContain('Balance due on delivery');
+    expect(text).toContain('Rider fee: ₦2,000.00');
+  });
+
+  it('says nothing about a fee when the parcel rode free', () => {
+    const text = buildCustomerDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched({ pod_amount_due: 0, dispatch_fee: 0 }),
+      ...NOTE,
+    });
+    expect(text).not.toContain('Rider fee');
+    expect(text).not.toContain('Balance due on delivery');
+    expect(text).toContain('Items Paid: ₦156,000.00');
+  });
+
+  it('counts a settled parcel as money the buyer no longer owes', () => {
+    const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: dispatched({ pod_settled: true }), ...NOTE });
+    expect(text).not.toContain('Balance due on delivery');
+    expect(text).toContain('Items Paid: ₦156,000.00');
+  });
+
+  it('keeps cost, margin, serials and every stored id out of the message', () => {
+    const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: dispatched(), ...NOTE });
+    expect(text).not.toContain('120,000');
+    expect(text).not.toContain('1,500');
+    expect(text).not.toContain('356789012345678');
+    expect(text).not.toContain('sal-9');
+    expect(text).not.toContain('cus-9');
+    expect(text).not.toContain('u-1');
+    expect(text).not.toContain('p-1');
+  });
+
+  it('does not promise a delivery for a receipt that was returned', () => {
+    const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: dispatched({ status: 'returned' }), ...NOTE });
+    expect(text).toContain('this order was returned and is not being delivered');
+    expect(text).not.toContain('Balance due on delivery');
+    expect(text).not.toContain('Name: Praise');
+  });
+
+  it('opens WhatsApp on the buyer number with the encoded note', () => {
+    const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: dispatched(), ...NOTE });
+    const href = whatsappLink('+2348039998888', text, SETTINGS);
+    expect(href.split('?')[0]).toBe('https://wa.me/2348039998888');
+    expect(decodeURIComponent(href.split('text=')[1])).toContain('your order is on the way');
+  });
+
+  it('sends the same note by email without the WhatsApp asterisks', () => {
+    const mail = buildCustomerDispatchEmail({ settings: SETTINGS, sale: dispatched(), ...NOTE });
+    expect(mail.subject).toBe('Your Capa Electronics delivery — MAIN-0042');
+    expect(mail.body).not.toContain('*');
+    expect(mail.body).toContain('Balance due on delivery: ₦15,000.00');
+    expect(mail.body).toContain('https://uchpos.vercel.app/#/verify/MAIN-0042');
+    const href = mailtoLink('ada@example.com', mail.subject, mail.body);
+    expect(href.startsWith('mailto:ada%40example.com?subject=Your%20Capa%20Electronics%20delivery')).toBe(true);
+    expect(href).toContain('&body=');
+    expect(decodeURIComponent(href.split('&body=')[1])).toContain('Rider fee: ₦2,000.00');
   });
 });

@@ -10,7 +10,8 @@ import type {
 import { WARRANTY_CLAIM_STATUS_LABEL } from './types';
 import { formatCurrency } from '../utils/currency';
 import { collapseRepeatedBrand } from './deviceName';
-import { money, round2 } from './money';
+import { money, round2, sumMoney } from './money';
+import { verifyUrl } from './portal';
 
 /**
  * Currencies that belong to exactly one country can supply a dial code when the store
@@ -343,12 +344,19 @@ export interface RiderDispatchArgs {
 }
 
 /**
+ * `pod_amount_due` is the whole outstanding bill, and checkout folds the dispatch fee into the total,
+ * so the fee is usually riding inside that figure. It is the rider's own pay, so every message that
+ * talks about cash splits it out first: the rider is never told to return his fee, and the buyer is
+ * never asked twice for the same money.
+ */
+function dispatchMoney(sale: Sale): { riderFee: number; itemsDue: number } {
+  const riderFee = round2(Math.max(0, money(sale.dispatch_fee)));
+  return { riderFee, itemsDue: round2(Math.max(0, money(sale.pod_amount_due) - riderFee)) };
+}
+
+/**
  * This note is read by the rider at the gate, not the customer, so it answers the three things that
  * decide whether a parcel comes back correct: where to go, who to call, and exactly what cash to return.
- *
- * `pod_amount_due` is the whole outstanding bill, and checkout folds the dispatch fee into the total,
- * so the fee is usually riding inside that figure. It is the rider's own pay, so it is split out of the
- * sentence that tells them to hand cash back to the store.
  */
 export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   const { settings, sale, customerPhone } = args;
@@ -367,8 +375,7 @@ export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   if (sale.status === 'returned') {
     lines.push('This receipt was returned — do not deliver.');
   } else {
-    const riderFee = round2(Math.max(money(sale.dispatch_fee), 0));
-    const itemsDue = round2(Math.max(0, money(sale.pod_amount_due) - riderFee));
+    const { riderFee, itemsDue } = dispatchMoney(sale);
     if (riderFee > 0) lines.push(`*Delivery fee (rider pay): ${formatCurrency(riderFee, settings)}*`);
     if (sale.pod_settled) {
       lines.push('POD money: already settled at the counter — nothing to collect.');
@@ -381,6 +388,99 @@ export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   }
   if (settings.phone) lines.push(`Store: ${settings.phone}`);
   return lines.join('\n');
+}
+
+export interface CustomerDispatchArgs {
+  settings: Pick<
+    StoreSettings,
+    | 'store_name'
+    | 'branch_id'
+    | 'phone'
+    | 'currency_symbol'
+    | 'currency_decimal_places'
+    | 'currency_code'
+    | 'dial_code'
+  >;
+  sale: Sale;
+  /** Passed in rather than read from `window` so the builders stay testable and print a deployed URL. */
+  origin: string;
+}
+
+/**
+ * The buyer's copy of the dispatch: who is riding, where the parcel is going, what has been paid for
+ * and the link to their own receipt. Cost prices, margins and internal ids stay on the till — a
+ * customer note is forwarded, screenshotted and read by people who never worked here.
+ */
+export function buildCustomerDispatchMessage(args: CustomerDispatchArgs): string {
+  const { settings, sale, origin } = args;
+  const bold = (line: string) => `*${line}*`;
+  const lines: string[] = [];
+  lines.push(bold(`${settings.store_name} — Delivery Update`));
+  if (settings.branch_id) lines.push(`Branch: ${settings.branch_id}`);
+  const name = (sale.customer_name ?? '').trim();
+  lines.push(
+    sale.status === 'returned'
+      ? `Hi${name ? ` ${name}` : ''}, this order was returned and is not being delivered.`
+      : `Hi${name ? ` ${name}` : ''}, your order is on the way.`,
+  );
+  lines.push('');
+  lines.push(`Receipt: ${sale.receipt_no}`);
+  lines.push(`Date: ${formatDate(sale.created_at)}`);
+  lines.push('');
+  lines.push(bold('Items'));
+  for (const item of sale.items) {
+    lines.push(`${item.qty}x ${collapseRepeatedBrand(item.name)}`);
+  }
+  lines.push('');
+  const { riderFee, itemsDue } = dispatchMoney(sale);
+  const goodsBill = round2(Math.max(0, money(sale.subtotal) - money(sale.discount_amount)));
+  const owed = sale.pod_settled || sale.status === 'returned' ? 0 : itemsDue;
+  lines.push(bold('Payment'));
+  lines.push(`Items: ${formatCurrency(goodsBill, settings)}`);
+  lines.push(`Items Paid: ${formatCurrency(round2(goodsBill - owed), settings)}`);
+  if (owed > 0) lines.push(`Balance due on delivery: ${formatCurrency(owed, settings)}`);
+  if (riderFee > 0) lines.push(`Rider fee: ${formatCurrency(riderFee, settings)}`);
+  const paid = sumMoney((sale.payments ?? []).map((payment) => payment.amount));
+  if (paid > 0) lines.push(`Total Paid: ${formatCurrency(paid, settings)}`);
+  if (sale.status !== 'returned') {
+    lines.push('');
+    lines.push(bold('Rider'));
+    const rider = (sale.rider_name ?? '').trim();
+    const riderPhone = toWhatsAppNumber(sale.rider_phone ?? '', settings);
+    lines.push(`Name: ${rider || 'not assigned yet'}${riderPhone ? ` — tel:${riderPhone}` : ''}`);
+    lines.push(`Deliver to: ${sale.delivery_address || 'call the store to confirm the address'}`);
+  }
+  lines.push('');
+  lines.push(`Your digital receipt: ${verifyUrl(sale.receipt_no, origin)}`);
+  if (settings.phone) lines.push(`Questions? Call ${settings.phone}`);
+  lines.push(`— ${settings.store_name}`);
+  return lines.join('\n');
+}
+
+export interface CustomerDispatchEmail {
+  subject: string;
+  body: string;
+}
+
+/**
+ * WhatsApp bolding is a pair of asterisks and an email client does not know that, so the mail body is
+ * the same note with the markers taken out rather than a second copy of the text that can drift.
+ */
+export function buildCustomerDispatchEmail(args: CustomerDispatchArgs): CustomerDispatchEmail {
+  const { settings, sale } = args;
+  return {
+    subject: `Your ${settings.store_name} delivery — ${sale.receipt_no}`,
+    body: buildCustomerDispatchMessage(args).replace(/\*/g, ''),
+  };
+}
+
+/**
+ * No mail backend is wired into this app, so "send email" hands the draft to whatever client the
+ * laptop already has. Everything is percent-encoded because a body full of newlines and ₦ signs
+ * breaks a mailto URL the moment one character is left raw.
+ */
+export function mailtoLink(email: string, subject: string, body: string): string {
+  return `mailto:${encodeURIComponent(email.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 export interface SigningLinkArgs {
