@@ -90,7 +90,7 @@ describe('the locked header row', () => {
 
 describe('every in-app data table is framed', () => {
   it('through the shared component the pages render', () => {
-    expect(tableSource).toContain('className="table-frame -mx-4 px-4 sm:mx-0 sm:px-0"');
+    expect(tableSource).toContain('className={`table-frame -mx-4 px-4 sm:mx-0 sm:px-0');
     expect(tableSource).not.toContain('overflow-hidden');
   });
 
@@ -144,7 +144,7 @@ describe('mobile cards are untouched', () => {
   it('because a stacked card has no column header to lock', () => {
     const mobileBranch = tableSource.slice(
       tableSource.indexOf('if (isMobile)'),
-      tableSource.indexOf('className="table-frame'),
+      tableSource.indexOf('className={`table-frame'),
     );
     expect(mobileBranch).toContain('<div className="space-y-3">');
     // Still the bare card surface — a row may add a pointer affordance, never a sticky frame.

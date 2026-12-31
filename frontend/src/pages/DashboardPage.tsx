@@ -219,6 +219,7 @@ export function DashboardPage() {
                   columns={recentColumns}
                   rowKey={(sale) => sale.id}
                   minWidth="620px"
+                  frameClassName="max-h-[340px]"
                   onRowClick={(sale) => navigate(`/sales?receipt=${encodeURIComponent(sale.receipt_no)}`)}
                   mobileCard={(sale) => (
                     <div className="space-y-2">
@@ -296,7 +297,7 @@ export function DashboardPage() {
             {alerts.length === 0 ? (
               <p className="text-xs text-slate-500">All accessories and device models are sufficiently stocked.</p>
             ) : (
-              <ul className="space-y-2">
+              <ul className="thin-scroll max-h-[280px] space-y-2 overflow-y-auto">
                 {alerts.slice(0, 6).map((alert) => (
                   <li key={alert.key} className="flex items-center justify-between rounded-lg bg-navy-800/60 px-3 py-2">
                     <div className="min-w-0">

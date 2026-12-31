@@ -43,6 +43,13 @@ interface ResponsiveTableProps<T> {
    * tables want.
    */
   onRowClick?: (row: T) => void;
+  /**
+   * Extra classes for the desktop frame, which is where a table that lives inside a taller card needs a
+   * ceiling of its own (`max-h-[340px]`) so the header has something to stay put against. Deliberately not
+   * applied to the mobile branch: those cards sit in the page's flow, and a second scroller down there just
+   * steals the swipe from the page.
+   */
+  frameClassName?: string;
 }
 
 const ALIGN: Record<NonNullable<Column<unknown>['align']>, string> = {
@@ -59,6 +66,7 @@ export function ResponsiveTable<T>({
   emptyState,
   minWidth = '760px',
   onRowClick,
+  frameClassName,
 }: ResponsiveTableProps<T>) {
   const isMobile = useIsMobile();
 
@@ -97,7 +105,9 @@ export function ResponsiveTable<T>({
   }
 
   return (
-    <div className="table-frame -mx-4 px-4 sm:mx-0 sm:px-0">
+    <div
+      className={`table-frame -mx-4 px-4 sm:mx-0 sm:px-0${frameClassName ? ` ${frameClassName}` : ''}`}
+    >
       <table
         className="sticky-first-col w-full border-separate border-spacing-0"
         style={{ minWidth }}
