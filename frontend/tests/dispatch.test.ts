@@ -101,9 +101,9 @@ function sale(overrides: Partial<Sale>): Sale {
       },
     ],
     subtotal: 156000,
-    discount_type: 'none',
-    discount_value: 0,
-    discount_amount: 0,
+    discount_type: 'fixed',
+    discount_value: 6000,
+    discount_amount: 6000,
     total: 150000,
     payments: [{ method: 'Cash', amount: 135000 }],
     sold_by: 'usr-1',
@@ -170,8 +170,15 @@ describe('rider dispatch note', () => {
   it('names the rider fee as their pay and never asks them to return it', () => {
     const text = buildRiderDispatchMessage({
       settings: SETTINGS,
-      // The buyer settled the goods at the counter; only the fee is still riding inside the POD figure.
-      sale: sale({ payment_on_delivery: true, pod_amount_due: 2000, dispatch_fee: 2000 }),
+      // A legacy receipt: the goods were settled at the counter, so only the ₦2,000 fee is left inside
+      // the POD figure checkout wrote.
+      sale: sale({
+        payment_on_delivery: true,
+        pod_amount_due: 2000,
+        dispatch_fee: 2000,
+        total: 152000,
+        payments: [{ method: 'Cash', amount: 150000 }],
+      }),
     });
     expect(text).toContain('Delivery fee (rider pay): ₦2,000.00');
     expect(text).not.toContain('Collect for items');
@@ -179,11 +186,31 @@ describe('rider dispatch note', () => {
     expect(text).toContain('PAID — Do not collect');
   });
 
+  it('reads the same money off a receipt written under the items-only rule', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      sale: sale({
+        payment_on_delivery: true,
+        pod_amount_due: 15000,
+        dispatch_fee: 2000,
+        total: 152000,
+      }),
+    });
+    expect(text).toContain('Delivery fee (rider pay): ₦2,000.00');
+    expect(text).toContain('Collect for items (POD): ₦15,000.00');
+    expect(text).not.toContain('₦17,000.00');
+  });
+
   it('separates item money from the fee when both are still owed', () => {
     const text = buildRiderDispatchMessage({
       settings: SETTINGS,
-      // checkout's outstanding figure: ₦15,000 of goods + the ₦2,000 fee the buyer has not paid.
-      sale: sale({ payment_on_delivery: true, pod_amount_due: 17000, dispatch_fee: 2000 }),
+      // checkout's old outstanding figure: ₦15,000 of goods + the ₦2,000 fee the buyer has not paid.
+      sale: sale({
+        payment_on_delivery: true,
+        pod_amount_due: 17000,
+        dispatch_fee: 2000,
+        total: 152000,
+      }),
     });
     expect(text).toContain('Delivery fee (rider pay): ₦2,000.00');
     expect(text).toContain('Collect for items (POD): ₦15,000.00');
@@ -237,16 +264,25 @@ describe('rider dispatch note', () => {
   });
 });
 
-/** ₦156,000 of goods, ₦135,000 tendered, a ₦2,000 fee riding inside the ₦17,000 POD figure. */
+/**
+ * ₦150,000 of goods after the discount, ₦135,000 tendered, a ₦2,000 fee in its own column. This is what
+ * checkout writes now: `pod_amount_due` is the ₦15,000 the buyer still owes for the items.
+ */
 function dispatched(overrides: Partial<Sale> = {}): Sale {
   return sale({
     customer_id: 'cus-9',
     delivery_status: 'out_for_delivery',
     payment_on_delivery: true,
-    pod_amount_due: 17000,
+    pod_amount_due: 15000,
     dispatch_fee: 2000,
+    total: 152000,
     ...overrides,
   });
+}
+
+/** The same parcel as a receipt rung up before the split, when checkout folded the fee into the POD. */
+function legacyDispatched(overrides: Partial<Sale> = {}): Sale {
+  return dispatched({ pod_amount_due: 17000, ...overrides });
 }
 
 const NOTE = { origin: 'https://uchpos.vercel.app' };
@@ -260,8 +296,8 @@ describe('customer dispatch note', () => {
     expect(text).toContain('Receipt: MAIN-0042');
     expect(text).toContain('1x iPhone 13');
     expect(text).toContain('2x Charger');
-    expect(text).toContain('Items: ₦156,000.00');
-    expect(text).toContain('Items Paid: ₦141,000.00');
+    expect(text).toContain('Items: ₦150,000.00');
+    expect(text).toContain('Items Paid: ₦135,000.00');
     expect(text).toContain('Balance due on delivery: ₦15,000.00');
     expect(text).toContain('Rider fee: ₦2,000.00');
     expect(text).toContain('Total Paid: ₦135,000.00');
@@ -269,6 +305,15 @@ describe('customer dispatch note', () => {
     expect(text).toContain('Deliver to: 12 Aba Road, PH');
     expect(text).toContain('Your digital receipt: https://uchpos.vercel.app/#/verify/MAIN-0042');
     expect(text).toContain('Questions? Call +2348030000000');
+  });
+
+  it('shows the same figures for a receipt written before the split', () => {
+    const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: legacyDispatched(), ...NOTE });
+    expect(text).toContain('Items: ₦150,000.00');
+    expect(text).toContain('Items Paid: ₦135,000.00');
+    expect(text).toContain('Balance due on delivery: ₦15,000.00');
+    expect(text).toContain('Rider fee: ₦2,000.00');
+    expect(text).not.toContain('₦17,000.00');
   });
 
   it('never recycles the rider cash instruction into the buyer note', () => {
@@ -281,10 +326,10 @@ describe('customer dispatch note', () => {
   it('leaves the balance line out once the goods are settled', () => {
     const text = buildCustomerDispatchMessage({
       settings: SETTINGS,
-      sale: dispatched({ pod_amount_due: 2000 }),
+      sale: dispatched({ pod_amount_due: 0, payments: [{ method: 'Cash', amount: 150000 }] }),
       ...NOTE,
     });
-    expect(text).toContain('Items Paid: ₦156,000.00');
+    expect(text).toContain('Items Paid: ₦150,000.00');
     expect(text).not.toContain('Balance due on delivery');
     expect(text).toContain('Rider fee: ₦2,000.00');
   });
@@ -292,18 +337,18 @@ describe('customer dispatch note', () => {
   it('says nothing about a fee when the parcel rode free', () => {
     const text = buildCustomerDispatchMessage({
       settings: SETTINGS,
-      sale: dispatched({ pod_amount_due: 0, dispatch_fee: 0 }),
+      sale: dispatched({ pod_amount_due: 0, dispatch_fee: 0, total: 150000, payments: [{ method: 'Cash', amount: 150000 }] }),
       ...NOTE,
     });
     expect(text).not.toContain('Rider fee');
     expect(text).not.toContain('Balance due on delivery');
-    expect(text).toContain('Items Paid: ₦156,000.00');
+    expect(text).toContain('Items Paid: ₦150,000.00');
   });
 
   it('counts a settled parcel as money the buyer no longer owes', () => {
     const text = buildCustomerDispatchMessage({ settings: SETTINGS, sale: dispatched({ pod_settled: true }), ...NOTE });
     expect(text).not.toContain('Balance due on delivery');
-    expect(text).toContain('Items Paid: ₦156,000.00');
+    expect(text).toContain('Items Paid: ₦150,000.00');
   });
 
   it('keeps cost, margin, serials and every stored id out of the message', () => {

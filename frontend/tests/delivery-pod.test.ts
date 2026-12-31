@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   POD_NOTE_MAX_CHARS,
   POD_RECIPIENT_MAX_CHARS,
+  dispatchSplit,
+  podAmountDue,
   podDraftError,
   podPatch,
 } from '../src/lib/deliveryPod';
+import { computeTotals } from '../src/lib/money';
 import { PRODUCT_IMAGE_BUDGET, SIGNATURE_MAX_BYTES } from '../src/lib/images';
 import {
   describeSyncEvent,
@@ -165,5 +168,68 @@ describe('proof of delivery sync events', () => {
     expect(
       diffRecords(localDocFor(podEvent(POD_PAYLOAD)), serverDocFor(podEvent(POD_PAYLOAD), server)),
     ).toEqual([{ field: 'pod_recipient', local: 'Zainab Obi', server: 'Ota Obi' }]);
+  });
+});
+
+describe('dispatch money at checkout', () => {
+  it('leaves nothing for the till when the goods are paid and only the fee is outstanding', () => {
+    const totals = computeTotals([{ qty: 1, unit_price: 60000 }], 'none', 0, 10000);
+    expect(totals.dispatchFee).toBe(10000);
+    expect(podAmountDue({ subtotal: totals.subtotal, discountAmount: totals.discountAmount, paid: 60000 })).toBe(0);
+  });
+
+  it('keeps the fee out of the collect box when the goods are still owed', () => {
+    const totals = computeTotals([{ qty: 1, unit_price: 60000 }], 'none', 0, 10000);
+    expect(totals.total).toBe(70000);
+    expect(podAmountDue({ subtotal: totals.subtotal, discountAmount: totals.discountAmount, paid: 10000 })).toBe(
+      50000,
+    );
+  });
+
+  it('answers to the discount but not to the delivery fee', () => {
+    const free = computeTotals([{ qty: 1, unit_price: 60000 }], 'fixed', 5000, 0);
+    const costly = computeTotals([{ qty: 1, unit_price: 60000 }], 'fixed', 5000, 25000);
+    expect(costly.total).toBe(80000);
+    expect(podAmountDue({ subtotal: free.subtotal, discountAmount: free.discountAmount, paid: 0 })).toBe(55000);
+    expect(podAmountDue({ subtotal: costly.subtotal, discountAmount: costly.discountAmount, paid: 0 })).toBe(55000);
+  });
+
+  it('takes the amount the cashier keyed as it stands', () => {
+    expect(podAmountDue({ subtotal: 60000, discountAmount: 0, paid: 10000, override: 42000 })).toBe(42000);
+    expect(podAmountDue({ subtotal: 60000, discountAmount: 0, paid: 60000, override: 0 })).toBe(0);
+    expect(podAmountDue({ subtotal: 60000, discountAmount: 0, paid: 0, override: -5 })).toBe(0);
+  });
+
+  it('reads a new receipt without subtracting the fee twice', () => {
+    expect(
+      dispatchSplit({ subtotal: 60000, discount_amount: 0, payments: [{ amount: 10000 }], pod_amount_due: 50000, dispatch_fee: 10000 }),
+    ).toEqual({ riderFee: 10000, itemsDue: 50000 });
+  });
+
+  it('takes the fee back out of a receipt written before the split', () => {
+    expect(
+      dispatchSplit({ subtotal: 60000, discount_amount: 0, payments: [{ amount: 10000 }], pod_amount_due: 60000, dispatch_fee: 10000 }),
+    ).toEqual({ riderFee: 10000, itemsDue: 50000 });
+  });
+
+  it('reads the same money off a fee-only legacy POD', () => {
+    const goods = { subtotal: 60000, discount_amount: 0, payments: [{ amount: 60000 }], dispatch_fee: 10000 };
+    expect(dispatchSplit({ ...goods, pod_amount_due: 10000 })).toEqual({ riderFee: 10000, itemsDue: 0 });
+    expect(dispatchSplit({ ...goods, pod_amount_due: 0 })).toEqual({ riderFee: 10000, itemsDue: 0 });
+  });
+
+  it('trusts a hand-keyed amount rather than shaving a fee off it', () => {
+    // ₦55,000 is neither the items balance (₦60,000) nor the old fee-inclusive figure (₦70,000), so it is
+    // the cashier's own number and stays whole — subtracting the fee here would short the till.
+    expect(
+      dispatchSplit({ subtotal: 60000, discount_amount: 0, payments: [], pod_amount_due: 55000, dispatch_fee: 10000 }),
+    ).toEqual({ riderFee: 10000, itemsDue: 55000 });
+  });
+
+  it('has nothing to split when delivery is free', () => {
+    expect(
+      dispatchSplit({ subtotal: 60000, discount_amount: 0, payments: [{ amount: 20000 }], pod_amount_due: 40000, dispatch_fee: 0 }),
+    ).toEqual({ riderFee: 0, itemsDue: 40000 });
+    expect(dispatchSplit({})).toEqual({ riderFee: 0, itemsDue: 0 });
   });
 });

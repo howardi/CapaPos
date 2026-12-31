@@ -1,4 +1,5 @@
 import { PRODUCT_IMAGE_BUDGET, SIGNATURE_MAX_BYTES } from './images';
+import { amountDue, money, round2, sumMoney } from './money';
 
 /**
  * The doorstep proof, in one place, because the same numbers are written twice more: once in the
@@ -50,4 +51,60 @@ export function podPatch(draft: PodDraft) {
     pod_by: draft.by.slice(0, POD_STAFF_MAX_CHARS),
     pod_by_name: draft.byName.slice(0, POD_STAFF_NAME_MAX_CHARS),
   };
+}
+
+/* -------------------------------- dispatch money -------------------------------- */
+
+/** Half a cent, in either direction — the tolerance this app already uses to compare money. */
+const CENT = 0.004;
+
+export interface PodBill {
+  subtotal: number;
+  discountAmount: number;
+  /** Everything handed over already: counter tenders and trade-in credit alike. */
+  paid: number;
+  /** What the cashier keyed in the Collect box. An override is taken exactly as typed. */
+  override?: number;
+}
+
+/**
+ * The cash a rider carries back to the till, which is the unpaid price of the goods and nothing else.
+ * The dispatch fee is the rider's own pay and lives in `dispatch_fee`, so it never rides in here —
+ * a figure that mixed the two made the bike boy account for money he was keeping.
+ */
+export function podAmountDue(bill: PodBill): number {
+  if (bill.override != null) return round2(Math.max(0, money(bill.override)));
+  const goods = round2(Math.max(0, money(bill.subtotal) - money(bill.discountAmount)));
+  return amountDue(goods, bill.paid);
+}
+
+/** The stored columns `dispatchSplit` reads. A `Sale` satisfies it; a test fixture need not. */
+export interface PodSplitSale {
+  subtotal?: number;
+  discount_amount?: number;
+  pod_amount_due?: number;
+  dispatch_fee?: number;
+  payments?: { amount?: number }[];
+}
+
+/**
+ * Reads the collection back off a saved sale. Receipts rung up before the items-only rule carry the fee
+ * inside `pod_amount_due`, and nothing marks them, so they are recognised instead: the stored figure is
+ * legacy only when it matches what the old fallback would have written and differs from the items
+ * balance. Anything else — a new sale, or a hand-keyed amount — is already items money, and subtracting
+ * the fee from that would shrink the store's own balance.
+ */
+export function dispatchSplit(sale: PodSplitSale): { riderFee: number; itemsDue: number } {
+  const fee = round2(Math.max(0, money(sale.dispatch_fee)));
+  const stored = round2(Math.max(0, money(sale.pod_amount_due)));
+  const goods = round2(Math.max(0, money(sale.subtotal) - money(sale.discount_amount)));
+  const paid = sumMoney((sale.payments ?? []).map((payment) => payment?.amount));
+  const itemsDue = amountDue(goods, paid);
+  const legacy =
+    fee > 0 &&
+    Math.abs(stored - itemsDue) > CENT &&
+    Math.abs(stored - amountDue(round2(goods + fee), paid)) <= CENT;
+  return legacy
+    ? { riderFee: round2(Math.max(0, stored - itemsDue)), itemsDue }
+    : { riderFee: fee, itemsDue: stored };
 }

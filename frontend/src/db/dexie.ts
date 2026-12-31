@@ -52,6 +52,7 @@ import type {
 } from '../lib/types';
 import { DEFAULT_PRINT_SETTINGS } from '../lib/types';
 import { amountDue, computeTotals, round2, sumMoney } from '../lib/money';
+import { podAmountDue } from '../lib/deliveryPod';
 import { builtInTemplates } from '../lib/receiptTemplates';
 import { returnRefund } from '../lib/profitLoss';
 import { defaultPosCustomerTypes } from '../lib/customerTypes';
@@ -900,7 +901,12 @@ export async function checkoutSale(input: CheckoutInput): Promise<Sale> {
         ...(podOn
           ? {
               payment_on_delivery: true,
-              pod_amount_due: round2(delivery!.podAmountDue ?? outstanding),
+              pod_amount_due: podAmountDue({
+                subtotal,
+                discountAmount,
+                paid: round2(paid + tradeInValue),
+                override: delivery!.podAmountDue,
+              }),
               pod_settled: false,
             }
           : {}),

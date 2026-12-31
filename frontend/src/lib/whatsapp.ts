@@ -10,6 +10,7 @@ import type {
 import { WARRANTY_CLAIM_STATUS_LABEL } from './types';
 import { formatCurrency } from '../utils/currency';
 import { collapseRepeatedBrand } from './deviceName';
+import { dispatchSplit } from './deliveryPod';
 import { money, round2, sumMoney } from './money';
 import { verifyUrl } from './portal';
 
@@ -344,19 +345,9 @@ export interface RiderDispatchArgs {
 }
 
 /**
- * `pod_amount_due` is the whole outstanding bill, and checkout folds the dispatch fee into the total,
- * so the fee is usually riding inside that figure. It is the rider's own pay, so every message that
- * talks about cash splits it out first: the rider is never told to return his fee, and the buyer is
- * never asked twice for the same money.
- */
-function dispatchMoney(sale: Sale): { riderFee: number; itemsDue: number } {
-  const riderFee = round2(Math.max(0, money(sale.dispatch_fee)));
-  return { riderFee, itemsDue: round2(Math.max(0, money(sale.pod_amount_due) - riderFee)) };
-}
-
-/**
  * This note is read by the rider at the gate, not the customer, so it answers the three things that
  * decide whether a parcel comes back correct: where to go, who to call, and exactly what cash to return.
+ * The cash comes from `dispatchSplit` — the fee is the rider's pay, the items balance is the till's.
  */
 export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   const { settings, sale, customerPhone } = args;
@@ -375,7 +366,7 @@ export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   if (sale.status === 'returned') {
     lines.push('This receipt was returned — do not deliver.');
   } else {
-    const { riderFee, itemsDue } = dispatchMoney(sale);
+    const { riderFee, itemsDue } = dispatchSplit(sale);
     if (riderFee > 0) lines.push(`*Delivery fee (rider pay): ${formatCurrency(riderFee, settings)}*`);
     if (sale.pod_settled) {
       lines.push('POD money: already settled at the counter — nothing to collect.');
@@ -432,7 +423,7 @@ export function buildCustomerDispatchMessage(args: CustomerDispatchArgs): string
     lines.push(`${item.qty}x ${collapseRepeatedBrand(item.name)}`);
   }
   lines.push('');
-  const { riderFee, itemsDue } = dispatchMoney(sale);
+  const { riderFee, itemsDue } = dispatchSplit(sale);
   const goodsBill = round2(Math.max(0, money(sale.subtotal) - money(sale.discount_amount)));
   const owed = sale.pod_settled || sale.status === 'returned' ? 0 : itemsDue;
   lines.push(bold('Payment'));

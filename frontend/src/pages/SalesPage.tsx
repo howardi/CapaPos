@@ -7,6 +7,7 @@ import { db, deleteRider, logAudit, returnSale, updateRider, updateSaleDelivery,
 import { returnRefund } from '../lib/profitLoss';
 import { round2 } from '../lib/money';
 import { canDeleteRider, sortRiders } from '../lib/riders';
+import { dispatchSplit } from '../lib/deliveryPod';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
@@ -489,13 +490,14 @@ function DeliveriesTab() {
   );
 
   // What each bike boy is still carrying back to the till — the number an owner wants before closing.
+  // The dispatch fee is his pay, so it is read out of the figure rather than counted as the store's.
   const riderHolds = useMemo(() => {
     const holds: Record<string, { count: number; amount: number }> = {};
     for (const sale of deliveries) {
       if (!sale.rider_id || !sale.payment_on_delivery || sale.pod_settled) continue;
       const entry = holds[sale.rider_id] ?? { count: 0, amount: 0 };
       entry.count += 1;
-      entry.amount += sale.pod_amount_due ?? 0;
+      entry.amount += dispatchSplit(sale).itemsDue;
       holds[sale.rider_id] = entry;
     }
     return holds;
@@ -540,7 +542,7 @@ function DeliveriesTab() {
   async function settlePod(sale: Sale) {
     try {
       await updateSaleDelivery(sale.id, { pod_settled: true });
-      toast('success', `${formatCurrency(sale.pod_amount_due ?? 0, settings)} back in the till`);
+      toast('success', `${formatCurrency(dispatchSplit(sale).itemsDue, settings)} back in the till`);
     } catch (error) {
       toast('error', error instanceof Error ? error.message : 'Could not settle that POD');
     }
@@ -843,7 +845,7 @@ function DeliveriesTab() {
               return (
                 <div className="space-y-0.5">
                   <div className="text-sm font-semibold text-amber-300">
-                    {formatCurrency(sale.pod_amount_due ?? 0, settings)}
+                    {formatCurrency(dispatchSplit(sale).itemsDue, settings)}
                   </div>
                   <span
                     className={`badge ${sale.pod_settled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}
@@ -915,7 +917,7 @@ function DeliveriesTab() {
               <span className="text-slate-500">POD</span>
               <span className="text-right font-semibold text-amber-300">
                 {sale.payment_on_delivery
-                  ? `${formatCurrency(sale.pod_amount_due ?? 0, settings)}${sale.pod_settled ? ' · settled' : ' · with rider'}`
+                  ? `${formatCurrency(dispatchSplit(sale).itemsDue, settings)}${sale.pod_settled ? ' · settled' : ' · with rider'}`
                   : 'Paid at till'}
               </span>
             </div>
@@ -952,9 +954,9 @@ function DeliveriesTab() {
   );
 }
 
-/** True while the rider still owes the till for this parcel. */
+/** True while the rider still owes the till for this parcel — his own fee does not count as owed. */
 function holdsMoney(sale: Sale): boolean {
-  return Boolean(sale.payment_on_delivery) && !sale.pod_settled && (sale.pod_amount_due ?? 0) > 0;
+  return Boolean(sale.payment_on_delivery) && !sale.pod_settled && dispatchSplit(sale).itemsDue > 0;
 }
 
 function RidersModal({

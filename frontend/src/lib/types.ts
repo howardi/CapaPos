@@ -205,7 +205,10 @@ export interface Sale {
   rider_phone?: string;
   delivery_status?: DeliveryStatus;
   payment_on_delivery?: boolean;
-  /** Exactly what the rider owes the shop — left undefined until POD is switched on. */
+  /**
+   * The unpaid price of the goods that the rider carries back — never his own fee, which stays in
+   * `dispatch_fee`. Receipts rung up before that rule had the fee folded in; `dispatchSplit` reads both.
+   */
   pod_amount_due?: number;
   pod_settled?: boolean;
   /**

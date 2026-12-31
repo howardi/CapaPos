@@ -12,6 +12,7 @@ import { amountDue, changeDue, computeTotals, round2, sumMoney } from '../lib/mo
 import { CUSTOMER_TYPES, behaviorFor, customerTypeDef, customerTypeLabel, posVisibleCustomerTypes } from '../lib/customerTypes';
 import { CART_SNAPSHOT_KEY, setPosCartCapturer } from '../lib/posSnapshot';
 import { riderDispatchFee } from '../lib/riders';
+import { podAmountDue } from '../lib/deliveryPod';
 import { ItemImage } from '../components/ItemImage';
 import { ManagerOverrideModal } from '../components/ManagerOverrideModal';
 import { Modal } from '../components/Modal';
@@ -360,11 +361,15 @@ export function PosPage() {
   const change = changeDue(total, paid, tradeInValue);
   const overCreditLimit = creditMode && creditLimit > 0 && remaining > creditHeadroom;
 
-  // What the rider owes the till on return is exactly what the buyer still has not paid here.
+  // What the rider brings back to the till is the goods still unpaid here. His own dispatch fee lives in
+  // its own column, so prefilling the collect box with the fee-inclusive `remaining` would have him
+  // accounting for his pay as though it were the store's.
   function togglePod() {
     const next = !podOn;
     setPodOn(next);
-    setPodAmount(next ? String(round2(remaining)) : '');
+    setPodAmount(
+      next ? String(podAmountDue({ subtotal, discountAmount, paid: round2(paid + tradeInValue) })) : '',
+    );
   }
 
   function addToCart(item: Omit<CartRow, 'cart_key'>) {
