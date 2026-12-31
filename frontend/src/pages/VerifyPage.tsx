@@ -86,30 +86,26 @@ function warrantyPrint(item: VerifiedReceiptItem): string {
  * portal gets the same readability, not the small screen sizes. It is built from the verified payload and
  * nothing else: a cost price, a margin or a database id is not merely hidden here, it never reaches the
  * object this reads, so widening the endpoint later cannot leak it onto a customer's printer.
+ *
+ * It is ruled in rows, not the counter's grid, and carries its own A4 sheet: nobody is scanning this
+ * under a till light, and the browser that exports it has never heard of the shop. Every measurement that
+ * makes it readable lives in `.receipt-duplicate` so both the layout and its gates have one owner.
  */
 function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
   const money = (value: number) => formatMoney(value, receipt.currency_symbol || '₦');
   const signedName = (receipt.signed_name ?? '').trim();
   const type = {
-    storeName: pointsToPx(A4_POINTS.store_name),
+    storeName: pointsToPx(18),
     heading: pointsToPx(A4_POINTS.heading),
+    ref: pointsToPx(A4_POINTS.body),
+    meta: pointsToPx(9.5),
     body: pointsToPx(A4_POINTS.body),
     total: pointsToPx(A4_POINTS.total),
     small: pointsToPx(A4_POINTS.small_print),
   };
   return (
-    <div className="receipt invoice-a4" style={{ padding: '14mm 12mm' }}>
-      <div
-        className="receipt-header"
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          justifyContent: 'space-between',
-          gap: '10mm',
-          borderBottom: '1.5px solid #000',
-          paddingBottom: '5mm',
-        }}
-      >
+    <div className="receipt invoice-a4 receipt-duplicate">
+      <div className="receipt-header dup-header">
         <div style={{ minWidth: 0 }}>
           {receipt.store.logo_url && (
             <img
@@ -119,39 +115,39 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
             />
           )}
           <div style={{ fontSize: type.storeName, fontWeight: 700 }}>{receipt.store.name || 'Receipt'}</div>
-          {receipt.store.branch_name && <div style={{ fontSize: '12px' }}>{receipt.store.branch_name}</div>}
-          {receipt.store.phone && <div style={{ fontSize: '12px' }}>Tel {receipt.store.phone}</div>}
+          {receipt.store.branch_name && <p style={{ fontSize: type.meta }}>{receipt.store.branch_name}</p>}
+          {receipt.store.phone && <p style={{ fontSize: type.meta }}>Tel {receipt.store.phone}</p>}
         </div>
-        <div style={{ textAlign: 'right', fontSize: '12px' }}>
+        <div className="dup-ref">
           <div style={{ fontSize: type.heading, fontWeight: 700, letterSpacing: '1px' }}>DUPLICATE RECEIPT</div>
-          <div style={{ marginTop: '2mm', fontFamily: 'monospace', fontSize: '13px' }}>{receipt.receipt_no}</div>
-          <div style={{ marginTop: '1mm' }}>{formatDateTime(receipt.purchased_at)}</div>
+          <p style={{ fontSize: type.ref, fontWeight: 700 }}>{receipt.receipt_no}</p>
+          <p style={{ fontSize: type.meta }}>{formatDateTime(receipt.purchased_at)}</p>
         </div>
       </div>
 
-      <table style={{ width: '100%', marginTop: '6mm', borderCollapse: 'collapse', fontSize: type.body }}>
+      <table className="dup-table" style={{ fontSize: type.body }}>
         <thead>
-          <tr style={{ borderBottom: '1px solid #000', textAlign: 'left' }}>
-            <th style={{ padding: '2mm 0' }}>Item</th>
-            <th style={{ padding: '2mm 0', width: '14mm', textAlign: 'right' }}>Qty</th>
-            <th style={{ padding: '2mm 0 2mm 6mm' }}>IMEI / Serial</th>
-            <th style={{ padding: '2mm 0', width: '36mm', textAlign: 'right' }}>Warranty</th>
+          <tr>
+            <th className="dup-col-item">Item</th>
+            <th className="dup-col-qty">Qty</th>
+            <th className="dup-col-imei">IMEI / Serial</th>
+            <th className="dup-col-warranty">Warranty</th>
           </tr>
         </thead>
         <tbody>
           {receipt.items.map((item, index) => {
             const heading = collapseRepeatedBrand(item.name);
             return (
-              <tr key={`${item.name}-${index}`} style={{ borderBottom: '1px solid #000', verticalAlign: 'top' }}>
-                <td style={{ padding: '2.5mm 0' }}>
-                  <div style={{ fontWeight: 600 }}>{heading}</div>
-                  <div style={{ fontSize: type.small }}>{specLine(item, heading)}</div>
+              <tr key={`${item.name}-${index}`}>
+                <td className="dup-col-item">
+                  <div style={{ fontWeight: 700 }}>{heading}</div>
+                  <div className="dup-spec" style={{ fontSize: type.small }}>
+                    {specLine(item, heading)}
+                  </div>
                 </td>
-                <td style={{ padding: '2.5mm 0', textAlign: 'right' }}>{item.qty}</td>
-                <td style={{ padding: '2.5mm 0 2.5mm 6mm', fontFamily: 'monospace', fontSize: type.small }}>
-                  {item.identifier || '—'}
-                </td>
-                <td style={{ padding: '2.5mm 0', textAlign: 'right' }}>{warrantyPrint(item)}</td>
+                <td className="dup-col-qty">{item.qty}</td>
+                <td className="dup-col-imei">{item.identifier || '—'}</td>
+                <td className="dup-col-warranty">{warrantyPrint(item)}</td>
               </tr>
             );
           })}
@@ -159,40 +155,29 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
       </table>
 
       {receipt.total !== null && receipt.total !== undefined && (
-        <div className="invoice-totals" style={{ marginTop: '5mm', display: 'flex', justifyContent: 'flex-end' }}>
-          <div style={{ width: '72mm', fontSize: type.total }}>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                gap: '6mm',
-                borderTop: '1.5px solid #000',
-                paddingTop: '2mm',
-                fontWeight: 700,
-              }}
-            >
-              <span>Total paid</span>
-              <span>{money(receipt.total)}</span>
-            </div>
+        <div className="invoice-totals dup-totals">
+          <div className="dup-total-line" style={{ fontSize: type.total }}>
+            <span>Total paid</span>
+            <span>{money(receipt.total)}</span>
           </div>
         </div>
       )}
 
-      <div className="invoice-foot" style={{ marginTop: 'auto', paddingTop: '10mm', fontSize: type.small }}>
+      <div className="invoice-foot dup-foot" style={{ fontSize: type.small }}>
         {receipt.store.warranty_terms && (
-          <div style={{ marginBottom: '3mm' }}>
+          <div className="dup-block">
             <div style={{ fontWeight: 700 }}>Warranty terms</div>
             <div>{receipt.store.warranty_terms}</div>
           </div>
         )}
         {signedName && (
-          <div style={{ marginBottom: '3mm' }}>
+          <div className="dup-block">
             Accepted by {signedName}
             {receipt.signed_at ? ` on ${formatDate(receipt.signed_at)}` : ''}
           </div>
         )}
         <div>Verify or reprint this receipt any time: {verifyUrl(receipt.receipt_no, window.location.origin)}</div>
-        <div style={{ marginTop: '2mm' }}>
+        <div className="dup-spec">
           Please keep this copy. Warranty cover is shown per item and runs from the sale date above.
         </div>
       </div>
