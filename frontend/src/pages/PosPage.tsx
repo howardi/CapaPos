@@ -1,10 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Minus, Plus, Repeat, ScanBarcode, Trash2, User as UserIcon, X, CreditCard, ChevronUp, Package, Truck, Building2, Bike, Banknote } from 'lucide-react';
-import type { CreditAccount, Customer, CustomerType, DispatchFeePayer, InstallmentPlan, ManagerApproval, Payment, PaymentMethod, PriceTier, Product, Rider, Sale, SaleItem, SerializedUnit, TradeInDetail } from '../lib/types';
+import { Minus, Plus, Repeat, ScanBarcode, Trash2, User as UserIcon, X, CreditCard, ChevronUp, ChevronDown, Package, Truck, Building2, Bike, Banknote } from 'lucide-react';
+import type { CreditAccount, Customer, CustomerType, DispatchFeePayer, InstallmentPlan, ManagerApproval, Payment, PaymentMethod, PriceTier, Rider, Sale, SaleItem, TradeInDetail } from '../lib/types';
 import { localDateKey, uuid } from '../lib/utils';
 import { formatCurrency } from '../utils/currency';
 import { joinBrandModel } from '../lib/deviceName';
+import {
+  ALL_CATEGORIES,
+  PICKER_ROW_LIMIT,
+  POS_EMPTY_CART_HINT,
+  SEARCH_HIT_LIMIT,
+  arrowStep,
+  cartItemFromEntry,
+  categoryTabs,
+  exactScanMatch,
+  nextActiveIndex,
+  pickFromCatalog,
+  pickerEntryFromProduct,
+  pickerEntryFromUnit,
+} from '../lib/posCart';
+import type { PickerEntry } from '../lib/posCart';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { checkoutSale, createCustomer, db, logAudit, wholesalePrice } from '../db/dexie';
@@ -27,13 +42,6 @@ interface CartRow extends SaleItem {
   wholesale_price?: number;
   /** True while the line price comes from the customer's wholesale tier. */
   tier_priced?: boolean;
-}
-
-interface BrowseTab {
-  key: string;
-  label: string;
-  total: number;
-  in_stock: number;
 }
 
 interface PosSnapshot {
@@ -106,8 +114,10 @@ export function PosPage() {
   const [customerPhone, setCustomerPhone] = useState(() => restored?.customerPhone ?? '');
   const [overrideReason, setOverrideReason] = useState<string | null>(null);
   const [overrideNote, setOverrideNote] = useState('');
-  const [browseCategory, setBrowseCategory] = useState('All');
+  const [browseCategory, setBrowseCategory] = useState(ALL_CATEGORIES);
   const [inStockOnly, setInStockOnly] = useState(true);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [dispatchFee, setDispatchFee] = useState(() => restored?.dispatchFee ?? '');
   // The common arrangement is the buyer settling the bike boy at the door, so that is what a fresh
   // parcel starts on; a shop that pays its riders itself taps over to the other half of the toggle.
@@ -123,6 +133,7 @@ export function PosPage() {
   const [posTypeOverride, setPosTypeOverride] = useState<CustomerType | ''>('');
   const [showCartSheet, setShowCartSheet] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchCardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (restored?.cart && restored.cart.length > 0) {
@@ -152,110 +163,73 @@ export function PosPage() {
   }, []);
 
   const q = query.trim().toLowerCase();
+  const searching = q.length >= 2;
 
-  const productResults = useLiveQuery(async () => {
-    if (q.length < 2) return [];
-    const products = await db.products
-      .filter((p) => `${p.name} ${p.sku} ${p.barcode ?? ''}`.toLowerCase().includes(q))
-      .toArray();
-    return products.slice(0, 8);
-  }, [q]);
-
-  const unitResults = useLiveQuery(async () => {
-    if (q.length < 2) return [];
-    const units = await db.serialized_units
-      .where('status')
-      .equals('in_stock')
-      .filter(
-        (u) =>
-          `${u.imei_1} ${u.imei_2 ?? ''} ${u.serial_number ?? ''} ${u.model} ${u.brand}`.toLowerCase().includes(q),
-      )
-      .toArray();
-    return units.slice(0, 8);
-  }, [q]);
-
-  const productStock = useLiveQuery(
-    async () =>
-      (await db.products.toArray()).map((p) => ({
-        id: p.id,
-        category: p.category?.trim() || 'Uncategorised',
-        qty: p.quantity_on_hand,
-        image_url: p.image_url ?? '',
-      })),
+  // One catalog for the whole till screen: read once whenever stock moves, then filtered in memory on
+  // every keystroke. The grid this replaces ran five separate live queries and matched a scanner's
+  // Enter against whichever of them had refreshed, which is how a scan could miss an item already
+  // sitting on the screen.
+  const catalog = useLiveQuery(
+    async () => {
+      const units = await db.serialized_units.toArray();
+      const products = await db.products.toArray();
+      return [...units.map(pickerEntryFromUnit), ...products.map(pickerEntryFromProduct)];
+    },
     [],
-    [] as Array<{ id: string; category: string; qty: number; image_url: string }>,
+    [] as PickerEntry[],
   );
+
+  // Both panels are the same filtered view of that catalog, so the category pill and the In Stock Only
+  // toggle mean one thing everywhere instead of being re-implemented per list.
+  const searchHits = useMemo(
+    () => pickFromCatalog(catalog, { query: q, category: browseCategory, inStockOnly, limit: SEARCH_HIT_LIMIT }),
+    [catalog, q, browseCategory, inStockOnly],
+  );
+  const pickerRows = useMemo(
+    () => pickFromCatalog(catalog, { category: browseCategory, inStockOnly, limit: PICKER_ROW_LIMIT }),
+    [catalog, browseCategory, inStockOnly],
+  );
+  const categories = useMemo(() => categoryTabs(catalog), [catalog]);
+
+  // A typed query outranks the picker: someone who starts typing is searching, not browsing.
+  const openList = searching ? searchHits : pickerOpen ? pickerRows : null;
+  const openRows = openList ? openList.shown : [];
+
+  // Which control is currently putting matches away, so a short panel says what to tap rather than
+  // leaving the cashier to guess that the Audio pill was still selected.
+  const hiddenByHint = [
+    browseCategory !== ALL_CATEGORIES ? `the ${browseCategory} pill` : '',
+    inStockOnly ? 'In Stock Only' : '',
+  ]
+    .filter(Boolean)
+    .join(' + ');
 
   // A cart line keeps the name it was sold under, so the photo is looked up live by product id.
-  const productPhotos = useMemo(
-    () => new Map((productStock ?? []).map((p) => [p.id, p])),
-    [productStock],
+  const cartPhotos = useMemo(
+    () =>
+      new Map(
+        catalog
+          .filter((entry) => entry.kind === 'accessory')
+          .map((entry) => [entry.entity_id, { category: entry.category, image_url: entry.image_url ?? '' }]),
+      ),
+    [catalog],
   );
 
-  const unitCounts = useLiveQuery(
-    async () => ({
-      total: await db.serialized_units.count(),
-      in_stock: await db.serialized_units.where('status').equals('in_stock').count(),
-    }),
-    [],
-    { total: 0, in_stock: 0 },
-  );
+  // Any new query, pill or toggle is a different list, so the highlight starts unchosen — that is also
+  // what keeps a scanner's Enter on the exact-match path instead of picking row nought.
+  useEffect(() => {
+    setActiveIndex(-1);
+  }, [q, browseCategory, inStockOnly, pickerOpen]);
 
-  // Tabs come from what this store actually stocks — no hardcoded category list.
-  const browseTabs = useMemo<BrowseTab[]>(() => {
-    const byCategory = new Map<string, { total: number; in_stock: number }>();
-    for (const product of productStock ?? []) {
-      const entry = byCategory.get(product.category) ?? { total: 0, in_stock: 0 };
-      entry.total += 1;
-      if (product.qty > 0) entry.in_stock += 1;
-      byCategory.set(product.category, entry);
-    }
-    const accessoryTotals = { total: 0, in_stock: 0 };
-    for (const entry of byCategory.values()) {
-      accessoryTotals.total += entry.total;
-      accessoryTotals.in_stock += entry.in_stock;
-    }
-    const tabs: BrowseTab[] = [
-      {
-        key: 'All',
-        label: 'All',
-        total: accessoryTotals.total + unitCounts.total,
-        in_stock: accessoryTotals.in_stock + unitCounts.in_stock,
-      },
-      { key: 'Devices', label: 'Devices', total: unitCounts.total, in_stock: unitCounts.in_stock },
-    ];
-    for (const [category, entry] of [...byCategory.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      tabs.push({ key: category, label: category, total: entry.total, in_stock: entry.in_stock });
-    }
-    return tabs;
-  }, [productStock, unitCounts]);
-
-  const browseCells = useLiveQuery(
-    async () => {
-      const empty = { products: [] as Product[], units: [] as SerializedUnit[], totalUnits: 0 };
-      if (q.length >= 2) return empty;
-      if (browseCategory === 'Devices') {
-        let units = await db.serialized_units.where('status').equals('in_stock').toArray();
-        if (!inStockOnly) units = await db.serialized_units.toArray();
-        units = units.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-        return { products: [] as Product[], units: units.slice(0, 36), totalUnits: units.length };
-      }
-      const products = (
-        await db.products
-          .filter(
-            (p) =>
-              (inStockOnly ? p.quantity_on_hand > 0 : true) &&
-              (browseCategory === 'All' || (p.category?.trim() || 'Uncategorised') === browseCategory),
-          )
-          .toArray()
-      )
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .slice(0, 120);
-      return { products, units: [] as SerializedUnit[], totalUnits: 0 };
-    },
-    [browseCategory, inStockOnly, q],
-    { products: [] as Product[], units: [] as SerializedUnit[], totalUnits: 0 },
-  );
+  // The panels are overlays, so a click anywhere else on the till has to put the picker away.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!searchCardRef.current?.contains(event.target as Node)) setPickerOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [pickerOpen]);
 
   useEffect(() => {
     searchRef.current?.focus();
@@ -397,8 +371,14 @@ export function PosPage() {
       }
       return [...current, { ...priced, cart_key: `${priced.type}:${priced.entity_id}` }];
     });
+    setPickerOpen(false);
     setQuery('');
     searchRef.current?.focus();
+  }
+
+  /** One place to add from either panel, so a pick always clears the search box and the highlight. */
+  function addEntry(entry: PickerEntry) {
+    addToCart(cartItemFromEntry(entry));
   }
 
   function addTradeIn(detail: TradeInDetail) {
@@ -446,67 +426,31 @@ export function PosPage() {
   const completeSaleRef = useRef(completeSale);
   completeSaleRef.current = completeSale;
 
-  function handleSearchEnter(event: React.KeyboardEvent) {
+  /**
+   * Enter means "take what I meant": the highlighted row first, then an exact barcode / IMEI / serial,
+   * then the top hit. The exact match runs against the whole catalog and ignores the pill and the stock
+   * toggle, so a scan cannot be lost to a filter the cashier forgot was still on.
+   */
+  function handleSearchKey(event: React.KeyboardEvent) {
+    const step = arrowStep(event.key);
+    if (step && openList) {
+      event.preventDefault();
+      setActiveIndex((current) => nextActiveIndex(current, step, openRows.length));
+      return;
+    }
+    if (event.key === 'Escape' && (openList || q)) {
+      // Swallowed here, or the shell's global Escape closes the checkout sheet under the panel.
+      event.stopPropagation();
+      setPickerOpen(false);
+      if (q) setQuery('');
+      setActiveIndex(-1);
+      return;
+    }
     if (event.key !== 'Enter' || !q) return;
     event.preventDefault();
-    // Exact scanner matches take priority: barcode / IMEI / serial.
-    const exactProduct = productResults?.find(
-      (p) => p.barcode?.toLowerCase() === q || p.sku.toLowerCase() === q,
-    );
-    const exactUnit = unitResults?.find(
-      (u) => u.imei_1.toLowerCase() === q || (u.imei_2 ?? '').toLowerCase() === q || (u.serial_number ?? '').toLowerCase() === q,
-    );
-    if (exactUnit) {
-      addToCart({
-        type: 'serialized',
-        entity_id: exactUnit.id,
-        name: joinBrandModel(exactUnit.brand, exactUnit.model),
-        serial_or_sku: exactUnit.imei_1 || exactUnit.serial_number || '',
-        qty: 1,
-        unit_price: exactUnit.selling_price,
-        cost_price: exactUnit.cost_price,
-        warranty_months: exactUnit.warranty_months,
-        catalog_price: exactUnit.selling_price,
-      });
-    } else if (exactProduct) {
-      addToCart({
-        type: 'accessory',
-        entity_id: exactProduct.id,
-        name: exactProduct.name,
-        serial_or_sku: exactProduct.sku,
-        qty: 1,
-        unit_price: exactProduct.selling_price,
-        cost_price: exactProduct.cost_price,
-        catalog_price: exactProduct.selling_price,
-        wholesale_price: exactProduct.wholesale_price,
-      });
-    } else if (unitResults && unitResults.length > 0) {
-      const unit = unitResults[0];
-      addToCart({
-        type: 'serialized',
-        entity_id: unit.id,
-        name: joinBrandModel(unit.brand, unit.model),
-        serial_or_sku: unit.imei_1 || unit.serial_number || '',
-        qty: 1,
-        unit_price: unit.selling_price,
-        cost_price: unit.cost_price,
-        warranty_months: unit.warranty_months,
-        catalog_price: unit.selling_price,
-      });
-    } else if (productResults && productResults.length > 0) {
-      const product = productResults[0];
-      addToCart({
-        type: 'accessory',
-        entity_id: product.id,
-        name: product.name,
-        serial_or_sku: product.sku,
-        qty: 1,
-        unit_price: product.selling_price,
-        cost_price: product.cost_price,
-        catalog_price: product.selling_price,
-        wholesale_price: product.wholesale_price,
-      });
-    }
+    const picked =
+      (activeIndex >= 0 ? openRows[activeIndex] : undefined) ?? exactScanMatch(catalog, query) ?? openRows[0];
+    if (picked) addEntry(picked);
   }
 
   function addPayment() {
@@ -720,14 +664,15 @@ export function PosPage() {
   }
 
   const cartCardNode = (
-    <div className="card p-3.5 lg:flex lg:min-h-0 lg:flex-col">
+    <div className="card p-3.5">
       <h2 className="mb-2.5 text-sm font-semibold text-slate-200">Cart ({cart.length})</h2>
       {cart.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-navy-600 px-4 py-6 text-center text-xs text-slate-500">
-          Cart is empty — scan an item or search above.
-        </p>
+        <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-navy-600 px-4 py-12 text-center">
+          <ScanBarcode className="h-7 w-7 text-slate-600" />
+          <p className="max-w-md text-sm leading-snug text-slate-400">{POS_EMPTY_CART_HINT}</p>
+        </div>
       ) : (
-        <div className="max-h-44 overflow-auto [@media(min-height:840px)]:max-h-64 lg:max-h-none lg:min-h-0 lg:flex-1">
+        <div className="max-h-44 overflow-auto [@media(min-height:840px)]:max-h-64 lg:max-h-[55vh]">
           <table className="w-full [&_td]:px-2 [&_td]:py-1 [&_th]:px-2 [&_th]:py-1" style={{ minWidth: '400px' }}>
             <thead>
               <tr>
@@ -746,12 +691,14 @@ export function PosPage() {
                       {item.type === 'accessory' && (
                         <ItemImage
                           name={item.name}
-                          category={productPhotos.get(item.entity_id)?.category}
-                          imageUrl={productPhotos.get(item.entity_id)?.image_url}
+                          category={cartPhotos.get(item.entity_id)?.category}
+                          imageUrl={cartPhotos.get(item.entity_id)?.image_url}
                           className="h-7 w-7"
                         />
                       )}
-                      <div className="max-w-[150px] truncate font-medium text-slate-200">{item.name}</div>
+                      <div className="max-w-[150px] truncate font-medium text-slate-200 lg:max-w-[340px]">
+                        {item.name}
+                      </div>
                     </div>
                     {item.tier_priced && (
                       <div className="mt-0.5 flex items-center gap-1">
@@ -761,7 +708,7 @@ export function PosPage() {
                         </span>
                       </div>
                     )}
-                    <div className="max-w-[150px] truncate font-mono text-[10px] text-slate-500">
+                    <div className="max-w-[150px] truncate font-mono text-[10px] text-slate-500 lg:max-w-[340px]">
                       {item.type === 'serialized' ? `IMEI/SN ${item.serial_or_sku}` : `SKU ${item.serial_or_sku}`}
                     </div>
                   </td>
@@ -1315,7 +1262,7 @@ export function PosPage() {
     <div className="pb-24 lg:pb-0">
       <div className="lg:flex lg:items-start lg:gap-6">
         <div className="min-w-0 flex-1 space-y-4">
-        <div className="card sticky top-[var(--app-header-h)] z-20 p-4 lg:static">
+        <div ref={searchCardRef} className="card sticky top-[var(--app-header-h)] z-20 p-4">
           <div className="relative">
             <ScanBarcode className="pointer-events-none absolute left-3 top-3 h-5 w-5 text-emerald-400" />
             <input
@@ -1324,81 +1271,40 @@ export function PosPage() {
               placeholder="Scan barcode / IMEI / serial, or type to search…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleSearchEnter}
+              onKeyDown={handleSearchKey}
             />
             <Kbd className="absolute right-3 top-3">F2</Kbd>
           </div>
-          {q.length >= 2 && (
-            <div className="mt-2 max-h-64 space-y-1 overflow-y-auto">
-              {unitResults?.map((unit) => (
-                <button
-                  key={unit.id}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left hover:bg-navy-800"
-                  onClick={() =>
-                    addToCart({
-                      type: 'serialized',
-                      entity_id: unit.id,
-                      name: joinBrandModel(unit.brand, unit.model),
-                      serial_or_sku: unit.imei_1 || unit.serial_number || '',
-                      qty: 1,
-                      unit_price: unit.selling_price,
-                      cost_price: unit.cost_price,
-                      warranty_months: unit.warranty_months,
-                      catalog_price: unit.selling_price,
-                    })
-                  }
-                >
-                  <span className="text-sm text-slate-200">
-                    {joinBrandModel(unit.brand, unit.model)}
-                    <span className="ml-2 font-mono text-xs text-emerald-400">{unit.imei_1 || unit.serial_number}</span>
-                  </span>
-                  <span className="text-sm font-semibold text-slate-300">{formatCurrency(unit.selling_price, settings)}</span>
-                </button>
+          {/* The panel floats over the cart instead of pushing it down, so the line a scan or a pick
+              lands on stays exactly where the cashier was already looking. */}
+          {openList && (
+            <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-[46vh] space-y-1 overflow-y-auto rounded-xl border border-navy-600 bg-navy-900 p-1.5 shadow-2xl">
+              {openRows.map((entry, index) => (
+                <PickerRow
+                  key={`${entry.kind}:${entry.entity_id}`}
+                  entry={entry}
+                  active={index === activeIndex}
+                  settings={settings}
+                  onPick={addEntry}
+                />
               ))}
-              {productResults?.map((product) => (
-                <button
-                  key={product.id}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left hover:bg-navy-800"
-                  onClick={() =>
-                    addToCart({
-                      type: 'accessory',
-                      entity_id: product.id,
-                      name: product.name,
-                      serial_or_sku: product.sku,
-                      qty: 1,
-                      unit_price: product.selling_price,
-                      cost_price: product.cost_price,
-                      catalog_price: product.selling_price,
-                      wholesale_price: product.wholesale_price,
-                    })
-                  }
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <ItemImage
-                      name={product.name}
-                      category={product.category}
-                      imageUrl={product.image_url}
-                      className="h-8 w-8"
-                    />
-                    <span className="truncate text-sm text-slate-200">
-                      {product.name}
-                      <span className="ml-2 font-mono text-xs text-sky-400">{product.sku}</span>
-                    </span>
-                  </span>
-                  <span className="text-sm font-semibold text-slate-300">
-                    {formatCurrency(product.selling_price, settings)}
-                    <span className="ml-2 text-[10px] text-slate-500">{product.quantity_on_hand} in stock</span>
-                  </span>
-                </button>
-              ))}
-              {q.length >= 2 && unitResults?.length === 0 && productResults?.length === 0 && (
-                <p className="px-3 py-2 text-xs text-slate-500">No in-stock items match “{query}”.</p>
+              {openRows.length === 0 && (
+                <p className="px-3 py-2 text-xs text-slate-500">
+                  {searching ? `Nothing matches “${query}”` : 'Nothing stocked here'}
+                  {hiddenByHint ? ` with ${hiddenByHint} on` : ''}.
+                </p>
+              )}
+              {openList.hiddenByFilters > 0 && (
+                <p className="border-t border-navy-700 px-3 py-1.5 text-[10px] leading-snug text-slate-500">
+                  {openList.hiddenByFilters} more match{openList.hiddenByFilters === 1 ? '' : 'es'} hidden by{' '}
+                  {hiddenByHint}.
+                </p>
               )}
             </div>
           )}
-          <div className="mt-3 flex items-center gap-2">
-            <div className="flex min-w-0 flex-1 flex-wrap gap-2 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap sm:thin-scroll sm:pb-1 sm:pr-2">
-              {browseTabs.map((tab) => {
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="flex w-full min-w-0 flex-wrap gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap sm:thin-scroll sm:pb-1 sm:pr-2">
+              {categories.map((tab) => {
                 const count = inStockOnly ? tab.in_stock : tab.total;
                 const active = browseCategory === tab.key;
                 return (
@@ -1418,6 +1324,27 @@ export function PosPage() {
               })}
             </div>
             <button
+              onClick={() => {
+                if (pickerOpen) {
+                  setPickerOpen(false);
+                  return;
+                }
+                setQuery('');
+                setPickerOpen(true);
+                searchRef.current?.focus();
+              }}
+              className={`badge min-h-[40px] shrink-0 gap-1.5 border px-3 text-xs transition-colors ${
+                pickerOpen
+                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                  : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+              }`}
+              title="Browse stock by name, SKU and price without typing a search"
+              aria-expanded={pickerOpen}
+            >
+              Select Product
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
+            </button>
+            <button
               onClick={() => setInStockOnly((v) => !v)}
               className={`badge min-h-[40px] shrink-0 border px-3 text-xs transition-colors ${
                 inStockOnly
@@ -1431,145 +1358,15 @@ export function PosPage() {
           </div>
         </div>
 
-        {q.length < 2 && (
-          <div className="card p-4">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="min-w-0 truncate text-sm font-semibold text-slate-200">
-                {browseCategory === 'Devices'
-                  ? inStockOnly
-                    ? 'Devices in stock'
-                    : 'All devices'
-                  : browseCategory === 'All'
-                    ? 'Browse products'
-                    : browseCategory}
-              </h2>
-              <span className="shrink-0 whitespace-nowrap text-[11px] text-slate-500">
-                {browseCells.products.length + browseCells.units.length} shown
-              </span>
-            </div>
-            {browseCells.products.length === 0 && browseCells.units.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-navy-600 px-4 py-8 text-center text-xs text-slate-500">
-                {inStockOnly
-                  ? 'Nothing in stock here — turn off In Stock Only, or scan or search for an item instead.'
-                  : 'No stock records in this category yet — add it from Inventory.'}
-              </p>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {browseCells.units.map((unit) => (
-                    <div key={unit.id} className="card flex min-w-0 flex-col gap-2 border-navy-600 p-3">
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <ItemImage
-                          name={joinBrandModel(unit.brand, unit.model)}
-                          category={joinBrandModel(unit.brand, unit.model)}
-                          imageUrl={unit.image_url}
-                          className="h-11 w-11 shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="line-clamp-2 text-sm font-semibold text-slate-200">
-                            {joinBrandModel(unit.brand, unit.model)}
-                          </div>
-                          <div className="mt-0.5 flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-[10px] text-emerald-400">
-                              {unit.imei_1 || unit.serial_number}
-                            </span>
-                            <span className="shrink-0 rounded-full bg-navy-800 px-1.5 py-0.5 text-[9px] font-semibold text-slate-400">
-                              {unit.condition}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">
-                        <span className="text-sm font-bold text-emerald-300">
-                          {formatCurrency(unit.selling_price, settings)}
-                        </span>
-                        <button
-                          className="btn-primary !px-3 !py-1.5 text-xs"
-                          onClick={() =>
-                            addToCart({
-                              type: 'serialized',
-                              entity_id: unit.id,
-                              name: joinBrandModel(unit.brand, unit.model),
-                              serial_or_sku: unit.imei_1 || unit.serial_number || '',
-                              qty: 1,
-                              unit_price: unit.selling_price,
-                              cost_price: unit.cost_price,
-                              warranty_months: unit.warranty_months,
-                              catalog_price: unit.selling_price,
-                            })
-                          }
-                        >
-                          Add
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {browseCells.products.map((product) => (
-                    <div key={product.id} className="card flex min-w-0 flex-col gap-2 border-navy-600 p-3">
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <ItemImage
-                          name={product.name}
-                          category={product.category}
-                          imageUrl={product.image_url}
-                          className="h-11 w-11 shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="line-clamp-2 text-sm font-semibold text-slate-200">{product.name}</div>
-                          <div className="mt-0.5 flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-[10px] text-sky-400">{product.sku}</span>
-                            {product.quantity_on_hand > 0 ? (
-                              <span className="shrink-0 text-[10px] text-slate-500">
-                                {product.quantity_on_hand} in stock
-                              </span>
-                            ) : (
-                              <span className="badge shrink-0 bg-red-500/15 text-red-300">Out of stock</span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="mt-auto flex items-center justify-between gap-2 border-t border-navy-700 pt-2">
-                        <span className="text-sm font-bold text-emerald-300">
-                          {formatCurrency(product.selling_price, settings)}
-                        </span>
-                        <button
-                          className="btn-primary !px-3 !py-1.5 text-xs"
-                          onClick={() =>
-                            addToCart({
-                              type: 'accessory',
-                              entity_id: product.id,
-                              name: product.name,
-                              serial_or_sku: product.sku,
-                              qty: 1,
-                              unit_price: product.selling_price,
-                              cost_price: product.cost_price,
-                              catalog_price: product.selling_price,
-                              wholesale_price: product.wholesale_price,
-                            })
-                          }
-                        >
-                          Add
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {browseCategory === 'Devices' && browseCells.totalUnits > browseCells.units.length && (
-                  <p className="mt-3 text-center text-[11px] text-slate-500">
-                    Showing the {browseCells.units.length} newest devices — type in the search box to find a specific
-                    IMEI.
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-        )}
+        {/* Cart-first: the main area is the cart itself. Stock only reaches the screen when it is
+            scanned, searched for, or picked from the dropdown above. */}
+        {cartCardNode}
       </div>
 
-      {/* The till is a split pane: the cart/payment stack scrolls inside the column while Complete
-          Sale F8 and the shortcut strip stay pinned, so a long cart never pushes F8 off screen. */}
+      {/* The till is a split pane: the cart owns the main column while the money stack stays pinned on
+          the right, so a long cart never pushes Complete Sale F8 off screen. */}
       <div className="hidden w-96 shrink-0 lg:sticky lg:top-[calc(var(--app-header-h)_+_16px)] lg:flex lg:max-h-[calc(100dvh_-_var(--app-header-h)_-_28px)] lg:flex-col lg:self-start xl:w-[420px]">
         <div className="thin-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto">
-          {cartCardNode}
           {paymentCardNode}
         </div>
         <div className="shrink-0 space-y-2.5 pt-2.5">
@@ -1585,7 +1382,7 @@ export function PosPage() {
           {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatCurrency(total, settings)}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          View Cart / Checkout <ChevronUp className="h-4 w-4" />
+          Checkout <ChevronUp className="h-4 w-4" />
         </span>
       </button>
     </div>
@@ -1596,17 +1393,16 @@ export function PosPage() {
         <div className="animate-sheet-up absolute inset-x-0 bottom-0 top-10 flex flex-col overflow-hidden rounded-t-2xl border border-b-0 border-navy-600 bg-navy-900 shadow-2xl">
           <div className="flex shrink-0 items-center justify-between border-b border-navy-700 px-4 py-3">
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-slate-100">Cart & Checkout</h2>
+              <h2 className="text-sm font-semibold text-slate-100">Checkout</h2>
               <p className="truncate text-[11px] text-slate-500">
                 {cart.length} {cart.length === 1 ? 'item' : 'items'} • {formatCurrency(total, settings)}
               </p>
             </div>
-            <button className="btn-ghost !p-2" onClick={() => setShowCartSheet(false)} aria-label="Close cart">
+            <button className="btn-ghost !p-2" onClick={() => setShowCartSheet(false)} aria-label="Close checkout">
               <X className="h-5 w-5" />
             </button>
           </div>
           <div className="flex-1 flex flex-col gap-2.5 overflow-y-auto p-3 [&>*]:shrink-0">
-            {cartCardNode}
             {paymentCardNode}
           </div>
           <div className="shrink-0 border-t border-navy-700 bg-navy-900 p-4">{completeButton}</div>
@@ -1836,6 +1632,58 @@ function Kbd({ children, className = '' }: { children: React.ReactNode; classNam
     >
       {children}
     </kbd>
+  );
+}
+
+/** Whatever the signed-in store's settings are — the shape the currency formatter reads. */
+type AuthSettings = ReturnType<typeof useAuth>['settings'];
+
+/**
+ * One row of either lookup panel: name, code, stock and selling price. Cost never appears, so a screen
+ * a customer can read over the counter cannot leak a margin.
+ */
+function PickerRow({
+  entry,
+  active,
+  settings,
+  onPick,
+}: {
+  entry: PickerEntry;
+  active: boolean;
+  settings: AuthSettings;
+  onPick: (entry: PickerEntry) => void;
+}) {
+  const device = entry.kind === 'serialized';
+  return (
+    <button
+      type="button"
+      // Only the highlighted row carries a ref, so walking with the arrows keeps it in view.
+      ref={
+        active
+          ? (node: HTMLButtonElement | null) => {
+              node?.scrollIntoView({ block: 'nearest' });
+            }
+          : undefined
+      }
+      onClick={() => onPick(entry)}
+      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+        active ? 'bg-navy-700 ring-1 ring-emerald-500/50' : 'hover:bg-navy-800'
+      }`}
+    >
+      <ItemImage name={entry.name} category={entry.category} imageUrl={entry.image_url} className="h-8 w-8 shrink-0" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-sm text-slate-200">{entry.name}</span>
+        <span className={`truncate font-mono text-[11px] ${device ? 'text-emerald-400' : 'text-sky-400'}`}>
+          {entry.identifier}
+        </span>
+      </span>
+      <span className="shrink-0 text-right">
+        <span className="block text-sm font-semibold text-slate-300">{formatCurrency(entry.price, settings)}</span>
+        <span className={`block text-[10px] ${entry.stock > 0 ? 'text-slate-500' : 'text-red-300'}`}>
+          {device ? (entry.stock > 0 ? 'In stock' : 'Sold') : `${entry.stock} in stock`}
+        </span>
+      </span>
+    </button>
   );
 }
 
