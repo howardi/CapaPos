@@ -414,7 +414,7 @@ function CustomerDetailModal({ customer, onClose, onEdit }: { customer: Customer
           {deviceUnits.length === 0 ? (
             <p className="text-xs text-slate-500">No devices recorded for this customer yet.</p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="table-frame max-h-[40vh] overflow-x-auto">
               <table className="w-full" style={{ minWidth: '480px' }}>
                 <thead>
                   <tr>

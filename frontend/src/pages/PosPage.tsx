@@ -686,7 +686,7 @@ export function PosPage() {
           <p className="max-w-md text-sm leading-snug text-slate-400">{POS_EMPTY_CART_HINT}</p>
         </div>
       ) : (
-        <div className="max-h-44 overflow-auto [@media(min-height:840px)]:max-h-64 lg:max-h-[55vh]">
+        <div className="table-frame max-h-44 overflow-auto [@media(min-height:840px)]:max-h-64 lg:max-h-[55vh]">
           <table className="w-full [&_td]:px-2 [&_td]:py-1 [&_th]:px-2 [&_th]:py-1" style={{ minWidth: '400px' }}>
             <thead>
               <tr>

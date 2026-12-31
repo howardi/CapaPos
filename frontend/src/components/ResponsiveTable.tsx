@@ -72,7 +72,7 @@ export function ResponsiveTable<T>({
   }
 
   return (
-    <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+    <div className="table-frame -mx-4 px-4 sm:mx-0 sm:px-0">
       <table
         className="sticky-first-col w-full border-separate border-spacing-0"
         style={{ minWidth }}

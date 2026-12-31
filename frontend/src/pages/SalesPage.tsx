@@ -1936,7 +1936,7 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
           </button>
         )}
       </div>
-      <div className="overflow-x-auto">
+      <div className="table-frame max-h-[55vh] overflow-x-auto">
         <table className="w-full" style={{ minWidth: '440px' }}>
           <thead>
             <tr>
@@ -2180,7 +2180,7 @@ function ReturnModal({
         </div>
       }
     >
-      <div className="overflow-x-auto">
+      <div className="table-frame max-h-[55vh] overflow-x-auto">
         <table className="w-full" style={{ minWidth: '460px' }}>
           <thead>
             <tr>
