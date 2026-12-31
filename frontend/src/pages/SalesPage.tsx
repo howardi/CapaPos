@@ -1595,13 +1595,35 @@ function SaleDetailModal({ sale: saleProp, onClose }: { sale: Sale; onClose: () 
           Status: <span className="text-slate-200">{sale.status}</span>
         </p>
         {isSigned(sale) && (
-          <p className="text-slate-400">
-            Signed by:{' '}
-            <span className="text-slate-200">
-              {(sale.customer_signed_name || sale.customer_name || 'customer').trim()}
-              {sale.customer_signed_at ? ` · ${formatDateTime(sale.customer_signed_at)}` : ''}
+          <div className="sm:col-span-2">
+            <p className="flex flex-wrap items-center gap-2">
+              <span className="badge bg-emerald-500/15 text-emerald-300">
+                <PenLine className="h-3 w-3" />
+                Signed by {(sale.customer_signed_name || sale.customer_name || 'customer').trim()}
+              </span>
+              {sale.customer_signed_at && (
+                <span className="text-slate-400">{formatDateTime(sale.customer_signed_at)}</span>
+              )}
+              {!sale.customer_signature && <span className="text-slate-500">(typed)</span>}
+            </p>
+            {sale.customer_signature && (
+              <img
+                src={sale.customer_signature}
+                alt={`Signature of ${sale.customer_signed_name || 'the customer'}`}
+                className="mt-1.5 h-16 w-36 rounded-md bg-white object-contain p-1"
+              />
+            )}
+          </div>
+        )}
+        {sale.receipt_downloaded_at && (
+          <p className="text-slate-400 sm:col-span-2">
+            <span className="badge bg-sky-500/15 text-sky-300">
+              <Download className="h-3 w-3" /> Receipt downloaded
             </span>
-            {!sale.customer_signature && <span className="ml-1 text-slate-500">(typed)</span>}
+            <span className="ml-2 text-slate-200">
+              {formatDateTime(sale.receipt_downloaded_at)}
+              {(sale.receipt_download_count ?? 1) > 1 ? ` · opened ${(sale.receipt_download_count ?? 1)} times` : ''}
+            </span>
           </p>
         )}
         {sale.company_name && (

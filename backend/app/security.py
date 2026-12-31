@@ -38,6 +38,24 @@ def settings_doc_id(tenant_id: str, branch_id: str | None) -> str:
     return f"{tenant_id}::{branch_id or 'MAIN'}"
 
 
+async def store_settings_for(db, sale: dict[str, Any]) -> dict[str, Any]:
+    """The settings document describing the branch that rang a given sale up.
+
+    Public endpoints need it with no session, so the tenant is read off the sale rather than a token.
+    A sale with no tenant stamp gets no "newest settings doc" fallback: this answers strangers, and
+    guessing the shop behind an unstamped receipt would publish another store's name, logo and phone.
+    Blank branding is the correct answer there.
+    """
+    tenant_id = sale.get("tenant_id") or ""
+    if tenant_id:
+        return (
+            await db.settings.find_one({"_id": settings_doc_id(tenant_id, sale.get("branch_id"))})
+            or await db.settings.find_one({"tenant_id": tenant_id})
+            or {}
+        )
+    return await db.settings.find_one({"_id": sale.get("branch_id") or "MAIN"}) or {}
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 

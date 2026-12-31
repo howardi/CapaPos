@@ -8,6 +8,7 @@ import type {
   PushResponse,
   RegisterRequest,
   RegisterResponse,
+  ReceiptDownloadTrail,
   SignatureLink,
   SigningInvoice,
   SubscriptionSnapshot,
@@ -178,6 +179,33 @@ export const api = {
 
   verifyReceipt(receiptCode: string): Promise<VerifiedReceipt> {
     return request<VerifiedReceipt>(`/api/verify/${encodeURIComponent(receiptCode)}`, {}, 15000);
+  },
+
+  /**
+   * "The buyer took their copy". The server keeps the first timestamp and a running count, so the
+   * shop can prove delivery of the receipt itself; no session, and no private field comes back.
+   */
+  reportReceiptDownload(receiptCode: string): Promise<ReceiptDownloadTrail> {
+    return request<ReceiptDownloadTrail>(
+      `/api/verify/${encodeURIComponent(receiptCode)}/downloaded`,
+      { method: 'POST' },
+      15000,
+    );
+  },
+
+  /**
+   * The buyer's mark on a receipt they are reading on their own phone. A receipt that already
+   * carries one answers 409 rather than replacing it, so a stranger cannot close someone else's sale.
+   */
+  signReceipt(
+    receiptCode: string,
+    body: { customer_signature: string; customer_signed_name: string },
+  ): Promise<{ status: string; signed_at: string; signed_name: string }> {
+    return request<{ status: string; signed_at: string; signed_name: string }>(
+      `/api/verify/${encodeURIComponent(receiptCode)}/sign`,
+      { method: 'POST', body: JSON.stringify(body) },
+      30000,
+    );
   },
 
   /** A single-use link the customer opens on their own phone. Minting one needs the store's session. */

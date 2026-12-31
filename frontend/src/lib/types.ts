@@ -233,11 +233,21 @@ export interface Sale {
   currency_code?: string;
   currency_symbol?: string;
   currency_decimal_places?: number;
-  /** Hand-drawn acceptance captured at the till: a PNG/WebP data URL, capped at 40KB by the pad. */
+  /**
+   * Hand-drawn acceptance, captured either at the till or by the buyer on the public verification
+   * page: a PNG/WebP data URL, capped at 40KB by the pad. A mark from the street arrives with the
+   * next sync pull, which is how a receipt signed at 9pm reaches the shop.
+   */
   customer_signature?: string;
   customer_signed_at?: string;
   /** Typed stand-in for a customer who will not sign a screen; printed under the signature block. */
   customer_signed_name?: string;
+  /**
+   * The buyer taking their own copy of the receipt, days after the counter closed. Only the server
+   * writes these two, so a till re-pushing its older cached copy cannot blank the proof.
+   */
+  receipt_downloaded_at?: string;
+  receipt_download_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -776,7 +786,21 @@ export interface VerifiedReceipt {
   purchased_at: string;
   currency_symbol: string;
   total: number | null;
+  /**
+   * The buyer's own acceptance, as the public page is allowed to see it: the name they typed and
+   * the moment it landed. The mark itself never leaves the server on this route — a customer page
+   * has no reason to show someone else their signature.
+   */
+  signed_name?: string;
+  signed_at?: string;
   items: VerifiedReceiptItem[];
+}
+
+/** What the download-tracking call answers with, so the page can report the count back. */
+export interface ReceiptDownloadTrail {
+  receipt_no: string;
+  downloaded_at: string;
+  download_count: number;
 }
 
 /** The link a store sends out so a customer can sign a receipt from anywhere. */
@@ -911,6 +935,11 @@ export interface StoreSettings {
   receipt_footer: string;
   warranty_terms: string;
   google_sheet_id: string;
+  /**
+   * Where to ping when a buyer signs or downloads on the public receipt page. The server re-checks
+   * this before every call and dials only a public https host, so an internal address here is inert.
+   */
+  webhook_url?: string;
   print: PrintSettings;
   theme?: ThemePreference;
   auto_lock_minutes?: number;

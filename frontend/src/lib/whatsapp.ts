@@ -410,6 +410,11 @@ export interface CustomerDispatchArgs {
   sale: Sale;
   /** Passed in rather than read from `window` so the builders stay testable and print a deployed URL. */
   origin: string;
+  /**
+   * A signing token the store minted for this receipt. Carried onto the receipt link so one message
+   * does both jobs — read the receipt and sign it — instead of sending a buyer to two addresses.
+   */
+  signingToken?: string;
 }
 
 /**
@@ -466,7 +471,7 @@ export function buildCustomerDispatchMessage(args: CustomerDispatchArgs): string
     lines.push(`Deliver to: ${sale.delivery_address || 'call the store to confirm the address'}`);
   }
   lines.push('');
-  lines.push(`Your digital receipt: ${verifyUrl(sale.receipt_no, origin)}`);
+  lines.push(`Your digital receipt: ${verifyUrl(sale.receipt_no, origin, args.signingToken)}`);
   if (settings.phone) lines.push(`Questions? Call ${settings.phone}`);
   lines.push(`— ${settings.store_name}`);
   return lines.join('\n');

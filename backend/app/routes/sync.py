@@ -330,6 +330,35 @@ async def _apply_staleness_upsert(
     return SyncPushResult(client_event_id=event.client_event_id, status="applied"), True
 
 
+# What the public pages own on a sale document. A sale push is a whole-document replace, so a till
+# that cached the receipt before the buyer touched it would erase the evidence by re-sending only
+# what it knows. The mark may legitimately come from either place (a cashier captures it at the
+# counter), so an incoming one wins and a blank one cannot delete a stored one; the download trail
+# exists only on the customer's side, so the server's numbers always stand.
+_CUSTOMER_MARK_FIELDS = ("customer_signature", "customer_signed_name", "customer_signed_at")
+_CUSTOMER_OWNED_FIELDS = ("receipt_downloaded_at", "receipt_download_count")
+_SALE_MARK_PROJECTION = {
+    "tenant_id": 1,
+    **{field: 1 for field in _CUSTOMER_MARK_FIELDS + _CUSTOMER_OWNED_FIELDS},
+}
+
+
+def _carry_customer_marks(
+    sale_doc: dict[str, Any], existing: dict[str, Any] | None
+) -> dict[str, Any]:
+    if not existing:
+        return sale_doc
+    for field in _CUSTOMER_MARK_FIELDS:
+        if not sale_doc.get(field) and existing.get(field):
+            sale_doc[field] = existing[field]
+    if existing.get("receipt_downloaded_at") and not sale_doc.get("receipt_downloaded_at"):
+        sale_doc["receipt_downloaded_at"] = existing["receipt_downloaded_at"]
+    server_count = int(existing.get("receipt_download_count") or 0)
+    if server_count > int(sale_doc.get("receipt_download_count") or 0):
+        sale_doc["receipt_download_count"] = server_count
+    return sale_doc
+
+
 async def _apply_sale(
     db, event: SyncEventIn, payload: dict[str, Any], user: dict[str, Any]
 ) -> SyncPushResult:
@@ -342,8 +371,9 @@ async def _apply_sale(
     # Checked before anything is written: a sale keyed on another store's id must be refused
     # here rather than midway, after the accessory decrement below has already landed.
     sale_id = sale.get("id")
+    existing_sale = None
     if sale_id:
-        existing_sale = await db.sales.find_one({"_id": sale_id}, {"tenant_id": 1})
+        existing_sale = await db.sales.find_one({"_id": sale_id}, _SALE_MARK_PROJECTION)
         if existing_sale and existing_sale.get("tenant_id") not in (None, "", tenant_id):
             return _conflict(event.client_event_id, "Refused: that sale belongs to another store")
     serialized_items = [i for i in items if i.get("type") == "serialized"]
@@ -462,13 +492,13 @@ async def _apply_sale(
         except DuplicateKeyError:
             pass
 
-    sale_doc = {
+    sale_doc = _carry_customer_marks({
         **sale,
         "_id": sale.get("id") or new_id(),
         "tenant_id": tenant_id,
         "status": "completed",
         "updated_at": sold_at,
-    }
+    }, existing_sale)
     try:
         await db.sales.replace_one({"_id": sale_doc["_id"]}, sale_doc, upsert=True)
     except DuplicateKeyError:
@@ -571,7 +601,9 @@ async def _apply_sale_update(
         except DuplicateKeyError:
             pass
 
-    sale_doc = {**sale, "_id": sale_id, "tenant_id": tenant_id, "updated_at": ts}
+    sale_doc = _carry_customer_marks(
+        {**sale, "_id": sale_id, "tenant_id": tenant_id, "updated_at": ts}, existing
+    )
     await db.sales.replace_one({"_id": sale_id}, sale_doc, upsert=True)
 
     account = await db.credit_accounts.find_one({"sale_id": sale_id, "tenant_id": tenant_id})

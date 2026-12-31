@@ -55,6 +55,12 @@ from app.routes.integrations import (  # noqa: E402
 )
 from app.seed import seed_admin  # noqa: E402
 from app.security import LOGIN_MAX_ATTEMPTS, hash_password, verify_password  # noqa: E402
+from app.webhooks import (  # noqa: E402
+    RECEIPT_DOWNLOADED,
+    RECEIPT_SIGNED,
+    receipt_event,
+    webhook_target,
+)
 
 PASS = 0
 FAIL = 0
@@ -1028,6 +1034,219 @@ async def run() -> int:
         check("issuing and signing are both audited", len(audit_rows) >= 2, str([r.get("action") for r in audit_rows]))
         check("the audit trail carries no usable token", token not in json.dumps(
             [{k: v for k, v in r.items() if k != "_id"} for r in audit_rows], default=str))
+
+        # ---------- the buyer's own copy and mark on the public page ----------
+        # The printed QR now leads to two write routes. Everything below defends one of three
+        # things: the shop's figures, the buyer's proof, or the proof surviving the shop's own till.
+        PNG_MARK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJgAAAABJRU5ErkJggg=="
+        trail_prod = uid("prd")
+        res_trail_prod = await push(client_a, [event("product", "create", {
+            **product_doc(trail_prod), "sku": f"ISO-TRAIL-{uuid.uuid4().hex[:6].upper()}",
+            "barcode": "", "name": "Isolation Trail Case", "category": "Cases",
+        })])
+        check("A stocks the item the trail sale carries",
+              list(res_trail_prod.values())[0]["status"] == "applied", str(list(res_trail_prod.values())))
+        trail_sale = uid("sal")
+        trail_receipt = f"ISO-T-{uuid.uuid4().hex[:6].upper()}"
+        res_trail_sale = await push(client_a, [event("sale", "create", {"sale": {
+            "id": trail_sale, "receipt_no": trail_receipt, "branch_id": "MAIN",
+            "customer_name": "Trail Buyer", "customer_phone": "08066667777",
+            "items": [{"type": "accessory", "entity_id": trail_prod, "name": "Isolation Trail Case",
+                       "qty": 1, "unit_price": 4500, "line_total": 4500, "cost_price": 2000}],
+            "subtotal": 4500, "discount": 0, "total": 4500,
+            "payments": [{"method": "Cash", "amount": 4500}], "payment_status": "paid",
+            "created_at": ts(), "updated_at": ts(),
+        }})])
+        check("the sale the buyer will act on applies", list(res_trail_sale.values())[0]["status"] == "applied",
+              str(list(res_trail_sale.values())))
+        till_copy = {
+            k: v for k, v in (await db.sales.find_one({"_id": trail_sale})).items()
+            if k not in ("_id", "tenant_id", "synced_at", "status")
+        }
+        check("the till's copy starts with no mark and no trail",
+              not till_copy.get("customer_signature") and not till_copy.get("receipt_download_count"),
+              str(till_copy)[:160])
+
+        dl1 = await client.post(f"/api/verify/{trail_receipt}/downloaded")
+        check("the buyer's download is taken", dl1.status_code == 200, str(dl1.status_code))
+        dl_body = dl1.json() if dl1.status_code == 200 else {}
+        check("the download reply is three keys and nothing else",
+              set(dl_body) == {"receipt_no", "downloaded_at", "download_count"}, str(sorted(dl_body)))
+        check("the first download counts as one", dl_body.get("download_count") == 1, str(dl_body))
+        first_stamp = dl_body.get("downloaded_at")
+        dl2 = await client.post(f"/api/verify/{trail_receipt}/downloaded")
+        check("coming back again raises the count", dl2.json().get("download_count") == 2, str(dl2.json()))
+        check("the moment of the first download is the one kept",
+              dl2.json().get("downloaded_at") == first_stamp, str(dl2.json()))
+        trail_doc = await db.sales.find_one({"_id": trail_sale})
+        check("the trail is stamped for the next pull", bool(trail_doc.get("synced_at")), str(trail_doc.get("synced_at")))
+        check("a download leaves the till's own clock alone",
+              trail_doc.get("updated_at") == till_copy.get("updated_at"), str(trail_doc.get("updated_at")))
+        check("a download leaves the money alone", float(trail_doc.get("total")) == 4500, str(trail_doc.get("total")))
+        await db.sales.update_one({"_id": trail_sale}, {"$set": {"receipt_download_count": 998}})
+        ceiled = await client.post(f"/api/verify/{trail_receipt}/downloaded")
+        check("a scripted run cannot inflate the count past its ceiling",
+              ceiled.json().get("download_count") == 999, str(ceiled.json()))
+
+        pub_mark = await client.post(f"/api/verify/{trail_receipt}/sign", json={
+            "customer_signature": PNG_MARK, "customer_signed_name": "  Trail Buyer  ",
+        })
+        check("the buyer signs on the public page with no link and no session",
+              pub_mark.status_code == 200, str(pub_mark.status_code)[:200])
+        mark_body = pub_mark.json() if pub_mark.status_code == 200 else {}
+        check("the sign reply is the mark's own receipt",
+              set(mark_body) == {"status", "receipt_no", "signed_at", "signed_name"}
+              and mark_body.get("receipt_no") == trail_receipt and mark_body.get("signed_name") == "Trail Buyer",
+              str(mark_body)[:200])
+        signed_doc = await db.sales.find_one({"_id": trail_sale})
+        check("the public mark lands on the sale", signed_doc.get("customer_signature") == PNG_MARK, str(signed_doc)[:160])
+        check("the public name is trimmed to what was typed", signed_doc.get("customer_signed_name") == "Trail Buyer")
+        check("the public mark stamps its own time and the pull",
+              bool(signed_doc.get("customer_signed_at")) and bool(signed_doc.get("synced_at")))
+        check("the download trail survived the signature",
+              int(signed_doc.get("receipt_download_count") or 0) == 999
+              and signed_doc.get("receipt_downloaded_at") == first_stamp, str(signed_doc)[:200])
+        page_resp = await client.get(f"/api/verify/{trail_receipt}")
+        page_body = page_resp.json()
+        page = json.dumps(page_body)
+        check("the page now shows who signed it and when",
+              page_body.get("signed_name") == "Trail Buyer" and bool(page_body.get("signed_at")), str(page)[:200])
+        check("the page never publishes the signature image itself", PNG_MARK not in page, page[:160])
+        check("the page never publishes the buyer's phone", "08066667777" not in page, page[:160])
+        check("the page never publishes the cost behind the line", "2000" not in page, page[:160])
+
+        twice = await client.post(f"/api/verify/{trail_receipt}/sign", json={
+            "customer_signature": TINY_WEBP, "customer_signed_name": "Someone Else",
+        })
+        check("a second public mark is refused", twice.status_code == 409, str(twice.status_code))
+        check("the refusal tells the stranger to ask the store",
+              "already signed" in str(twice.json().get("detail", "")).lower(), str(twice.json())[:200])
+        held = await db.sales.find_one({"_id": trail_sale})
+        check("the refusal kept the first mark whole",
+              held.get("customer_signature") == PNG_MARK and held.get("customer_signed_name") == "Trail Buyer")
+
+        retake = await client_a.post(f"/api/sales/{trail_sale}/signature-link")
+        retake_token = retake.json().get("url", "").rsplit("/", 1)[-1] if retake.status_code == 201 else ""
+        retake_row = await db.signature_links.find_one(
+            {"token_hash": hashlib.sha256(retake_token.encode("utf-8")).hexdigest()}
+        )
+        retake_refused = await client.post(
+            f"/api/public/sign/{retake_token}", json={"customer_signature": TINY_WEBP, "customer_signed_name": "Overwriter"},
+        )
+        check("a link minted after the fact cannot overwrite the mark either",
+              retake_refused.status_code == 409, str(retake_refused.status_code))
+        check("that refusal left the link unspent",
+              (await db.signature_links.find_one({"_id": retake_row["_id"]}))["used_at"] is None)
+        check("a link onto a signed receipt reads as already signed",
+              (await client.get(f"/api/public/sign/{retake_token}")).json().get("already_signed") is True)
+
+        for label, payload in (
+            ("svg", {"customer_signature": "data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+",
+                     "customer_signed_name": "Ada"}),
+            ("oversized", {"customer_signature": "data:image/png;base64," + "S" * 60_000, "customer_signed_name": "Ada"}),
+            ("empty", {"customer_signature": "", "customer_signed_name": "   "}),
+        ):
+            bad = await client.post(f"/api/verify/{trail_receipt}/sign", json=payload)
+            check(f"the public sign route refuses an {label} mark", bad.status_code == 400, str(bad.status_code))
+        check("refused marks did not touch the receipt",
+              (await db.sales.find_one({"_id": trail_sale})).get("customer_signed_name") == "Trail Buyer")
+
+        # A sale push is a whole-document replace, and the copy sitting in a till's browser predates
+        # the customer acting on the public page. Replaying it must not blank the evidence.
+        res_replay = await push(client_a, [event("sale", "create", {"sale": {
+            **till_copy, "updated_at": ts(-120),
+        }})])
+        check("the till can still re-push a sale the customer already marked",
+              list(res_replay.values())[0]["status"] == "applied", str(list(res_replay.values())))
+        replayed = await db.sales.find_one({"_id": trail_sale})
+        check("replaying an older copy keeps the signature", replayed.get("customer_signature") == PNG_MARK,
+              str(replayed)[:160])
+        check("replaying an older copy keeps the name and the moment",
+              replayed.get("customer_signed_name") == "Trail Buyer"
+              and replayed.get("customer_signed_at") == signed_doc.get("customer_signed_at"))
+        check("replaying an older copy keeps the download trail",
+              int(replayed.get("receipt_download_count") or 0) == 999
+              and replayed.get("receipt_downloaded_at") == first_stamp, str(replayed)[:200])
+        check("the receipt stays verifiable after the replay",
+              (await client.get(f"/api/verify/{trail_receipt}")).status_code == 200)
+
+        doc_a_hook = await db.settings.find_one({"_id": f"{tenant_a}::MAIN"})
+        doc_a_hook["webhook_url"] = "https://hooks.example.test/uchpos-receipts"
+        doc_a_hook["updated_at"] = ts(40)
+        doc_a_hook.pop("_id")
+        res_hook = await push(client_a, [event("settings", "update", doc_a_hook)])
+        check("a store can save a receipt webhook on its own settings",
+              (await db.settings.find_one({"_id": f"{tenant_a}::MAIN"})).get("webhook_url")
+              == "https://hooks.example.test/uchpos-receipts", str(list(res_hook.values())))
+        check("the public page never reveals where the store's webhooks go",
+              "hooks.example.test" not in json.dumps((await client.get(f"/api/verify/{trail_receipt}")).json()))
+
+        pull_trail = await pull(client_a)
+        trail_row = next((s for s in pull_trail["sales"] if s.get("id") == trail_sale), {})
+        check("the store's pull carries the customer's mark and thumbnail",
+              trail_row.get("customer_signature") == PNG_MARK
+              and trail_row.get("customer_signed_name") == "Trail Buyer"
+              and bool(trail_row.get("customer_signed_at")), str(sorted(trail_row))[:200])
+        check("the store's pull carries the download trail",
+              int(trail_row.get("receipt_download_count") or 0) == 999
+              and bool(trail_row.get("receipt_downloaded_at")), str(trail_row)[:160])
+        pull_b_trail = await pull(client_b)
+        check("B never receives A's customer trail",
+              all(s.get("id") != trail_sale for s in pull_b_trail["sales"]))
+        trail_audit = await db.audit_logs.find(
+            {"tenant_id": tenant_a, "entity_id": trail_sale, "action": "sale_signed_public"}
+        ).to_list(5)
+        check("a public mark is audited once", len(trail_audit) == 1, str(len(trail_audit)))
+        check("the public mark audit stores no image bytes",
+              PNG_MARK not in json.dumps([{k: v for k, v in r.items() if k != "_id"} for r in trail_audit], default=str))
+
+        # ---------- what a store's webhook is told, and what it is never told ----------
+        hook = receipt_event(
+            {"store_name": "Alpha Electronics", "branch_name": "Main Branch",
+             "webhook_url": "https://hooks.example.test/uchpos-receipts"},
+            RECEIPT_SIGNED, trail_receipt, download_count=999, signed_name="Trail Buyer",
+        )
+        check("the webhook event is exactly the shape the store subscribed to",
+              set(hook) == {"event", "receipt_no", "branch_name", "timestamp", "download_count", "signed_name"},
+              str(sorted(hook)))
+        check("the signed event says which receipt and who marked it",
+              hook["event"] == RECEIPT_SIGNED and hook["receipt_no"] == trail_receipt
+              and hook["signed_name"] == "Trail Buyer" and hook["download_count"] == 999, str(hook))
+        check("a downloaded event carries no name to leak",
+              receipt_event({}, RECEIPT_DOWNLOADED, trail_receipt, download_count=1)["signed_name"] == "")
+        hook_text = json.dumps(hook)
+        for secret in ("cost_price", "customer_phone", "tenant_id", "sale_id", "total", "items",
+                       "0806", "_id", "email"):
+            check(f"the webhook payload holds no {secret}", secret not in hook_text, hook_text[:200])
+        for url, dialable in (
+            ("https://hooks.example.test/uchpos-receipts", True),
+            ("http://hooks.example.test/uchpos-receipts", False),
+            ("https://127.0.0.1:8787/hook", False),
+            ("https://169.254.169.254/latest/meta-data", False),
+            ("https://10.0.0.5/hook", False),
+            ("https://shop.local/hook", False),
+            ("https://localhost:3000/hook", False),
+            ("https://intranet/hook", False),
+            ("https://metadata.google.internal/hook", False),
+            ("", False),
+            ("not a url at all", False),
+            ("javascript:alert(1)", False),
+        ):
+            check(f"the dialer {'accepts' if dialable else 'refuses'} {url or '(blank)'}",
+                  bool(webhook_target(url)) is dialable, str(webhook_target(url)))
+
+        # ---------- the same guessing budget covers the two new write routes ----------
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            await client.get(f"/api/verify/NO-SUCH-{uuid.uuid4().hex[:8].upper()}")
+        check("the download route shares the guessing budget",
+              (await client.post(f"/api/verify/{trail_receipt}/downloaded")).status_code == 429)
+        check("the sign route shares the guessing budget",
+              (await client.post(f"/api/verify/{trail_receipt}/sign",
+                                 json={"customer_signature": PNG_MARK, "customer_signed_name": "Late"})).status_code == 429)
+        async for guard in db.login_attempts.find({"_id": {"$regex": "^verify:"}}):
+            await db.login_attempts.delete_one({"_id": guard["_id"]})
+        check("the write routes open again once the budget resets",
+              (await client.post(f"/api/verify/{trail_receipt}/downloaded")).status_code == 200)
 
         # ---------- backdated writes still replicate ----------
         # A till that records a sale offline stamps its own (possibly slow) clock on the

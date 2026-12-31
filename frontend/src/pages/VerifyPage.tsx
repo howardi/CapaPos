@@ -1,11 +1,24 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { BadgeCheck, Clock, MessageCircle, Search, ShieldQuestion, Store } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  BadgeCheck,
+  Clock,
+  Download,
+  MessageCircle,
+  Search,
+  ShieldQuestion,
+  Signature as SignatureIcon,
+  Store,
+} from 'lucide-react';
 import { ApiError, api } from '../services/api';
 import { BrandLogo } from '../components/BrandLogo';
+import { useSignaturePad } from '../components/useSignaturePad';
+import type { SignatureResult } from '../components/useSignaturePad';
 import { whatsappLink } from '../lib/whatsapp';
+import { verifyUrl } from '../lib/portal';
 import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
-import { formatDate, formatMoney } from '../lib/utils';
+import { formatDate, formatDateTime, formatMoney } from '../lib/utils';
 import type { VerifiedReceipt, VerifiedReceiptItem } from '../lib/types';
 
 type State =
@@ -50,11 +63,150 @@ function storeLabel(store: VerifiedReceipt['store']): string {
   return name || branch || 'this store';
 }
 
+/** What the customer sees once their mark is on file, whichever route carried it here. */
+interface SignedAs {
+  at: string;
+  name: string;
+  /** Only a mark drawn during this visit — a public page never gets the stored image bytes back. */
+  mark: string;
+}
+
+/** The warranty line as it reads on paper: the badge text with the colour taken out of it. */
+function warrantyPrint(item: VerifiedReceiptItem): string {
+  const { status, expires_at: expiresAt } = item.warranty;
+  if (status === 'active') return expiresAt ? `Active until ${formatDate(expiresAt)}` : 'Active';
+  if (status === 'expired') return expiresAt ? `Expired ${formatDate(expiresAt)}` : 'Expired';
+  return 'Not covered';
+}
+
+/**
+ * The copy the buyer saves for themselves, laid out on the same paper class the till prints so it
+ * matches the receipt handed over at the counter. It is built from the verified payload and nothing
+ * else: a cost price, a margin or a database id is not merely hidden here, it never reaches the
+ * object this reads, so widening the endpoint later cannot leak it onto a customer's printer.
+ */
+function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
+  const money = (value: number) => formatMoney(value, receipt.currency_symbol || '₦');
+  const signedName = (receipt.signed_name ?? '').trim();
+  return (
+    <div className="receipt invoice-a4" style={{ padding: '14mm 12mm' }}>
+      <div
+        className="receipt-header"
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: '10mm',
+          borderBottom: '1.5px solid #000',
+          paddingBottom: '5mm',
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          {receipt.store.logo_url && (
+            <img
+              src={receipt.store.logo_url}
+              alt=""
+              style={{ display: 'block', height: '14mm', maxWidth: '60mm', objectFit: 'contain', marginBottom: '3mm' }}
+            />
+          )}
+          <div style={{ fontSize: '17px', fontWeight: 700 }}>{receipt.store.name || 'Receipt'}</div>
+          {receipt.store.branch_name && <div style={{ fontSize: '12px' }}>{receipt.store.branch_name}</div>}
+          {receipt.store.phone && <div style={{ fontSize: '12px' }}>Tel {receipt.store.phone}</div>}
+        </div>
+        <div style={{ textAlign: 'right', fontSize: '12px' }}>
+          <div style={{ fontSize: '13px', fontWeight: 700, letterSpacing: '1px' }}>DUPLICATE RECEIPT</div>
+          <div style={{ marginTop: '2mm', fontFamily: 'monospace', fontSize: '13px' }}>{receipt.receipt_no}</div>
+          <div style={{ marginTop: '1mm' }}>{formatDateTime(receipt.purchased_at)}</div>
+        </div>
+      </div>
+
+      <table style={{ width: '100%', marginTop: '6mm', borderCollapse: 'collapse', fontSize: '12px' }}>
+        <thead>
+          <tr style={{ borderBottom: '1px solid #000', textAlign: 'left' }}>
+            <th style={{ padding: '2mm 0' }}>Item</th>
+            <th style={{ padding: '2mm 0', width: '14mm', textAlign: 'right' }}>Qty</th>
+            <th style={{ padding: '2mm 0 2mm 6mm' }}>IMEI / Serial</th>
+            <th style={{ padding: '2mm 0', width: '36mm', textAlign: 'right' }}>Warranty</th>
+          </tr>
+        </thead>
+        <tbody>
+          {receipt.items.map((item, index) => {
+            const heading = collapseRepeatedBrand(item.name);
+            return (
+              <tr key={`${item.name}-${index}`} style={{ borderBottom: '1px solid #000', verticalAlign: 'top' }}>
+                <td style={{ padding: '2.5mm 0' }}>
+                  <div style={{ fontWeight: 600 }}>{heading}</div>
+                  <div style={{ fontSize: '11px' }}>{specLine(item, heading)}</div>
+                </td>
+                <td style={{ padding: '2.5mm 0', textAlign: 'right' }}>{item.qty}</td>
+                <td style={{ padding: '2.5mm 0 2.5mm 6mm', fontFamily: 'monospace', fontSize: '11px' }}>
+                  {item.identifier || '—'}
+                </td>
+                <td style={{ padding: '2.5mm 0', textAlign: 'right' }}>{warrantyPrint(item)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      {receipt.total !== null && receipt.total !== undefined && (
+        <div className="invoice-totals" style={{ marginTop: '5mm', display: 'flex', justifyContent: 'flex-end' }}>
+          <div style={{ width: '72mm', fontSize: '13px' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: '6mm',
+                borderTop: '1.5px solid #000',
+                paddingTop: '2mm',
+                fontWeight: 700,
+              }}
+            >
+              <span>Total paid</span>
+              <span>{money(receipt.total)}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="invoice-foot" style={{ marginTop: 'auto', paddingTop: '10mm', fontSize: '11px' }}>
+        {receipt.store.warranty_terms && (
+          <div style={{ marginBottom: '3mm' }}>
+            <div style={{ fontWeight: 700 }}>Warranty terms</div>
+            <div>{receipt.store.warranty_terms}</div>
+          </div>
+        )}
+        {signedName && (
+          <div style={{ marginBottom: '3mm' }}>
+            Accepted by {signedName}
+            {receipt.signed_at ? ` on ${formatDate(receipt.signed_at)}` : ''}
+          </div>
+        )}
+        <div>Verify or reprint this receipt any time: {verifyUrl(receipt.receipt_no, window.location.origin)}</div>
+        <div style={{ marginTop: '2mm' }}>
+          Please keep this copy. Warranty cover is shown per item and runs from the sale date above.
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function VerifyPage() {
   const { receiptCode } = useParams();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [state, setState] = useState<State>(receiptCode ? { kind: 'loading' } : { kind: 'idle' });
+  const [reloadTick, setReloadTick] = useState(0);
+  const [signed, setSigned] = useState<SignedAs | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [params] = useSearchParams();
+
+  // A link the store sent arrives as `/#/verify/<code>?sign=<token>`. With a token the buyer signs the
+  // one receipt the shop opened for them; without one the mark is matched to the number they typed,
+  // and a receipt that already carries a mark still refuses a second.
+  const signToken = (params.get('sign') ?? '').trim();
 
   useEffect(() => {
     if (!receiptCode) {
@@ -63,6 +215,9 @@ export function VerifyPage() {
     }
     let cancelled = false;
     setState({ kind: 'loading' });
+    // One buyer's mark must not follow them onto the next receipt they type into the same page.
+    setSigned(null);
+    setSubmitError(null);
     api
       .verifyReceipt(receiptCode)
       .then((receipt) => {
@@ -84,7 +239,7 @@ export function VerifyPage() {
     return () => {
       cancelled = true;
     };
-  }, [receiptCode]);
+  }, [receiptCode, reloadTick]);
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -94,6 +249,57 @@ export function VerifyPage() {
   }
 
   const receipt = state.kind === 'ready' ? state.receipt : null;
+  const signedAs: SignedAs | null =
+    signed ??
+    (receipt?.signed_at || receipt?.signed_name
+      ? { at: receipt.signed_at ?? '', name: (receipt.signed_name ?? '').trim(), mark: '' }
+      : null);
+  const pad = useSignaturePad({ active: !!receipt && !signedAs });
+
+  const download = () => {
+    if (!receipt) return;
+    // Tracking runs beside the print dialog rather than in front of it: a slow network must not cost a
+    // buyer their receipt, and a download count that never landed is a bookkeeping miss, not a loss.
+    setPreparing(true);
+    api
+      .reportReceiptDownload(receipt.receipt_no)
+      .catch(() => undefined)
+      .finally(() => setPreparing(false));
+    window.print();
+  };
+
+  const send = async (result: SignatureResult | null) => {
+    if (!receipt || !result) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    // A drawn mark arrives without a name, but a buyer who typed one beside it should still be named on
+    // the shop's copy — the mark alone tells the owner a hand signed, not whose.
+    const name = (result.customer_signed_name ?? '').trim() || pad.typedName.trim();
+    const body = {
+      customer_signature: result.customer_signature,
+      customer_signed_name: name,
+    };
+    try {
+      const res = signToken
+        ? await api.submitSignature(signToken, body)
+        : await api.signReceipt(receipt.receipt_no, body);
+      setSigned({ at: res.signed_at, name: res.signed_name, mark: result.customer_signature });
+    } catch (error: unknown) {
+      if (error instanceof ApiError && error.status === 409) {
+        // Someone's mark is already on this receipt. Read it back rather than guessing at it, so the
+        // page names who signed instead of showing a refusal with no explanation.
+        setReloadTick((tick) => tick + 1);
+      } else {
+        setSubmitError(
+          error instanceof Error && error.message
+            ? error.message
+            : 'Could not send your signature. Check your connection and try again.',
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div className="min-h-dvh bg-navy-900 px-4 py-8 sm:py-12">
@@ -237,6 +443,94 @@ export function VerifyPage() {
                   )}
                 </div>
 
+                <button type="button" className="btn-primary w-full" onClick={download} disabled={preparing}>
+                  <Download className="h-4 w-4" />
+                  {preparing ? 'Preparing your copy…' : 'Download Receipt'}
+                </button>
+
+                {signedAs ? (
+                  <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-4">
+                    <div className="flex items-start gap-3">
+                      <BadgeCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-emerald-300">
+                          Signed by {signedAs.name || 'the customer'}
+                          {signedAs.at ? ` on ${formatDateTime(signedAs.at)}` : ''}
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-emerald-400/90">
+                          Your acceptance of receipt {receipt.receipt_no} is recorded with {storeLabel(receipt.store)}.
+                          Nothing further is needed.
+                        </p>
+                        {signedAs.mark && (
+                          <div className="mt-2 rounded-md bg-white px-3 py-2">
+                            <img src={signedAs.mark} alt="Your signature" className="h-16 object-contain" />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-navy-700 bg-navy-800/50 px-4 py-4">
+                    <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                      <SignatureIcon className="h-4 w-4 text-emerald-400" /> Sign to Confirm Receipt
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                      Check the items above, then sign in the box. Your mark tells {storeLabel(receipt.store)} that the
+                      goods reached you in the condition agreed. Only the first signature is kept.
+                    </p>
+                    <div className="mt-3 overflow-hidden rounded-lg border border-navy-600 bg-white">
+                      <canvas
+                        ref={pad.canvasRef}
+                        style={{ height: pad.padHeight, touchAction: 'none' }}
+                        className="block w-full cursor-crosshair touch-none"
+                        {...pad.canvasProps}
+                        aria-label="Signature area"
+                      />
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-500">Use a finger, stylus or mouse.</p>
+                    {pad.error && <p className="mt-2 text-xs text-red-300">{pad.error}</p>}
+                    {submitError && <p className="mt-2 text-xs text-red-300">{submitError}</p>}
+                    <div className="mt-3 flex items-end gap-2">
+                      <div className="min-w-0 flex-1">
+                        <label className="label">Can&apos;t sign here? Type your name</label>
+                        <input
+                          className="input"
+                          placeholder="e.g. Ada Obi"
+                          value={pad.typedName}
+                          onChange={(event) => pad.setTypedName(event.target.value)}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary shrink-0 !py-2 text-xs"
+                        onClick={() => void send(pad.useTypedName())}
+                        disabled={submitting}
+                      >
+                        Use Name
+                      </button>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        className="btn-secondary !py-2 text-xs"
+                        onClick={pad.clear}
+                        disabled={submitting}
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary !py-2 text-xs"
+                        onClick={() => void send(pad.drawSignature())}
+                        disabled={submitting}
+                      >
+                        <SignatureIcon className="h-3.5 w-3.5" />
+                        {submitting ? 'Sending…' : 'Confirm & Sign'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {receipt.store.phone && (
                   <a
                     className="btn-secondary w-full"
@@ -269,6 +563,19 @@ export function VerifyPage() {
           Powered by UchPOS · receipts verified against the store’s live records
         </p>
       </div>
+
+      {/* The paper copy is portalled onto <body> so the print stylesheet can isolate it: the rule that
+          hides everything else keys off a direct body child, and the app's own dark shell must not
+          reach the printer as ink. On screen this node stays display:none. */}
+      {receipt &&
+        createPortal(
+          <div id="receipt-print-area" className="hidden print:block">
+            <div className="receipt-page">
+              <PublicReceiptDoc receipt={receipt} />
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

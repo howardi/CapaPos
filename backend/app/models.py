@@ -52,6 +52,25 @@ MAX_SIGNATURE_CHARS = 45_000
 SIGNATURE_IMAGE_PREFIXES = ("data:image/png", "data:image/webp", "data:image/jpeg")
 
 
+def already_signed(doc: dict[str, Any] | None) -> bool:
+    """Whether a receipt carries an acceptance mark: a drawn image, or a typed name instead of one.
+
+    Both public signing paths test this before writing, because the mark is evidence and the first
+    one on file wins. It is also what the invoice payload publishes as `already_signed`, so the page
+    that shows the pad and the route that accepts a mark cannot disagree about who is signed.
+    """
+    if not doc:
+        return False
+    signature = str(doc.get("customer_signature") or "").strip()
+    typed = str(doc.get("customer_signed_name") or "").strip()
+    return bool(signature or typed)
+
+
+# Both public routes answer a second attempt with these words, so a customer never sees two versions
+# of one situation — and the page can recognise the case by the 409 rather than by its phrasing.
+ALREADY_SIGNED_DETAIL = "This receipt is already signed. Ask the store if that was not you."
+
+
 def _reject_query_operators(value: Any, depth: int = 0) -> int:
     """Refuse any `$`-prefixed key, at any depth, before a payload value reaches a filter.
 
@@ -296,6 +315,10 @@ class StoreSettings(BaseModel):
     branch_name: str = Field(default="Main Branch", max_length=128)
     branch_id: str = Field(default="MAIN", max_length=32)
     google_sheet_id: str = Field(default="", max_length=256)
+    # Where the store wants a ping when a buyer signs or downloads on the public receipt page.
+    # `webhooks.py` re-checks this before every call and dials only a public https host, so saving
+    # an internal address here is inert rather than a way in.
+    webhook_url: str = Field(default="", max_length=512)
     print: PrintSettings = Field(default_factory=PrintSettings)
 
 

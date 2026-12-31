@@ -19,8 +19,20 @@ export function publicPortalOrigin(origin: string): string {
  * HashRouter, because that is how the app routes: `/#/verify/<code>` resolves from the bundle at any
  * path, so the link works without a server-side rewrite in front of the static host.
  */
-export function verifyUrl(receiptNo: string, origin: string): string {
-  return `${publicPortalOrigin(origin)}/#/verify/${encodeURIComponent(receiptNo)}`;
+export function verifyUrl(receiptNo: string, origin: string, signingToken?: string): string {
+  const base = `${publicPortalOrigin(origin)}/#/verify/${encodeURIComponent(receiptNo)}`;
+  const token = (signingToken ?? '').trim();
+  return token ? `${base}?sign=${encodeURIComponent(token)}` : base;
+}
+
+/**
+ * The one-use token out of the `/#/sign/<token>` address the server mints for a sale. Read rather
+ * than assumed, because a link that changed shape should degrade to "no token" instead of sending the
+ * buyer to a page that quietly dropped their ability to sign.
+ */
+export function signingTokenOf(link: string): string {
+  const match = /#\/sign\/([^/?#]+)/.exec(link ?? '');
+  return match ? match[1] : '';
 }
 
 /**

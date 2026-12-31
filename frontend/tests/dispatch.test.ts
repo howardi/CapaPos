@@ -387,6 +387,27 @@ describe('customer dispatch note', () => {
     expect(href).toContain('&body=');
     expect(decodeURIComponent(href.split('&body=')[1])).toContain('Rider fee: ₦2,000.00');
   });
+
+  it('hangs the signing token off the receipt link so one note carries read and sign', () => {
+    const text = buildCustomerDispatchMessage({
+      settings: SETTINGS,
+      sale: dispatched(),
+      origin: 'https://uchpos.vercel.app',
+      signingToken: 'Ab3-xy_9',
+    });
+    expect(text).toContain('Your digital receipt: https://uchpos.vercel.app/#/verify/MAIN-0042?sign=Ab3-xy_9');
+  });
+
+  it('sends a plain receipt link when no token was minted', () => {
+    const mail = buildCustomerDispatchEmail({
+      settings: SETTINGS,
+      sale: dispatched(),
+      origin: 'https://uchpos.vercel.app',
+      signingToken: '   ',
+    });
+    expect(mail.body).toContain('https://uchpos.vercel.app/#/verify/MAIN-0042');
+    expect(mail.body).not.toContain('?sign=');
+  });
 });
 
 describe('who pays the rider', () => {

@@ -9,7 +9,8 @@ Three rules hold the door. The token exists on the server only as a SHA-256 hash
 of this collection cannot hand out live signing links. The invoice a stranger sees is built
 from an explicit whitelist — cost prices, margins, staff identity and internal notes never
 leave this endpoint no matter what the sale document holds. And the mark is consumed once:
-signing through one link retires every link that receipt still has.
+signing through one link retires every link that receipt still has, and a receipt that already
+carries a mark accepts no second one.
 """
 import hashlib
 import secrets
@@ -22,9 +23,11 @@ from ..audit import log_audit
 from ..config import get_settings
 from ..db import get_db
 from ..models import (
+    ALREADY_SIGNED_DETAIL,
     MAX_SIGNATURE_CHARS,
     SIGNATURE_IMAGE_PREFIXES,
     SignatureSubmitIn,
+    already_signed,
 )
 from ..security import (
     clear_failed_attempts,
@@ -34,8 +37,9 @@ from ..security import (
     now_iso,
     record_failed_attempt,
     refuse_locked_out,
-    settings_doc_id,
+    store_settings_for,
 )
+from ..webhooks import RECEIPT_SIGNED, fire_receipt_event
 from .billing import resolve_tenant_id
 
 link_router = APIRouter(prefix="/api/sales", tags=["signing"])
@@ -149,7 +153,7 @@ def _safe_invoice(sale: dict[str, Any], store: dict[str, Any]) -> dict[str, Any]
         "total": total,
         "amount_paid": paid,
         "balance_due": round(max(0.0, total - paid), 2),
-        "already_signed": bool(sale.get("customer_signature") or signed_name),
+        "already_signed": already_signed(sale),
         "signed_at": str(sale.get("customer_signed_at") or "")[:40],
         "signed_name": signed_name,
     }
@@ -217,9 +221,7 @@ async def read_signing_invoice(token: str, request: Request) -> dict[str, Any]:
     if sale is None:
         raise HTTPException(status_code=404, detail="The receipt behind this link no longer exists")
 
-    store = await db.settings.find_one({"_id": settings_doc_id(tenant_id, sale.get("branch_id"))})
-    if store is None:
-        store = await db.settings.find_one({"tenant_id": tenant_id}) or {}
+    store = await store_settings_for(db, sale)
     await clear_failed_attempts(db, attempt_key)
     return _safe_invoice(sale, store)
 
@@ -230,8 +232,9 @@ async def submit_signature(
 ) -> dict[str, Any]:
     """Attach the customer's mark to the sale, once, and let the next sync pull do the rest.
 
-    Exactly the four fields the till's `sale_signature` handler writes, plus the server's own
-    `synced_at`: no totals, no status, no stock movement rides in on a public request.
+    The same fields the till's `sale_signature` handler writes, plus the server's own `synced_at`:
+    no totals, no status, no stock movement rides in on a public request. A receipt that already
+    carries a mark answers 409, so the person holding a link cannot replace what is on file.
     """
     db = get_db()
     attempt_key = f"sign:{client_ip(request)}"
@@ -257,6 +260,20 @@ async def submit_signature(
 
     tenant_id = str(link.get("tenant_id") or "")
     ts = now_iso()
+    sale = await db.sales.find_one(
+        {"_id": link["sale_id"], "tenant_id": tenant_id},
+        {
+            "branch_id": 1, "receipt_no": 1, "receipt_download_count": 1,
+            "customer_signature": 1, "customer_signed_name": 1,
+        },
+    )
+    if sale is None:
+        raise HTTPException(status_code=404, detail="The receipt behind this link no longer exists")
+    if already_signed(sale):
+        # The page hides the pad on a receipt that is already signed, so arriving here means two
+        # people opened one link. A signature is evidence: the first mark stands and the second is
+        # refused, and the store clears a wrong one deliberately from its own till.
+        raise HTTPException(status_code=409, detail=ALREADY_SIGNED_DETAIL)
     # Claiming the link is a compare-and-set, not a read followed by a write: two taps at the
     # same moment must produce one signature, and this is the line that decides which one.
     claimed = await db.signature_links.find_one_and_update(
@@ -267,8 +284,16 @@ async def submit_signature(
         raise HTTPException(status_code=410, detail="This signing link has already been used")
 
     try:
+        # The guard sits inside the write, not only before it: the check above and the public
+        # /api/verify/{code}/sign route can both be reached in the same instant, and this filter is
+        # the line that decides whose mark the receipt keeps.
         written = await db.sales.update_one(
-            {"_id": link["sale_id"], "tenant_id": tenant_id},
+            {
+                "_id": link["sale_id"],
+                "tenant_id": tenant_id,
+                "customer_signature": {"$in": [None, ""]},
+                "customer_signed_name": {"$in": [None, ""]},
+            },
             {"$set": {
                 "customer_signature": signature,
                 "customer_signed_name": signed_name,
@@ -283,8 +308,10 @@ async def submit_signature(
         await db.signature_links.update_one({"_id": link["_id"]}, {"$set": {"used_at": None}})
         raise
     if written.matched_count == 0:
-        await db.signature_links.update_one({"_id": link["_id"]}, {"$set": {"used_at": None}})
-        raise HTTPException(status_code=404, detail="The receipt behind this link no longer exists")
+        # The sale was read as present and unsigned a moment ago, so the only way the guarded write
+        # matches nothing is that someone signed it in between. Their mark stands, and this link
+        # stays spent: the receipt is closed, and re-opening it would only invite a third attempt.
+        raise HTTPException(status_code=409, detail=ALREADY_SIGNED_DETAIL)
 
     await db.signature_links.update_many(
         {"tenant_id": tenant_id, "sale_id": link["sale_id"], "used_at": None},
@@ -295,6 +322,13 @@ async def submit_signature(
         after={"signed": True, "drawn": bool(signature), "typed_name": not signature},
         reason=f"public signing link {link['_id']}",
         tenant_id=tenant_id,
+    )
+    await fire_receipt_event(
+        await store_settings_for(db, sale),
+        RECEIPT_SIGNED,
+        str(sale.get("receipt_no") or link.get("receipt_no") or ""),
+        download_count=int(sale.get("receipt_download_count") or 0),
+        signed_name=signed_name,
     )
     return {
         "status": "signed",

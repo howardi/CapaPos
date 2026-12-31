@@ -218,6 +218,7 @@ function StoreSettingsForm() {
     receipt_footer: settings.receipt_footer,
     warranty_terms: settings.warranty_terms,
     google_sheet_id: settings.google_sheet_id,
+    webhook_url: settings.webhook_url ?? '',
   });
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -641,6 +642,22 @@ function StoreSettingsForm() {
           onChange={(e) => set('google_sheet_id', e.target.value)}
           placeholder="Optional — leave empty and the first export creates a sheet automatically"
         />
+      </div>
+      <div className="sm:col-span-2">
+        <label className="label">Receipt webhook URL</label>
+        <input
+          className="input"
+          type="url"
+          value={form.webhook_url}
+          onChange={(e) => set('webhook_url', e.target.value)}
+          placeholder="Optional — https://your-app.example/receipts"
+        />
+        <p className="mt-1 text-xs text-slate-500">
+          Get a JSON ping whenever a buyer downloads or signs their receipt on the public page: event, receipt number,
+          branch, timestamp, download count and the signed name. It must be a public <span className="font-mono">https://</span>
+          address — the server refuses local, private and internal hosts, gives up after 3 seconds and never lets a slow
+          endpoint hold up your customer.
+        </p>
       </div>
       <div className="flex justify-end gap-2 sm:col-span-2">
         <button type="submit" className="btn-primary" disabled={busy}>
