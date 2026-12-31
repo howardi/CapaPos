@@ -230,6 +230,11 @@ export interface Sale {
   pod_by_name?: string;
   dispatched_at?: string;
   delivered_at?: string;
+  /**
+   * Soft-hides a settled parcel from the default Deliveries queue. Nothing is removed: the sale, its
+   * totals, the printed receipt and the public verify link all stay exactly where they were.
+   */
+  delivery_archived?: boolean;
   currency_code?: string;
   currency_symbol?: string;
   currency_decimal_places?: number;

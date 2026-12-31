@@ -119,3 +119,11 @@ export function dispatchFeePayer(sale: { dispatch_fee_payer?: unknown }): Dispat
   const payer = sale.dispatch_fee_payer;
   return payer === 'customer_on_delivery' || payer === 'store_prepaid' ? payer : null;
 }
+
+/** True while the rider still owes the till for this parcel — his own fee does not count as owed. */
+export function holdsMoney(sale: {
+  payment_on_delivery?: boolean;
+  pod_settled?: boolean;
+} & PodSplitSale): boolean {
+  return Boolean(sale.payment_on_delivery) && !sale.pod_settled && dispatchSplit(sale).itemsDue > 0;
+}

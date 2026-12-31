@@ -2,16 +2,29 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
-import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, History, ListOrdered, MessageCircle, PenLine, Plus, Printer, ReceiptText, RotateCcw, Search, Send, Settings2, Trash2, Truck, X } from 'lucide-react';
+import { Banknote, Ban, Bike, Check, Download, Eye, FileSpreadsheet, Filter, History, ListOrdered, MessageCircle, PenLine, Plus, Printer, ReceiptText, RotateCcw, Search, Send, Settings2, Trash2, Truck, Archive, X } from 'lucide-react';
 import { db, deleteRider, logAudit, returnSale, updateRider, updateSaleDelivery, voidSale, type RestockSpec } from '../db/dexie';
 import { returnRefund } from '../lib/profitLoss';
 import { round2 } from '../lib/money';
 import { canDeleteRider, sortRiders } from '../lib/riders';
-import { dispatchFeePayer, dispatchSplit } from '../lib/deliveryPod';
+import { dispatchFeePayer, dispatchSplit, holdsMoney } from '../lib/deliveryPod';
+import {
+  NO_DELIVERY_FILTERS,
+  archivableIds,
+  archivableSelection,
+  archiveQuestion,
+  canArchive,
+  dropArchived,
+  filtersActive,
+  isArchivable,
+  pluralDeliveries,
+  type DeliveryFilters,
+} from '../lib/deliveryBulk';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { RiderFormModal } from '../components/RiderModal';
 import { ResponsiveTable, type Column } from '../components/ResponsiveTable';
 import { isSigned, SaleSignatureButton } from '../components/SaleSignatureButton';
@@ -472,10 +485,12 @@ function DeliveriesTab() {
   const { toast } = useToast();
   // A till may chase a parcel and hand the rider his note; only a manager clears the cash he holds.
   const isManager = user!.role !== 'cashier';
-  const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all');
-  const [riderFilter, setRiderFilter] = useState('all');
-  const [podOnly, setPodOnly] = useState(false);
-  const [search, setSearch] = useState('');
+  // One object rather than four loose states, so "is anything filtered?" and "reset it all" read the
+  // same truth the pills do — the version that keeps a list of the filters somewhere else is the one
+  // that silently misses the fifth filter someone adds next month.
+  const [filters, setFilters] = useState<DeliveryFilters>(NO_DELIVERY_FILTERS);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
   const [viewing, setViewing] = useState<Sale | null>(null);
   const [podFor, setPodFor] = useState<Sale | null>(null);
   const [notifyFor, setNotifyFor] = useState<Sale | null>(null);
@@ -530,18 +545,63 @@ function DeliveriesTab() {
   }, [deliveries]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return deliveries.filter((sale) => {
-      if (statusFilter !== 'all' && sale.delivery_status !== statusFilter) return false;
-      if (riderFilter === 'unassigned' && sale.rider_id) return false;
-      if (riderFilter !== 'all' && riderFilter !== 'unassigned' && sale.rider_id !== riderFilter) return false;
-      if (podOnly && !holdsMoney(sale)) return false;
+    const q = filters.search.trim().toLowerCase();
+    return dropArchived(deliveries, filters.archived).filter((sale) => {
+      if (filters.status !== 'all' && sale.delivery_status !== filters.status) return false;
+      if (filters.rider === 'unassigned' && sale.rider_id) return false;
+      if (filters.rider !== 'all' && filters.rider !== 'unassigned' && sale.rider_id !== filters.rider) return false;
+      if (filters.podOnly && !holdsMoney(sale)) return false;
       if (!q) return true;
       return `${sale.receipt_no} ${sale.customer_name ?? ''} ${sale.rider_name ?? ''} ${sale.delivery_address ?? ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [deliveries, statusFilter, riderFilter, podOnly, search]);
+  }, [deliveries, filters]);
+
+  // Select All means every row the owner can currently see, and only the ones that may be archived —
+  // ticking a parcel still holding cash would let a bulk tap bury money that is owed back.
+  const selectableIds = useMemo(() => archivableIds(filtered), [filtered]);
+  const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selected.has(id));
+  // The count the bar and the confirmation both speak from: a tick made before the owner changed the
+  // filters must not be archived out of sight, so only what is still on screen is ever counted.
+  const picked = useMemo(() => archivableSelection(filtered, selected), [filtered, selected]);
+
+  function setFilter<K extends keyof DeliveryFilters>(key: K, value: DeliveryFilters[K]) {
+    setFilters((current) => ({ ...current, [key]: value }));
+  }
+
+  function clearFilters() {
+    setFilters(NO_DELIVERY_FILTERS);
+  }
+
+  function toggleRow(sale: Sale) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(sale.id)) next.delete(sale.id);
+      else next.add(sale.id);
+      return next;
+    });
+  }
+
+  function toggleAllRows() {
+    setSelected(allSelected ? new Set() : new Set(selectableIds));
+  }
+
+  async function archiveSelected() {
+    const rows = picked;
+    setSelected(new Set());
+    for (const sale of rows) {
+      try {
+        await updateSaleDelivery(sale.id, { delivery_archived: true });
+      } catch (error) {
+        toast('error', error instanceof Error ? error.message : `Could not archive ${sale.receipt_no}`);
+        return;
+      }
+    }
+    if (rows.length) {
+      toast('success', `${pluralDeliveries(rows.length)} out of the way — receipt and history untouched`);
+    }
+  }
 
   async function setStatus(sale: Sale, next: DeliveryStatus) {
     try {
@@ -569,6 +629,42 @@ function DeliveriesTab() {
     });
     return whatsappLink(sale.rider_phone ?? '', text, settings);
   }
+
+  // Cashiers get no tickbox at all rather than a disabled one: an archive takes a parcel out of the
+  // queue they are working, so the control is not theirs to see greyed out and wonder about.
+  const pickColumn: Column<Sale> = {
+    key: 'pick',
+    align: 'center',
+    nowrap: true,
+    header: (
+      <input
+        type="checkbox"
+        aria-label="Select every parcel on this list that is ready to archive"
+        title={
+          selectableIds.length
+            ? 'Select every parcel on this list that is ready to archive'
+            : 'Nothing here is ready yet — a parcel leaves the list only once it is delivered and its cash is settled'
+        }
+        checked={allSelected}
+        disabled={selectableIds.length === 0}
+        onChange={toggleAllRows}
+      />
+    ),
+    render: (sale) => (
+      <input
+        type="checkbox"
+        aria-label={`Select ${sale.receipt_no} for archiving`}
+        title={
+          isArchivable(sale)
+            ? 'Ready to archive — delivered and nothing owed'
+            : 'Still on the road — delivered with the cash settled before it can leave this list'
+        }
+        checked={selected.has(sale.id)}
+        disabled={!isArchivable(sale)}
+        onChange={() => toggleRow(sale)}
+      />
+    ),
+  };
 
   const actions = (sale: Sale) => {
     const status = sale.delivery_status ?? 'pending_dispatch';
@@ -710,9 +806,9 @@ function DeliveriesTab() {
           {DELIVERY_FILTERS.map((filter) => (
             <button
               key={filter.value}
-              onClick={() => setStatusFilter(filter.value)}
+              onClick={() => setFilter('status', filter.value)}
               className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                statusFilter === filter.value
+                filters.status === filter.value
                   ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
                   : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
               }`}
@@ -724,8 +820,8 @@ function DeliveriesTab() {
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <select
             className="input w-full !py-1.5 text-xs sm:w-48"
-            value={riderFilter}
-            onChange={(e) => setRiderFilter(e.target.value)}
+            value={filters.rider}
+            onChange={(e) => setFilter('rider', e.target.value)}
             aria-label="Filter by rider"
           >
             <option value="all">All riders</option>
@@ -739,15 +835,35 @@ function DeliveriesTab() {
           </select>
           <button
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              podOnly
+              filters.podOnly
                 ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                 : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
             }`}
-            onClick={() => setPodOnly((value) => !value)}
+            onClick={() => setFilter('podOnly', !filters.podOnly)}
             title="Parcels whose rider is still holding store cash"
           >
             <Banknote className="h-3.5 w-3.5" /> POD Unsettled
           </button>
+          <button
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              filters.archived
+                ? 'border-slate-400/60 bg-slate-400/15 text-slate-200'
+                : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
+            }`}
+            onClick={() => setFilter('archived', !filters.archived)}
+            title="Bring back the parcels you have archived out of this list"
+          >
+            <Archive className="h-3.5 w-3.5" /> Show Archived
+          </button>
+          {filtersActive(filters) && (
+            <button
+              className="inline-flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-xs font-medium text-slate-400 underline-offset-2 transition-colors hover:text-slate-200 hover:underline"
+              onClick={clearFilters}
+              title="Reset the search, status, rider and cash filters in one go"
+            >
+              <Filter className="h-3.5 w-3.5" /> Clear Filters
+            </button>
+          )}
         </div>
       </div>
 
@@ -757,8 +873,8 @@ function DeliveriesTab() {
           <input
             className="input w-full pl-9"
             placeholder="Receipt, customer, rider or address…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            value={filters.search}
+            onChange={(e) => setFilter('search', e.target.value)}
           />
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -770,14 +886,34 @@ function DeliveriesTab() {
           </span>
         </div>
         <div className="hidden flex-1 sm:block" />
-        <span className="text-xs text-slate-500">
-          {filtered.length} delivery{filtered.length === 1 ? '' : 's'}
-        </span>
+        <span className="text-xs text-slate-500">{pluralDeliveries(filtered.length)}</span>
       </div>
+
+      {picked.length > 0 && canArchive(user!.role) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-navy-700 bg-navy-800 px-3 py-2">
+          <span className="text-xs font-semibold text-slate-200">{picked.length} selected</span>
+          <button
+            className="btn-secondary !px-2.5 !py-1 text-xs"
+            onClick={() => setSelected(new Set())}
+            title="Tick nobody — leaves the list exactly as it is"
+          >
+            <X className="h-3.5 w-3.5" /> Clear
+          </button>
+          <button
+            className="btn-primary !px-2.5 !py-1 text-xs"
+            onClick={() => setConfirmingArchive(true)}
+            title="Hide these parcels from the default list. The receipt, the sale and the verify link all stay."
+          >
+            <Archive className="h-3.5 w-3.5" /> Archive Selected
+          </button>
+          <span className="text-[11px] text-slate-500">Receipts and sales history stay untouched</span>
+        </div>
+      )}
 
       <ResponsiveTable
         data={filtered}
         columns={[
+          ...(canArchive(user!.role) ? [pickColumn] : []),
           {
             key: 'receipt',
             header: 'Parcel',
@@ -900,7 +1036,7 @@ function DeliveriesTab() {
           { key: 'actions', header: '', align: 'right', render: actions },
         ]}
         rowKey={(sale) => sale.id}
-        minWidth="1120px"
+        minWidth="1160px"
         emptyState={
           <p className="px-3 py-8 text-center text-xs text-slate-500">No deliveries match the current filters.</p>
         }
@@ -909,14 +1045,26 @@ function DeliveriesTab() {
           return (
           <div>
             <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <button
-                  className="font-mono text-sm font-semibold text-slate-100 hover:text-emerald-300"
-                  onClick={() => setViewing(sale)}
-                >
-                  {sale.receipt_no}
-                </button>
-                <div className="mt-0.5 text-[11px] text-slate-500">{formatDateTime(sale.created_at)}</div>
+              <div className="flex min-w-0 items-start gap-2">
+                {canArchive(user!.role) && (
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${sale.receipt_no} for archiving`}
+                    className="mt-0.5 shrink-0"
+                    checked={selected.has(sale.id)}
+                    disabled={!isArchivable(sale)}
+                    onChange={() => toggleRow(sale)}
+                  />
+                )}
+                <div className="min-w-0">
+                  <button
+                    className="font-mono text-sm font-semibold text-slate-100 hover:text-emerald-300"
+                    onClick={() => setViewing(sale)}
+                  >
+                    {sale.receipt_no}
+                  </button>
+                  <div className="mt-0.5 text-[11px] text-slate-500">{formatDateTime(sale.created_at)}</div>
+                </div>
               </div>
               <span className={`badge shrink-0 ${DELIVERY_STATUS_BADGE[sale.delivery_status ?? 'pending_dispatch']}`}>
                 {DELIVERY_STATUS_LABEL[sale.delivery_status ?? 'pending_dispatch']}
@@ -955,6 +1103,14 @@ function DeliveriesTab() {
       )}
 
       {viewing && <SaleDetailModal sale={viewing} onClose={() => setViewing(null)} />}
+      <ConfirmDialog
+        open={confirmingArchive}
+        onClose={() => setConfirmingArchive(false)}
+        onConfirm={archiveSelected}
+        title="Archive from the deliveries list"
+        message={archiveQuestion(picked.length)}
+        confirmLabel="Archive Selected"
+      />
       {podFor && (
         <DeliveryPodModal sale={podFor} open onClose={() => setPodFor(null)} onSaved={() => setPodFor(null)} />
       )}
@@ -978,11 +1134,6 @@ function DeliveriesTab() {
       />
     </div>
   );
-}
-
-/** True while the rider still owes the till for this parcel — his own fee does not count as owed. */
-function holdsMoney(sale: Sale): boolean {
-  return Boolean(sale.payment_on_delivery) && !sale.pod_settled && dispatchSplit(sale).itemsDue > 0;
 }
 
 function RidersModal({

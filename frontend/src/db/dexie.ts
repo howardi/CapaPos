@@ -1106,6 +1106,7 @@ export interface SaleDeliveryPatch {
   pod_photo?: string;
   pod_by?: string;
   pod_by_name?: string;
+  delivery_archived?: boolean;
 }
 
 /**
@@ -1150,6 +1151,10 @@ export async function updateSaleDelivery(
       pod_by_name: updated.pod_by_name,
       dispatched_at: updated.dispatched_at,
       delivered_at: updated.delivered_at,
+      // Deliberately not `?? false`: a parcel nobody ever archived must send no key at all, or every
+      // unrelated status tap from a second till would write false over an archive that till has not
+      // pulled yet and quietly un-hide what the owner just cleared away.
+      delivery_archived: updated.delivery_archived,
       updated_at: ts,
     });
   });

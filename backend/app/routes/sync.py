@@ -723,7 +723,7 @@ async def _apply_sale_delivery(
         if image and not image.startswith(SIGNATURE_IMAGE_PREFIXES):
             return _conflict(event.client_event_id, f"Delivery {label} must be a PNG, WebP or JPEG image")
         changes[key] = image
-    for key in ("payment_on_delivery", "pod_settled"):
+    for key in ("payment_on_delivery", "pod_settled", "delivery_archived"):
         if key in payload:
             changes[key] = bool(payload[key])
     if changes.get("pod_settled") and not existing.get("pod_settled"):
@@ -732,6 +732,19 @@ async def _apply_sale_delivery(
         if user["role"] == "cashier":
             return _conflict(
                 event.client_event_id, "Only a manager or owner can mark POD money settled"
+            )
+    if changes.get("delivery_archived") and not existing.get("delivery_archived"):
+        # Hiding a parcel takes it out of the queue every till works from, so the person who sent it
+        # out cannot be the one who makes it vanish — and a parcel whose cash has not come back
+        # cannot leave the list, or the figure owed at closing disappears with it.
+        if user["role"] == "cashier":
+            return _conflict(
+                event.client_event_id, "Only a manager or owner can archive a delivery"
+            )
+        if existing.get("payment_on_delivery") and not existing.get("pod_settled"):
+            return _conflict(
+                event.client_event_id,
+                "Settle the rider's cash back before archiving this delivery",
             )
     if payload.get("pod_amount_due") is not None:
         try:

@@ -2021,6 +2021,92 @@ async def run() -> int:
             all(not s.get("pod_recipient") for s in pull_pod_b["sales"]),
         )
 
+        # ---------- archiving a settled parcel out of the deliveries queue ----------
+        client_archiver = httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", timeout=30,
+            headers={"Authorization": f"Bearer {cashier_login_till.json()['access_token']}"},
+        )
+        res_cashier_archive = await push(client_archiver, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "delivery_archived": True, "updated_at": ts(),
+        })])
+        check(
+            "a cashier cannot hide a parcel from the queue",
+            list(res_cashier_archive.values())[0]["status"] == "conflict",
+            str(list(res_cashier_archive.values())),
+        )
+        res_archive_owed = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "delivery_archived": True, "updated_at": ts(),
+        })])
+        check(
+            "not even the owner may archive a parcel whose cash has not come back",
+            list(res_archive_owed.values())[0]["status"] == "conflict",
+            str(list(res_archive_owed.values())),
+        )
+        res_both_at_once = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": sale_id_a, "pod_settled": True, "delivery_archived": True, "updated_at": ts(),
+        })])
+        check(
+            "settling and archiving in one push does not slip past the money guard",
+            list(res_both_at_once.values())[0]["status"] == "conflict",
+            str(list(res_both_at_once.values())),
+        )
+        unarchived = await db.sales.find_one({"_id": sale_id_a})
+        check(
+            "a refused archive wrote nothing onto the parcel",
+            not unarchived.get("delivery_archived") and not unarchived.get("pod_settled"),
+            str({k: unarchived.get(k) for k in ("delivery_archived", "pod_settled")}),
+        )
+        res_foreign_archive = await push(client_b, [event("sale_delivery", "update", {
+            "sale_id": waybill_id, "delivery_archived": True, "updated_at": ts(),
+        })])
+        check(
+            "another store cannot archive A's parcel",
+            list(res_foreign_archive.values())[0]["status"] == "conflict",
+            str(list(res_foreign_archive.values())),
+        )
+        before_archive = await db.sales.find_one({"_id": waybill_id})
+        res_archive = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": waybill_id, "delivery_archived": True, "updated_at": ts(),
+        })])
+        check(
+            "the owner archives the parcel that came back settled",
+            list(res_archive.values())[0]["status"] == "applied",
+            str(list(res_archive.values())),
+        )
+        archived = await db.sales.find_one({"_id": waybill_id})
+        check(
+            "archiving is a flag on the same sale rather than a deletion",
+            archived is not None and archived["delivery_archived"] is True
+            and archived["_id"] == before_archive["_id"]
+            and archived["receipt_no"] == before_archive["receipt_no"]
+            and float(archived["total"]) == float(before_archive["total"])
+            and float(archived["pod_amount_due"]) == 7500
+            and archived["items"] == before_archive["items"]
+            and archived["payments"] == before_archive["payments"],
+            str({k: archived.get(k) for k in ("delivery_archived", "total", "pod_amount_due")}),
+        )
+        pull_archived = await pull(client_a)
+        check(
+            "the archive rides the sale back out to every till in the store",
+            any(s["id"] == waybill_id and s.get("delivery_archived") for s in pull_archived["sales"]),
+            str([s.get("delivery_archived") for s in pull_archived["sales"] if s["id"] == waybill_id]),
+        )
+        res_unarchive = await push(client_a, [event("sale_delivery", "update", {
+            "sale_id": waybill_id, "delivery_archived": False, "updated_at": ts(),
+        })])
+        check(
+            "an archived parcel can be brought back",
+            list(res_unarchive.values())[0]["status"] == "applied",
+            str(list(res_unarchive.values())),
+        )
+        revived = await db.sales.find_one({"_id": waybill_id})
+        check(
+            "un-archiving leaves the money and the receipt where they were",
+            revived["delivery_archived"] is False and float(revived["total"]) == float(before_archive["total"]),
+            str({k: revived.get(k) for k in ("delivery_archived", "total")}),
+        )
+        await client_archiver.aclose()
+
         # ---------- imported opening balances + the sheet proxy ----------
         open_a, open_a2 = uid("ca"), uid("ca")
         res_open = await push(client_a, [event("credit_account", "create", {
