@@ -155,31 +155,68 @@ describe('rider dispatch note', () => {
     expect(text).toContain('12 Aba Road, PH');
     expect(text).toContain('1x iPhone 13 | 356789012345678');
     expect(text).toContain('2x Charger');
-    expect(text).toContain('Collect on delivery: ₦15,000.00');
+    expect(text).toContain('Collect for items (POD): ₦15,000.00');
+    expect(text).toContain('Return the cash to the store the same day.');
+  });
+
+  it('names the rider fee as their pay and never asks them to return it', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      // The buyer settled the goods at the counter; only the fee is still riding inside the POD figure.
+      sale: sale({ payment_on_delivery: true, pod_amount_due: 2000, dispatch_fee: 2000 }),
+    });
+    expect(text).toContain('Delivery fee (rider pay): ₦2,000.00');
+    expect(text).not.toContain('Collect for items');
+    expect(text).not.toContain('Return the cash to the store');
+    expect(text).toContain('PAID — Do not collect');
+  });
+
+  it('separates item money from the fee when both are still owed', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      // checkout's outstanding figure: ₦15,000 of goods + the ₦2,000 fee the buyer has not paid.
+      sale: sale({ payment_on_delivery: true, pod_amount_due: 17000, dispatch_fee: 2000 }),
+    });
+    expect(text).toContain('Delivery fee (rider pay): ₦2,000.00');
+    expect(text).toContain('Collect for items (POD): ₦15,000.00');
+    expect(text).toContain('Return the cash to the store the same day.');
+    expect(text).not.toContain('₦17,000.00');
+  });
+
+  it('stays silent about a fee when delivery is free', () => {
+    const text = buildRiderDispatchMessage({
+      settings: SETTINGS,
+      sale: sale({ payment_on_delivery: true, pod_amount_due: 0, dispatch_fee: 0 }),
+    });
+    expect(text).not.toContain('Delivery fee');
+    expect(text).not.toContain('Collect for items');
+    expect(text).toContain('PAID — Do not collect');
   });
 
   it('says do not collect when the buyer already paid in full', () => {
     const text = buildRiderDispatchMessage({ settings: SETTINGS, sale: sale({}) });
     expect(text).toContain('PAID — Do not collect');
-    expect(text).not.toContain('Collect on delivery');
+    expect(text).not.toContain('Collect for items');
   });
 
   it('never asks for money twice on a settled parcel', () => {
     const text = buildRiderDispatchMessage({
       settings: SETTINGS,
-      sale: sale({ payment_on_delivery: true, pod_amount_due: 15000, pod_settled: true }),
+      sale: sale({ payment_on_delivery: true, pod_amount_due: 15000, pod_settled: true, dispatch_fee: 2000 }),
     });
     expect(text).toContain('already settled');
-    expect(text).not.toContain('Collect on delivery');
+    expect(text).not.toContain('Collect for items');
+    expect(text).not.toContain('Return the cash to the store');
   });
 
   it('stops the rider on a receipt that was returned', () => {
     const text = buildRiderDispatchMessage({
       settings: SETTINGS,
-      sale: sale({ status: 'returned', payment_on_delivery: true, pod_amount_due: 15000 }),
+      sale: sale({ status: 'returned', payment_on_delivery: true, pod_amount_due: 15000, dispatch_fee: 2000 }),
     });
     expect(text).toContain('do not deliver');
-    expect(text).not.toContain('Collect on delivery');
+    expect(text).not.toContain('Collect for items');
+    expect(text).not.toContain('Delivery fee');
   });
 
   it('opens WhatsApp on the rider number, not the customer number', () => {

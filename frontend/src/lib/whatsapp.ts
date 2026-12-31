@@ -10,6 +10,7 @@ import type {
 import { WARRANTY_CLAIM_STATUS_LABEL } from './types';
 import { formatCurrency } from '../utils/currency';
 import { collapseRepeatedBrand } from './deviceName';
+import { money, round2 } from './money';
 
 /**
  * Currencies that belong to exactly one country can supply a dial code when the store
@@ -344,6 +345,10 @@ export interface RiderDispatchArgs {
 /**
  * This note is read by the rider at the gate, not the customer, so it answers the three things that
  * decide whether a parcel comes back correct: where to go, who to call, and exactly what cash to return.
+ *
+ * `pod_amount_due` is the whole outstanding bill, and checkout folds the dispatch fee into the total,
+ * so the fee is usually riding inside that figure. It is the rider's own pay, so it is split out of the
+ * sentence that tells them to hand cash back to the store.
  */
 export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   const { settings, sale, customerPhone } = args;
@@ -361,13 +366,18 @@ export function buildRiderDispatchMessage(args: RiderDispatchArgs): string {
   lines.push('');
   if (sale.status === 'returned') {
     lines.push('This receipt was returned — do not deliver.');
-  } else if (sale.pod_settled) {
-    lines.push('POD money: already settled at the counter — nothing to collect.');
-  } else if (sale.payment_on_delivery && (sale.pod_amount_due ?? 0) > 0) {
-    lines.push(`*Collect on delivery: ${formatCurrency(sale.pod_amount_due ?? 0, settings)}*`);
-    lines.push('Return the cash to the store the same day.');
   } else {
-    lines.push('Payment: PAID — Do not collect.');
+    const riderFee = round2(Math.max(money(sale.dispatch_fee), 0));
+    const itemsDue = round2(Math.max(0, money(sale.pod_amount_due) - riderFee));
+    if (riderFee > 0) lines.push(`*Delivery fee (rider pay): ${formatCurrency(riderFee, settings)}*`);
+    if (sale.pod_settled) {
+      lines.push('POD money: already settled at the counter — nothing to collect.');
+    } else if (sale.payment_on_delivery && itemsDue > 0) {
+      lines.push(`*Collect for items (POD): ${formatCurrency(itemsDue, settings)}*`);
+      lines.push('Return the cash to the store the same day.');
+    } else {
+      lines.push('Payment: PAID — Do not collect.');
+    }
   }
   if (settings.phone) lines.push(`Store: ${settings.phone}`);
   return lines.join('\n');
