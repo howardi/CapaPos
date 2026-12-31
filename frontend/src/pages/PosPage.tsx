@@ -381,6 +381,20 @@ export function PosPage() {
     addToCart(cartItemFromEntry(entry));
   }
 
+  /**
+   * The arrow in the search bar is the only way to open the picker now, so it owns the whole hand-off:
+   * browsing is a deliberate act, and typing over a blank box is the faster route back to it.
+   */
+  function togglePicker() {
+    if (pickerOpen) {
+      setPickerOpen(false);
+      return;
+    }
+    setQuery('');
+    setPickerOpen(true);
+    searchRef.current?.focus();
+  }
+
   function addTradeIn(detail: TradeInDetail) {
     const serialKey = detail.imei_1.toLowerCase();
     const inCart = cart.some(
@@ -1267,13 +1281,29 @@ export function PosPage() {
             <ScanBarcode className="pointer-events-none absolute left-3 top-3 h-5 w-5 text-emerald-400" />
             <input
               ref={searchRef}
-              className="input py-3 pl-10 pr-14 text-base"
+              className="input py-3 pl-10 pr-14 text-base sm:pr-20"
               placeholder="Scan barcode / IMEI / serial, or type to search…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleSearchKey}
             />
-            <Kbd className="absolute right-3 top-3">F2</Kbd>
+            {/* F2 sits left of the browse arrow and steps out below sm, where a thumb-width screen has no
+                room for both the hint and the placeholder. */}
+            <Kbd className="absolute right-[52px] top-3 hidden sm:block">F2</Kbd>
+            <button
+              type="button"
+              onClick={togglePicker}
+              aria-label="Browse products"
+              aria-expanded={pickerOpen}
+              title="Browse stock by name, SKU and price without typing a search"
+              className={`absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-lg border-l border-navy-600 transition-colors ${
+                pickerOpen
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'text-slate-400 hover:bg-navy-700 hover:text-emerald-300'
+              }`}
+            >
+              <ChevronDown className={`h-4 w-4 transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
+            </button>
           </div>
           {/* The panel floats over the cart instead of pushing it down, so the line a scan or a pick
               lands on stays exactly where the cashier was already looking. */}
@@ -1323,27 +1353,6 @@ export function PosPage() {
                 );
               })}
             </div>
-            <button
-              onClick={() => {
-                if (pickerOpen) {
-                  setPickerOpen(false);
-                  return;
-                }
-                setQuery('');
-                setPickerOpen(true);
-                searchRef.current?.focus();
-              }}
-              className={`badge min-h-[40px] shrink-0 gap-1.5 border px-3 text-xs transition-colors ${
-                pickerOpen
-                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
-                  : 'border-navy-600 bg-navy-800 text-slate-400 hover:text-slate-200'
-              }`}
-              title="Browse stock by name, SKU and price without typing a search"
-              aria-expanded={pickerOpen}
-            >
-              Select Product
-              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
-            </button>
             <button
               onClick={() => setInStockOnly((v) => !v)}
               className={`badge min-h-[40px] shrink-0 border px-3 text-xs transition-colors ${

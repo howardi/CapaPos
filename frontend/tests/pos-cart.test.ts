@@ -95,7 +95,7 @@ describe('empty cart state on load', () => {
   });
 
   it('renders the cart as the main area instead of a product grid', () => {
-    expect(posSource).not.toContain('Browse products');
+    expect(posSource).not.toContain("'Browse products'");
     expect(posSource).not.toContain('browseCells');
     expect(posSource).toContain('POS_EMPTY_CART_HINT');
     expect(posSource).toContain('{cartCardNode}');
@@ -108,9 +108,17 @@ describe('empty cart state on load', () => {
   });
 });
 
-describe('select product dropdown', () => {
-  it('is a separate browse affordance that honours the pill and the stock toggle', () => {
-    expect(posSource).toContain('Select Product');
+describe('product picker dropdown', () => {
+  it('is opened by the arrow in the search bar and by nothing else', () => {
+    expect(posSource).toContain('aria-label="Browse products"');
+    expect(posSource).toContain('aria-expanded={pickerOpen}');
+    expect(posSource).toContain('onClick={togglePicker}');
+    expect(posSource).toContain('rotate-180');
+    // The duplicate pill in the category row is what truncated the category names.
+    expect(posSource).not.toContain('Select Product');
+  });
+
+  it('still honours the active pill and the stock toggle', () => {
     // One filtered view for both panels — the pill cannot mean one thing to search and another to browse.
     expect(posSource).toContain('pickFromCatalog(catalog, { category: browseCategory, inStockOnly');
     expect(posSource).toContain('PICKER_ROW_LIMIT');
@@ -119,6 +127,11 @@ describe('select product dropdown', () => {
 
   it('floats over the cart rather than shoving it down the page', () => {
     expect(posSource).toContain('top-full z-30');
+  });
+
+  it('keeps the F2 hint out of the arrow’s way on a phone', () => {
+    expect(posSource).toContain('hidden sm:block');
+    expect(posSource).toContain('sm:pr-20');
   });
 
   it('never puts a cost price or a margin in front of a cashier picking a line', () => {
