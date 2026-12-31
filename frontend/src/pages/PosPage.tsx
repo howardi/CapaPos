@@ -706,6 +706,7 @@ export function PosPage() {
       setTradeIns([]);
       setCreditMode(false);
       setDispatchFee('');
+      setFeePayer('customer_on_delivery');
       setRiderId('');
       setOneOffRiderName('');
       setOneOffRiderPhone('');
