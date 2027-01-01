@@ -1,5 +1,7 @@
+import calendar
 import hashlib
 import hmac
+import math
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -24,6 +26,20 @@ PIN_RE = re.compile(r"^\d{4,6}$")
 LOGIN_WINDOW_SECONDS = 900
 LOGIN_MAX_ATTEMPTS = 10
 LOGIN_LOCKOUT_SECONDS = 900
+
+# The public receipt page cannot borrow the login band. A cashier who mistypes a password is one
+# person; a shop's whole customer base reaches one `verify:` key together, because mobile carriers
+# hand a dozen till locations the same CGNAT address. Ten refusals there is not a brute-force run,
+# and nine hundred seconds of silence is a customer losing their own warranty at the counter.
+#
+# 30 per 600s still starves a guesser: a receipt suffix is 6 characters drawn from 32 symbols, so one
+# address gets ~180 probes an hour against 1.07 billion codes for a single branch-day.
+VERIFY_WINDOW_SECONDS = 600
+VERIFY_MAX_ATTEMPTS = 30
+VERIFY_LOCKOUT_SECONDS = 60
+
+# Two hits for the same number a few seconds apart are one buyer tapping reload, not two guesses.
+RETRY_DEDUP_SECONDS = 3
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -92,26 +108,56 @@ async def lockout_seconds_left(db, key: str) -> int:
     until = _parse((doc or {}).get("locked_until"))
     if until is None:
         return 0
-    return max(0, int((until - datetime.now(timezone.utc)).total_seconds()))
+    # Rounded up: a caller told "59" who waits 59 seconds still gets refused, and a header that
+    # under-states its own wait is worse than one that says a minute for a minute.
+    remaining = (until - datetime.now(timezone.utc)).total_seconds()
+    return max(0, math.ceil(remaining))
 
 
-async def record_failed_attempt(db, key: str) -> None:
+async def record_failed_attempt(
+    db,
+    key: str,
+    *,
+    window_seconds: int = LOGIN_WINDOW_SECONDS,
+    max_attempts: int = LOGIN_MAX_ATTEMPTS,
+    lockout_seconds: int = LOGIN_LOCKOUT_SECONDS,
+    dedup_token: str = "",
+    dedup_seconds: int = RETRY_DEDUP_SECONDS,
+) -> None:
+    """Count one refusal against this key, under the band the calling route chose.
+
+    `dedup_token` makes a repeat of the same mistake free: pass the thing the caller got wrong (a
+    receipt number) and a second hit for it inside `dedup_seconds` writes nothing at all. The stamp
+    is deliberately *not* pushed forward by a suppressed hit, so refreshing every two seconds still
+    accrues one attempt per window rather than suspending the counter forever.
+    """
     now = datetime.now(timezone.utc)
     doc = await db.login_attempts.find_one({"_id": key}) or {}
+    if dedup_token and doc.get("last_token") == dedup_token:
+        last = _parse(doc.get("last_at"))
+        if last is not None and (now - last).total_seconds() <= dedup_seconds:
+            return
     window = _parse(doc.get("window_started_at"))
-    counting = window is not None and (now - window).total_seconds() <= LOGIN_WINDOW_SECONDS
+    counting = window is not None and (now - window).total_seconds() <= window_seconds
     attempts = int(doc.get("count") or 0) + 1 if counting else 1
     updates: dict[str, Any] = {
         "count": attempts,
         "window_started_at": _fmt(window if counting and window else now),
         "updated_at": _fmt(now),
         # A real BSON date, because the TTL index only reads that type — it is what keeps
-        # this collection from accumulating one row per guessed username forever.
-        "expires_at": now + timedelta(seconds=LOGIN_WINDOW_SECONDS + LOGIN_LOCKOUT_SECONDS),
+        # this collection from accumulating one row per guessed username forever. The band is
+        # summed so the row outlives its own lockout; a shorter TTL would free a locked caller early.
+        "expires_at": now + timedelta(seconds=window_seconds + lockout_seconds),
+        "last_token": dedup_token,
+        "last_at": _fmt(now),
     }
-    if attempts >= LOGIN_MAX_ATTEMPTS:
-        updates["locked_until"] = _fmt(now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS))
+    if attempts >= max_attempts:
+        updates["locked_until"] = _fmt(now + timedelta(seconds=lockout_seconds))
         updates["count"] = 0
+        # A cooldown is a fresh start. Carrying the old stamp across it would let the first retry
+        # after the wait be the one the buyer already paid for.
+        updates["last_token"] = ""
+        updates["last_at"] = ""
     await db.login_attempts.update_one({"_id": key}, {"$set": updates}, upsert=True)
 
 
@@ -119,12 +165,25 @@ async def clear_failed_attempts(db, key: str) -> None:
     await db.login_attempts.delete_one({"_id": key})
 
 
+def humanize_wait(seconds: int) -> str:
+    """The wait in the unit a person actually reads.
+
+    "803 seconds" makes a buyer do arithmetic on a page they reached by scanning a receipt.
+    """
+    if seconds <= 1:
+        return "a moment"
+    if seconds < 60:
+        return f"{seconds} seconds"
+    minutes = -(-seconds // 60)
+    return f"about {minutes} minute{'s' if minutes != 1 else ''}"
+
+
 async def refuse_locked_out(db, key: str) -> None:
     seconds = await lockout_seconds_left(db, key)
     if seconds:
         raise HTTPException(
             status_code=429,
-            detail=f"Too many failed attempts. Try again in {seconds} seconds.",
+            detail=f"Too many failed attempts. Try again in {humanize_wait(seconds)}.",
             headers={"Retry-After": str(seconds)},
         )
 

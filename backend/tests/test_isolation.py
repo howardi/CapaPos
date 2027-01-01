@@ -23,6 +23,7 @@ import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 
 os.environ.setdefault("MONGO_URI", "mongodb://127.0.0.1:27017")
 os.environ["MONGO_DB"] = os.environ.get("MONGO_DB", "uchpos_isolation")
@@ -54,7 +55,16 @@ from app.routes.integrations import (  # noqa: E402
     _is_google_host,
 )
 from app.seed import seed_admin  # noqa: E402
-from app.security import LOGIN_MAX_ATTEMPTS, hash_password, verify_password  # noqa: E402
+from app.security import (  # noqa: E402
+    LOGIN_LOCKOUT_SECONDS,
+    LOGIN_MAX_ATTEMPTS,
+    VERIFY_LOCKOUT_SECONDS,
+    VERIFY_MAX_ATTEMPTS,
+    VERIFY_WINDOW_SECONDS,
+    hash_password,
+    humanize_wait,
+    verify_password,
+)
 from app.webhooks import (  # noqa: E402
     RECEIPT_DOWNLOADED,
     RECEIPT_SIGNED,
@@ -880,22 +890,189 @@ async def run() -> int:
                            "cost_price", "margin", "_id", "pin_hash", "500000", "email"):
                 check(f"verify never publishes {secret}", secret not in published, published[:220])
 
+        # ---------- the same slip, carried by somebody else's phone ----------
+        # The number is the only credential this route accepts, and a phone hands it over altered: a
+        # scanner that lower-cases, a clipboard that appends a newline, an address bar that never
+        # decoded the QR generator's escapes. Each used to be a hard 404 for a receipt that exists,
+        # and each one also charged the caller a step toward a cooldown they had not earned.
+        for shape, label in (
+            (qr_receipt.lower(), "a lower-cased scan"),
+            (f"  {qr_receipt}\n", "a pasted number with a line break"),
+            (f"{qr_receipt} ", "a number with a trailing space"),
+            ("%20" + qr_receipt + "%0A", "an address that kept its percent-encoding"),
+        ):
+            # Escaped on the way out the way a browser escapes it on the way in: a raw newline is not a
+            # legal URL, so the server is handed `%0A` and has to arrive back at the same slip.
+            resp = await client.get(f"/api/verify/{quote(shape, safe='')}")
+            check(f"{label} still finds the receipt", resp.status_code == 200, str(resp.status_code))
+            if resp.status_code == 200:
+                check(f"{label} still names the owning store",
+                      resp.json()["store"]["name"] == "Alpha Renamed", str(resp.json()["store"])[:120])
+
+        # A legacy export that stamped `receipt_code` instead of `receipt_no` is still the shop's own
+        # sale, so the public page reads it too. Inserted directly, because no current till writes it.
+        legacy_receipt = f"ISO-LEGACY-{uuid.uuid4().hex[:6].upper()}"
+        legacy_id = f"{qr_sale}-legacy"
+        legacy_doc = await db.sales.find_one({"_id": qr_sale})
+        if legacy_doc:
+            legacy_doc.pop("_id", None)
+            legacy_doc.pop("receipt_no", None)
+            legacy_doc["receipt_code"] = legacy_receipt.lower()
+            await db.sales.insert_one({**legacy_doc, "_id": legacy_id, "id": legacy_id})
+            found = await client.get(f"/api/verify/{legacy_receipt}")
+            check("a legacy receipt_code row verifies", found.status_code == 200, str(found.status_code))
+            check("the legacy row answers with the number as stored",
+                  found.status_code == 200 and found.json()["receipt_no"] == legacy_receipt.lower(),
+                  str(found.json())[:120] if found.status_code == 200 else "")
+            await db.sales.delete_one({"_id": legacy_id})
+
+        # Tolerance is for *carriage*, never for guessing. A prefix, a suffix and a stranger's number
+        # must still be refused, or widening the lookup has quietly traded the privacy guard away.
+        for shape, label in (
+            (qr_receipt[:-3], "a truncated number"),
+            (f"{qr_receipt}X", "an extended number"),
+            (f"ISO-QR-{uuid.uuid4().hex[:6].upper()}", "an unknown number"),
+        ):
+            resp = await client.get(f"/api/verify/{shape}")
+            check(f"{label} is still refused", resp.status_code == 404, str(resp.status_code))
+
+        # ---------- a cancelled sale answers as a cancelled sale ----------
+        # The number on the paper stays genuine after the goods go back, so the page must not call it
+        # invalid. One word carries the difference, and it is the only field the payload gained —
+        # the staff note behind a voiding can name a cashier, so it stays server-side.
+        status_sale = uid("sal")
+        status_receipt = f"ISO-ST-{uuid.uuid4().hex[:6].upper()}"
+        await db.sales.insert_one({
+            "_id": status_sale, "id": status_sale, "tenant_id": tenant_a, "branch_id": "MAIN",
+            "receipt_no": status_receipt, "items": [], "total": 5000,
+            "created_at": ts(), "updated_at": ts(),
+        })
+        live = await client.get(f"/api/verify/{status_receipt}")
+        live_body = live.json() if live.status_code == 200 else {}
+        check("a sale that still stands says so",
+              live.status_code == 200 and live_body.get("status") == "valid",
+              f"{live.status_code} {live_body.get('status')}")
+        check("the public payload gained one field and no more",
+              set(live_body) == {"store", "receipt_no", "status", "purchased_at", "currency_symbol",
+                                 "total", "signed_name", "signed_at", "items"},
+              str(sorted(live_body)))
+        await db.sales.update_one({"_id": status_sale}, {"$set": {"status": "returned"}})
+        off_page = await client.get(f"/api/verify/{status_receipt}")
+        check("a returned slip is not a refusal", off_page.status_code == 200, str(off_page.status_code))
+        check("a returned slip says the items went back",
+              (off_page.json() or {}).get("status") == "returned", str(off_page.json())[:120])
+        await db.sales.update_one({"_id": status_sale}, {"$set": {
+            "voided": True, "void_reason": "Manager note naming Cashier One",
+        }})
+        voided = await client.get(f"/api/verify/{status_receipt}")
+        void_body = voided.json() if voided.status_code == 200 else {}
+        check("a voided slip says the store cancelled it", void_body.get("status") == "voided",
+              f"{voided.status_code} {str(void_body)[:120]}")
+        check("why the staff voided a sale never reaches the buyer",
+              "void_reason" not in json.dumps(void_body, default=str)
+              and "Manager note" not in json.dumps(void_body, default=str), str(void_body)[:220])
+        await db.sales.delete_one({"_id": status_sale})
+
+        # ---------- the relaxed budget ----------
+        # Ten misses was the login rule, on an endpoint whose whole audience is customers fumbling with
+        # thermal paper behind one carrier NAT address. The relaxation is the fix, so it is measured:
+        # the old threshold must no longer be enough to cool anyone off, and the new cooldown must be
+        # a minute rather than the fifteen minutes a stolen password deserves.
+        check("the public band is wider than a login's", VERIFY_MAX_ATTEMPTS > LOGIN_MAX_ATTEMPTS,
+              f"{VERIFY_MAX_ATTEMPTS} vs {LOGIN_MAX_ATTEMPTS}")
+        check("the public cooldown is shorter than a login's",
+              VERIFY_LOCKOUT_SECONDS < LOGIN_LOCKOUT_SECONDS,
+              f"{VERIFY_LOCKOUT_SECONDS}s vs {LOGIN_LOCKOUT_SECONDS}s")
+        check("the public window is stated in seconds", VERIFY_WINDOW_SECONDS > 0, str(VERIFY_WINDOW_SECONDS))
+        check("the wait is written in words a customer reads",
+              humanize_wait(45) == "45 seconds" and humanize_wait(60) == "about 1 minute"
+              and humanize_wait(803) == "about 14 minutes" and humanize_wait(1) == "a moment",
+              f"{humanize_wait(45)!r} {humanize_wait(60)!r} {humanize_wait(803)!r}")
+
+        await db.login_attempts.delete_many({"_id": {"$regex": "^verify:"}})
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            await client.get(f"/api/verify/NO-SUCH-{uuid.uuid4().hex[:8].upper()}")
+        fumbled_ten = await db.login_attempts.find_one({"_id": {"$regex": "^verify:"}}) or {}
+        check("ten fumbles at different numbers is one short of a public cooldown",
+              int(fumbled_ten.get("count") or 0) == LOGIN_MAX_ATTEMPTS and not fumbled_ten.get("locked_until"),
+              str(fumbled_ten))
+        survived = await client.get(f"/api/verify/{qr_receipt}")
+        check("the old login threshold no longer cools the public page off",
+              survived.status_code == 200, str(survived.status_code))
+
+        # A buyer who taps reload has fumbled once, not twice. The same number arriving a second later
+        # must cost the same single step, or the page punishes a slow connection instead of a guesser.
+        await db.login_attempts.delete_many({"_id": {"$regex": "^verify:"}})
+        fumbled = f"ISO-FUMBLE-{uuid.uuid4().hex[:6].upper()}"
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            await client.get(f"/api/verify/{fumbled}")
+        bucket = await db.login_attempts.find_one({"_id": {"$regex": "^verify:"}}) or {}
+        check("reload on one bad number is not ten attempts",
+              int(bucket.get("count") or 0) <= 2, str(bucket))
+        reopened_after_fumble = await client.get(f"/api/verify/{qr_receipt}")
+        check("reload on one bad number leaves the real receipt readable",
+              reopened_after_fumble.status_code == 200, str(reopened_after_fumble.status_code))
+        check("a number that resolves empties the budget rather than serving a cooldown",
+              await db.login_attempts.find_one({"_id": {"$regex": "^verify:"}}) is None,
+              str(await db.login_attempts.find_one({"_id": {"$regex": "^verify:"}})))
+
+        # ---------- one address, one budget ----------
+        # A carrier hands a whole street the same exit address, so the budget is keyed on the address
+        # the proxy reported rather than on the deployment. Two addresses must not share a cooldown —
+        # and the throttle still has to bite the one that is actually walking the space.
+        carrier_one = {"x-forwarded-for": "102.90.116.208, 10.0.0.1"}
+        carrier_two = {"x-forwarded-for": "102.88.113.237, 10.0.0.2"}
+        await db.login_attempts.delete_many({"_id": {"$regex": "^verify:"}})
+        for _ in range(VERIFY_MAX_ATTEMPTS):
+            await client.get(f"/api/verify/NO-SUCH-{uuid.uuid4().hex[:8].upper()}", headers=carrier_one)
+        cooled = await client.get(f"/api/verify/{qr_receipt}", headers=carrier_one)
+        neighbour = await client.get(f"/api/verify/{qr_receipt}", headers=carrier_two)
+        check("an address that walked the space is refused", cooled.status_code == 429, str(cooled.status_code))
+        check("the neighbour behind a different address is not", neighbour.status_code == 200,
+              str(neighbour.status_code))
+        check("the cooldown a customer is told about is a minute at most",
+              int(cooled.headers.get("retry-after") or 9999) <= VERIFY_LOCKOUT_SECONDS,
+              str(cooled.headers.get("retry-after")))
+        check("the refusal counts down rather than restarting",
+              int(cooled.headers.get("retry-after") or 0) > 0, str(cooled.headers))
+        if cooled.status_code == 429:
+            wait_words = str(cooled.json().get("detail", ""))
+            check("the refusal names the wait in words", "about 1 minute" in wait_words, wait_words)
+            check("the refusal never quotes a raw second-count at a customer",
+                  " 803 seconds" not in wait_words and " 900 seconds" not in wait_words, wait_words)
+        await db.login_attempts.delete_many({"_id": {"$regex": "^verify:"}})
+        recovered = await client.get(f"/api/verify/{qr_receipt}", headers=carrier_one)
+        check("the cooled address reads its receipt again the moment the minute passes",
+              recovered.status_code == 200, str(recovered.status_code))
+
         # ---------- a code two stores minted is a code nobody verifies ----------
         twin = await db.sales.find_one({"_id": qr_sale})
         if twin:
-            twin["_id"] = twin["id"] = uid("sal")
-            await db.sales.insert_one(twin)
-            clash = await client.get(f"/api/verify/{qr_receipt}")
-            check("an ambiguous receipt code publishes nothing", clash.status_code == 404, str(clash.status_code))
-            await db.sales.delete_one({"_id": twin["_id"]})
+            # Serving whichever row Mongo happened to yield first decides whose receipt this buyer sees,
+            # so a number answering to more than one sale publishes nothing. Neither the neighbour's
+            # collision nor the shop's own doubled slip is charged to the caller's budget.
+            for clash_with, label in ((tenant_a, "a doubled slip in one store"), ("other-tenant", "two stores")):
+                twin["_id"] = twin["id"] = uid("sal")
+                twin["tenant_id"] = clash_with
+                await db.sales.insert_one(twin)
+                clash = await client.get(f"/api/verify/{qr_receipt}")
+                check(f"{label} under one number publishes nothing", clash.status_code == 404,
+                      str(clash.status_code))
+                check(f"{label} costs the buyer no wait",
+                      await db.login_attempts.find_one({"_id": {"$regex": "^verify:"}}) is None,
+                      str(await db.login_attempts.find_one({"_id": {"$regex": "^verify:"}})))
+                await db.sales.delete_one({"_id": twin["_id"]})
 
             # ---------- the guessing budget ----------
-            for _ in range(LOGIN_MAX_ATTEMPTS):
+            for _ in range(VERIFY_MAX_ATTEMPTS):
                 await client.get(f"/api/verify/NO-SUCH-{uuid.uuid4().hex[:8].upper()}")
             locked = await client.get(f"/api/verify/{qr_receipt}")
             check("verify refuses to be walked at", locked.status_code == 429, str(locked.status_code))
             check("the lockout says how long to wait", bool(locked.headers.get("retry-after")),
                   str(dict(locked.headers))[:160])
+            check("walking the public page earns a minute, not a quarter hour",
+                  int(locked.headers.get("retry-after") or 9999) <= VERIFY_LOCKOUT_SECONDS,
+                  str(locked.headers.get("retry-after")))
             async for guard in db.login_attempts.find({"_id": {"$regex": "^verify:"}}):
                 await db.login_attempts.delete_one({"_id": guard["_id"]})
             reopened = await client.get(f"/api/verify/{qr_receipt}")
@@ -1236,7 +1413,7 @@ async def run() -> int:
                   bool(webhook_target(url)) is dialable, str(webhook_target(url)))
 
         # ---------- the same guessing budget covers the two new write routes ----------
-        for _ in range(LOGIN_MAX_ATTEMPTS):
+        for _ in range(VERIFY_MAX_ATTEMPTS):
             await client.get(f"/api/verify/NO-SUCH-{uuid.uuid4().hex[:8].upper()}")
         check("the download route shares the guessing budget",
               (await client.post(f"/api/verify/{trail_receipt}/downloaded")).status_code == 429)

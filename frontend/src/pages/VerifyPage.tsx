@@ -20,7 +20,7 @@ import { whatsappLink } from '../lib/whatsapp';
 import { PRINT_QR_SIZE_PX, QR_QUIET_ZONE_MODULES, verifyUrl } from '../lib/portal';
 import { A4_POINTS, DUPLICATE_A4_POINTS, pointsToPx } from '../lib/receiptPaper';
 import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
-import { formatDate, formatDateTime, formatMoney } from '../lib/utils';
+import { formatDate, formatDateTime, formatMoney, formatWait, normalizeReceiptCode } from '../lib/utils';
 import type { VerifiedReceipt, VerifiedReceiptItem } from '../lib/types';
 
 type State =
@@ -211,7 +211,9 @@ export function VerifyPage() {
   const { receiptCode } = useParams();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
-  const [state, setState] = useState<State>(receiptCode ? { kind: 'loading' } : { kind: 'idle' });
+  const [state, setState] = useState<State>(
+    normalizeReceiptCode(receiptCode) ? { kind: 'loading' } : { kind: 'idle' },
+  );
   const [reloadTick, setReloadTick] = useState(0);
   const [signed, setSigned] = useState<SignedAs | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -225,7 +227,11 @@ export function VerifyPage() {
   const signToken = (params.get('sign') ?? '').trim();
 
   useEffect(() => {
-    if (!receiptCode) {
+    // Read the number off the address the way the shop printed it. A QR generator that double-encodes,
+    // a clipboard that adds a newline and a phone that lowercases all used to reach the server as a
+    // different receipt than the one on the paper, and come back as "not found".
+    const code = normalizeReceiptCode(receiptCode);
+    if (!code) {
       setState({ kind: 'idle' });
       return;
     }
@@ -235,18 +241,33 @@ export function VerifyPage() {
     setSigned(null);
     setSubmitError(null);
     api
-      .verifyReceipt(receiptCode)
+      .verifyReceipt(code)
       .then((receipt) => {
         if (!cancelled) setState({ kind: 'ready', receipt });
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        const notFound = error instanceof ApiError && error.status === 404;
+        const refusal = error instanceof ApiError ? error : null;
+        // A cooldown is not a bad receipt, and the two must not wear the same face: "we could not find
+        // it" sends a buyer back to squint at a number that was correct the first time.
+        if (refusal?.status === 429) {
+          const wait = refusal.retryAfter;
+          setState({
+            kind: 'error',
+            notFound: false,
+            message:
+              wait === null
+                ? 'Too many attempts in a row. Please wait about a minute, then scan or type the number again.'
+                : `Too many attempts in a row. You can check this receipt again in ${formatWait(wait)}.`,
+          });
+          return;
+        }
+        const notFound = refusal?.status === 404;
         setState({
           kind: 'error',
           notFound,
           message: notFound
-            ? `We could not find receipt ${receiptCode}. Check the number printed at the top of your receipt.`
+            ? `We could not find receipt ${code}. Check the number printed at the top of your receipt.`
             : error instanceof Error && error.message
               ? error.message
               : 'Verification is temporarily unavailable. Please try again when you have a connection.',
@@ -259,12 +280,15 @@ export function VerifyPage() {
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    const code = query.trim().toUpperCase();
+    const code = normalizeReceiptCode(query);
     if (!code) return;
     navigate(`/verify/${encodeURIComponent(code)}`);
   }
 
   const receipt = state.kind === 'ready' ? state.receipt : null;
+  // Optional on the type because an older bundle's response has no such field, and a receipt that
+  // simply does not say it was cancelled must keep reading as a purchase.
+  const saleStatus = receipt?.status ?? 'valid';
   const signedAs: SignedAs | null =
     signed ??
     (receipt?.signed_at || receipt?.signed_name
@@ -391,6 +415,21 @@ export function VerifyPage() {
 
             {receipt && (
               <div className="space-y-4">
+                {saleStatus !== 'valid' && (
+                  <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-3">
+                    <ShieldQuestion className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-amber-300">
+                        {saleStatus === 'voided' ? 'This sale was cancelled by the store' : 'These items were returned'}
+                      </div>
+                      <p className="mt-0.5 text-xs leading-relaxed text-amber-400/90">
+                        {saleStatus === 'voided'
+                          ? 'The number below is genuine, but the store voided the sale, so it no longer counts as proof of purchase and cover does not run from it. Ask the store if you still hold the item.'
+                          : 'The number below is genuine, but these items went back to the store, so cover on this receipt no longer applies. Ask the store if you are unsure what this means for you.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-start gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-3">
                   <BadgeCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
                   <div className="min-w-0">

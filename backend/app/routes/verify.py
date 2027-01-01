@@ -5,13 +5,21 @@ The response is built from an explicit whitelist — cost prices, profit
 margins, customer contact details, staff names/PINs and audit data never
 leave this endpoint, no matter what the underlying sale document contains.
 
+The number a caller arrives with is normalised before it is read — decoded, stripped of whitespace,
+upper-cased — because a camera, a clipboard and a tired thumb all carry the same receipt differently,
+and a sale that is returned or voided answers as itself rather than as a refusal. Only a number that
+matches no sale at all counts against the caller, and it counts under the wide public band: a short
+cooldown, not the fifteen minutes a login deserves.
+
 The two write routes at the bottom are held to the same rule and a stricter one: they are the only
 public paths that change a sale, so between them they move two counters and three signature fields,
 and a receipt that already carries a mark cannot have it replaced from here.
 """
 import calendar
+import re
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -25,6 +33,9 @@ from ..models import (
     already_signed,
 )
 from ..security import (
+    VERIFY_LOCKOUT_SECONDS,
+    VERIFY_MAX_ATTEMPTS,
+    VERIFY_WINDOW_SECONDS,
     clear_failed_attempts,
     client_ip,
     now_iso,
@@ -45,6 +56,11 @@ _DOWNLOAD_COUNT_CEILING = 999
 # The mark occupies three fields; writing any of them from a public page is the whole exposure,
 # so a name is bounded to what the pad stores and the image to the same ceiling a till obeys.
 _MAX_SIGNED_NAME_CHARS = 120
+
+# One code should name one sale. Reading a few lookalikes is what tells a same-store duplicate apart
+# from a cross-store collision, and bounding the read is what stops a public route from materialising
+# however many rows a colliding number happens to have.
+_LOOKALIKE_CEILING = 5
 
 
 def _mark_error(signature: str, signed_name: str) -> str | None:
@@ -101,18 +117,72 @@ def _warranty_info(sold_at: Any, warranty_months: Any) -> dict[str, Any]:
     return {"status": status, "expires_at": expires.isoformat(timespec="milliseconds").replace("+00:00", "Z")}
 
 
+def canonical_receipt_code(raw: Any) -> str:
+    """The number as the shop printed it, however the caller managed to carry it here.
+
+    A camera hands back what the QR said, a phone clipboard hands back a line break, and a buyer
+    retyping from a faded thermal slip hands back lowercase. None of those is a different receipt, yet
+    each one used to be a hard 404 that also charged the caller a step toward a lockout.
+    """
+    return re.sub(r"\s+", "", unquote(str(raw or ""))).upper()
+
+
 async def _sole_sale(db, code: str, attempt_key: str) -> dict[str, Any]:
     """The one sale a receipt code names, or a 404 that publishes nothing.
 
-    Codes are generated per till, so two stores can theoretically mint the same one. Serving
-    whichever Mongo happens to yield first would publish the wrong store's receipt — and stamping
-    the wrong sale would be worse — so an ambiguous code verifies nothing at all.
+    Codes are generated per till, so two stores can theoretically mint the same one. Serving whichever
+    Mongo happens to yield first would publish the wrong store's receipt — and stamping the wrong sale
+    would be worse. Two records answering to one number is the shop's own bookkeeping, so it is neither
+    the buyer's fault nor their bill: the refusal publishes nothing, and the attempt budget stays where
+    it was, because a collision the till created must not end in a customer losing their warranty page.
     """
-    matches = await db.sales.find({"receipt_no": code}).limit(2).to_list(2)
-    if not matches or len(matches) > 1:
-        await record_failed_attempt(db, attempt_key)
+    matches = await _sales_for_code(db, code)
+    if len(matches) > 1:
+        raise HTTPException(status_code=404, detail="Receipt not found")
+    if not matches:
+        await record_failed_attempt(
+            db,
+            attempt_key,
+            window_seconds=VERIFY_WINDOW_SECONDS,
+            max_attempts=VERIFY_MAX_ATTEMPTS,
+            lockout_seconds=VERIFY_LOCKOUT_SECONDS,
+            dedup_token=code,
+        )
         raise HTTPException(status_code=404, detail="Receipt not found")
     return matches[0]
+
+
+async def _sales_for_code(db, code: str) -> list[dict[str, Any]]:
+    """Every sale carrying this number, newest first.
+
+    The exact read is what a real lookup takes: `sales.receipt_no` is indexed and the generator writes
+    uppercase, so one bound index seek answers it. The case-insensitive re-read is the fallback, run
+    only when the fast path found nothing, and it is anchored at both ends. That ordering matters — a
+    case-insensitive regex cannot use the index, so doing it first would let anyone rent a collection
+    scan by refreshing the page, on the one route that has no account behind it.
+    """
+    found = await db.sales.find({"receipt_no": code}).sort("created_at", -1).limit(_LOOKALIKE_CEILING).to_list(
+        _LOOKALIKE_CEILING
+    )
+    if found:
+        return found
+    pattern = {"$regex": f"^\\s*{re.escape(code)}\\s*$", "$options": "i"}
+    query = {"$or": [{"receipt_no": pattern}, {"receipt_code": pattern}]}
+    return await db.sales.find(query).sort("created_at", -1).limit(_LOOKALIKE_CEILING).to_list(_LOOKALIKE_CEILING)
+
+
+def _receipt_status(sale: dict[str, Any]) -> str:
+    """Whether this sale still stands, in the one word the buyer needs.
+
+    A returned or voided slip used to come back looking like a live purchase, which is how a customer
+    ends up claiming warranty on a phone that went back on the shelf. The reason stays server-side:
+    it is a staff note and can name a cashier.
+    """
+    if sale.get("voided") or sale.get("status") == "voided":
+        return "voided"
+    if sale.get("status") == "returned":
+        return "returned"
+    return "valid"
 
 
 @router.get("/{receipt_code}")
@@ -122,7 +192,7 @@ async def verify_receipt(receipt_code: str, request: Request) -> dict[str, Any]:
     # the remaining space from being walked at all from one address.
     attempt_key = f"verify:{client_ip(request)}"
     await refuse_locked_out(db, attempt_key)
-    sale = await _sole_sale(db, receipt_code.strip(), attempt_key)
+    sale = await _sole_sale(db, canonical_receipt_code(receipt_code), attempt_key)
 
     tenant_id = sale.get("tenant_id") or ""
     settings_doc = await store_settings_for(db, sale)
@@ -157,6 +227,11 @@ async def verify_receipt(receipt_code: str, request: Request) -> dict[str, Any]:
             }
         )
 
+    # A number that resolved is proof the caller knew one they were holding, which is the whole point of
+    # the throttle. The bucket empties on the way out, so five fumbles at a faded slip cannot be the
+    # reason a later customer of the same carrier gets refused.
+    await clear_failed_attempts(db, attempt_key)
+
     return {
         "store": {
             "name": settings_doc.get("store_name") or "",
@@ -172,7 +247,12 @@ async def verify_receipt(receipt_code: str, request: Request) -> dict[str, Any]:
             # warranty say?" without the customer hunting for the slip.
             "warranty_terms": settings_doc.get("warranty_terms") or "",
         },
-        "receipt_no": sale.get("receipt_no") or "",
+        # Older exports stamped the number under `receipt_code`; the header has to show what the buyer
+        # is holding rather than a blank line above their own itemised purchase.
+        "receipt_no": sale.get("receipt_no") or sale.get("receipt_code") or "",
+        # Whether the sale still stands. A voided or returned slip is not a bad scan, so it arrives as
+        # an ordinary response carrying this word instead of a refusal the buyer cannot act on.
+        "status": _receipt_status(sale),
         "purchased_at": sale.get("created_at") or "",
         "currency_symbol": sale.get("currency_symbol") or settings_doc.get("currency_symbol") or "",
         "total": sale.get("total"),
@@ -208,7 +288,7 @@ async def record_receipt_download(receipt_code: str, request: Request) -> dict[s
     db = get_db()
     attempt_key = f"verify:{client_ip(request)}"
     await refuse_locked_out(db, attempt_key)
-    sale = await _sole_sale(db, receipt_code.strip(), attempt_key)
+    sale = await _sole_sale(db, canonical_receipt_code(receipt_code), attempt_key)
     ts = now_iso()
     count = min(int(sale.get("receipt_download_count") or 0) + 1, _DOWNLOAD_COUNT_CEILING)
     # First touch wins the timestamp, because what the owner wants is proof the buyer ever got it.
@@ -246,16 +326,23 @@ async def sign_received_receipt(
     db = get_db()
     attempt_key = f"verify:{client_ip(request)}"
     await refuse_locked_out(db, attempt_key)
-    sale = await _sole_sale(db, receipt_code.strip(), attempt_key)
+    sale = await _sole_sale(db, canonical_receipt_code(receipt_code), attempt_key)
 
     signature = (body.customer_signature or "").strip()
     signed_name = (body.customer_signed_name or "").strip()[:_MAX_SIGNED_NAME_CHARS]
     mark_error = _mark_error(signature, signed_name)
     if mark_error:
         # An empty box is a customer who tapped too soon, not a guesser. Only a mark that looks like
-        # markup — the kind this page's canvas cannot produce — counts against the address.
+        # markup — the kind this page's canvas cannot produce — counts against the address, and it
+        # counts under the public band: this is a buyer at a counter, not someone at a keyboard.
         if signature:
-            await record_failed_attempt(db, attempt_key)
+            await record_failed_attempt(
+                db,
+                attempt_key,
+                window_seconds=VERIFY_WINDOW_SECONDS,
+                max_attempts=VERIFY_MAX_ATTEMPTS,
+                lockout_seconds=VERIFY_LOCKOUT_SECONDS,
+            )
         raise HTTPException(status_code=400, detail=mark_error)
     if already_signed(sale):
         raise HTTPException(status_code=409, detail=ALREADY_SIGNED_DETAIL)

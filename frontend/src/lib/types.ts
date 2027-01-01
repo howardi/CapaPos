@@ -788,6 +788,12 @@ export interface VerifiedReceipt {
     warranty_terms?: string;
   };
   receipt_no: string;
+  /**
+   * Whether the sale still stands. A returned or voided slip used to arrive looking like a live
+   * purchase, which is how a buyer ends up claiming cover on a phone that went back on the shelf.
+   * Optional because a till running an older bundle never saw it sent.
+   */
+  status?: 'valid' | 'returned' | 'voided';
   purchased_at: string;
   currency_symbol: string;
   total: number | null;

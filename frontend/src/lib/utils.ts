@@ -80,6 +80,35 @@ export function receiptNo(branchId: string): string {
   return `RCP-${branchId.slice(0, 4).toUpperCase()}-${stamp}-${receiptSuffix(6)}`;
 }
 
+/**
+ * The number as the shop printed it, whatever a scanner, a clipboard or a thumb handed back.
+ *
+ * This mirrors the server's own normalisation character for character, and it has to: the code shown
+ * on the page, the code put in the query and the code that resolves have to be one string. React
+ * Router has already decoded the path segment once, so the decode here only catches a number that
+ * arrived double-encoded out of a QR generator.
+ */
+export function normalizeReceiptCode(raw: string | null | undefined): string {
+  let text = String(raw ?? '');
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    /* a % that is not an escape is a buyer typing what they can see on the slip */
+  }
+  return text.replace(/\s+/g, '').toUpperCase();
+}
+
+/**
+ * A cooldown in the unit a person reads. "803 seconds" asks a customer standing at a counter to do
+ * arithmetic; this is what they are actually waiting.
+ */
+export function formatWait(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 1) return 'a moment';
+  if (seconds < 60) return `${Math.round(seconds)} seconds`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes === 1 ? 'about 1 minute' : `about ${minutes} minutes`;
+}
+
 export function warrantyExpiry(soldAtIso: string, warrantyMonths: number): string {
   const date = new Date(soldAtIso);
   date.setMonth(date.getMonth() + warrantyMonths);

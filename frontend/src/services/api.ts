@@ -33,10 +33,16 @@ if (import.meta.env.PROD && !configuredApiUrl) {
 
 export class ApiError extends Error {
   status: number;
+  /**
+   * Seconds the server asked us to wait, when it said. A public page has to be able to count the wait
+   * down instead of quoting the response body back at a customer who cannot read arithmetic off it.
+   */
+  retryAfter: number | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfter: number | null = null) {
     super(message);
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -97,6 +103,10 @@ async function sendRequest<T>(
     }
     if (!response.ok) {
       let detail = `Request failed (${response.status})`;
+      // Read the wait off the header rather than parsing it back out of a sentence: the body is the
+      // copy, the header is the number, and only one of them is meant to be counted in.
+      const stated = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
+      const retryAfter = Number.isFinite(stated) && stated >= 0 ? stated : null;
       try {
         const body = (await response.json()) as { detail?: unknown };
         if (typeof body.detail === 'string') detail = body.detail;
@@ -104,7 +114,7 @@ async function sendRequest<T>(
       } catch {
         /* non-JSON error body */
       }
-      throw new ApiError(response.status, detail);
+      throw new ApiError(response.status, detail, retryAfter);
     }
     return (binary ? await response.arrayBuffer() : await response.json()) as T;
   } catch (error) {
