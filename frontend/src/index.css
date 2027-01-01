@@ -528,7 +528,7 @@ html.dark {
 }
 .receipt-duplicate .dup-table th,
 .receipt-duplicate .dup-table td {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 0;
   border-bottom: 1px solid #d1d5db;
   vertical-align: top;
@@ -576,6 +576,37 @@ html.dark {
 }
 .receipt-duplicate .dup-block {
   margin-bottom: 4mm;
+}
+/* One crisp rule closes the sheet, and the code stands at the end of it rather than under the small print:
+   this is the copy a buyer scans from a desk at home, so the QR is given its own corner instead of being
+   squeezed below a sentence. `flex: 0 0 auto` is what keeps the square square when a long store name
+   pushes the text column wide, and `min-width: 0` is what lets the verify URL wrap instead of shoving the
+   code off the paper. */
+.receipt-duplicate .dup-close {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8mm;
+  margin-top: 6mm;
+  border-top: 1px solid #000;
+  padding-top: 5mm;
+}
+.receipt-duplicate .dup-foot-lines {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.receipt-duplicate .dup-foot-lines > * + * {
+  margin-top: 1.5mm;
+}
+.receipt-duplicate .dup-qr {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+}
+.receipt-duplicate .dup-qr-caption {
+  margin-top: 1.5mm;
+  text-align: center;
 }
 
 @media print {
@@ -687,7 +718,7 @@ html.dark {
     border-style: solid !important;
     border-width: 0 0 1px !important;
     border-color: #d1d5db !important;
-    padding: 8px 10px !important;
+    padding: 10px 12px !important;
   }
   #receipt-print-area .receipt.invoice-a4.receipt-duplicate thead th {
     border-bottom-color: #000 !important;

@@ -47,9 +47,14 @@ export const QR_QUIET_ZONE_MODULES = 4;
  * from the payload above: a ~59-character verify URL is version 4 (33 modules), 41 across once the quiet
  * zone is counted, so even the smallest value here keeps more than 2.5 px per module — roughly 6 printer
  * dots on a 203dpi head, which is where thermal scanning becomes reliable.
+ *
+ * `invoice_a4` is the counter's own sheet, where the code shares a crowded footer with the bank block.
+ * `duplicate_a4` is the buyer's copy, which is a smaller object beside the small print rather than the
+ * focus of the page, so it is sized down and left just as scannable.
  */
 export const PRINT_QR_SIZE_PX = {
   thermal_58mm: 112,
   thermal_80mm: 132,
   invoice_a4: 150,
+  duplicate_a4: 104,
 } as const;

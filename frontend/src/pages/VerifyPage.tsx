@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   BadgeCheck,
   Clock,
@@ -16,8 +17,8 @@ import { BrandLogo } from '../components/BrandLogo';
 import { useSignaturePad } from '../components/useSignaturePad';
 import type { SignatureResult } from '../components/useSignaturePad';
 import { whatsappLink } from '../lib/whatsapp';
-import { verifyUrl } from '../lib/portal';
-import { A4_POINTS, pointsToPx } from '../lib/receiptPaper';
+import { PRINT_QR_SIZE_PX, QR_QUIET_ZONE_MODULES, verifyUrl } from '../lib/portal';
+import { A4_POINTS, DUPLICATE_A4_POINTS, pointsToPx } from '../lib/receiptPaper';
 import { collapseRepeatedBrand, joinBrandModel } from '../lib/deviceName';
 import { formatDate, formatDateTime, formatMoney } from '../lib/utils';
 import type { VerifiedReceipt, VerifiedReceiptItem } from '../lib/types';
@@ -90,17 +91,25 @@ function warrantyPrint(item: VerifiedReceiptItem): string {
  * It is ruled in rows, not the counter's grid, and carries its own A4 sheet: nobody is scanning this
  * under a till light, and the browser that exports it has never heard of the shop. Every measurement that
  * makes it readable lives in `.receipt-duplicate` so both the layout and its gates have one owner.
+ *
+ * The QR at its foot is the same inline SVG the counter prints — vector, with the ISO quiet zone — because
+ * a `<canvas>` is exactly what Android's "Save as PDF" hands back as a blank square, and a buyer who cannot
+ * scan their own copy has been handed a receipt they have to trust instead.
  */
 function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
   const money = (value: number) => formatMoney(value, receipt.currency_symbol || '₦');
   const signedName = (receipt.signed_name ?? '').trim();
+  // One href, read once: the code and the line of small print beside it must be the same address, or a
+  // buyer who types what they see lands somewhere other than where their camera was sent.
+  const verifyHref = verifyUrl(receipt.receipt_no, window.location.origin);
   const type = {
-    storeName: pointsToPx(18),
+    storeName: pointsToPx(DUPLICATE_A4_POINTS.store_name),
     heading: pointsToPx(A4_POINTS.heading),
     ref: pointsToPx(A4_POINTS.body),
-    meta: pointsToPx(9.5),
+    meta: pointsToPx(DUPLICATE_A4_POINTS.meta),
+    itemName: pointsToPx(DUPLICATE_A4_POINTS.item_name),
     body: pointsToPx(A4_POINTS.body),
-    total: pointsToPx(A4_POINTS.total),
+    total: pointsToPx(DUPLICATE_A4_POINTS.total),
     small: pointsToPx(A4_POINTS.small_print),
   };
   return (
@@ -140,8 +149,8 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
             return (
               <tr key={`${item.name}-${index}`}>
                 <td className="dup-col-item">
-                  <div style={{ fontWeight: 700 }}>{heading}</div>
-                  <div className="dup-spec" style={{ fontSize: type.small }}>
+                  <div style={{ fontWeight: 700, fontSize: type.itemName }}>{heading}</div>
+                  <div className="dup-spec" style={{ fontSize: type.meta }}>
                     {specLine(item, heading)}
                   </div>
                 </td>
@@ -176,9 +185,22 @@ function PublicReceiptDoc({ receipt }: { receipt: VerifiedReceipt }) {
             {receipt.signed_at ? ` on ${formatDate(receipt.signed_at)}` : ''}
           </div>
         )}
-        <div>Verify or reprint this receipt any time: {verifyUrl(receipt.receipt_no, window.location.origin)}</div>
-        <div className="dup-spec">
-          Please keep this copy. Warranty cover is shown per item and runs from the sale date above.
+        <div className="dup-close">
+          <div className="dup-foot-lines">
+            <div>Verify or reprint this receipt any time: {verifyHref}</div>
+            <div className="dup-spec">
+              Please keep this copy. Warranty cover is shown per item and runs from the sale date above.
+            </div>
+            <div>Powered by UchPOS</div>
+          </div>
+          <div className="dup-qr">
+            <QRCodeSVG
+              value={verifyHref}
+              size={PRINT_QR_SIZE_PX.duplicate_a4}
+              marginSize={QR_QUIET_ZONE_MODULES}
+            />
+            <div className="dup-qr-caption">Scan to verify receipt &amp; warranty</div>
+          </div>
         </div>
       </div>
     </div>

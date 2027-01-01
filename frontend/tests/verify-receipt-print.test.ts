@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
+import { QRCodeSVG } from 'qrcode.react';
 import { describe, expect, it } from 'vitest';
+import { PRINT_QR_SIZE_PX, QR_QUIET_ZONE_MODULES, verifyUrl } from '../src/lib/portal';
+import { A4_POINTS, DUPLICATE_A4_POINTS, pointsToPx } from '../src/lib/receiptPaper';
 
 /**
  * The duplicate receipt a buyer saves from `/#/verify/<code>` is the only document in this app the till
@@ -7,10 +12,11 @@ import { describe, expect, it } from 'vitest';
  * shared the counter invoice's ruled grid, which - no side padding in the cells - is exactly what made it
  * read as ink standing on a rule.
  *
- * So it gets its own paper contract: rows instead of a grid, 8px/10px of cell padding, an 18pt masthead and
- * a named A4 page with real gutters. The layout cannot be proven from a node process, so these gates pin
- * the contract the layout is built from, and pin the two things the rest of the app still needs from that
- * same portal - the counter invoice's ruled grid and the thermal `@page { margin: 0 }`.
+ * So it gets its own paper contract: rows instead of a grid, 10px/12px of cell padding, an 18pt masthead,
+ * item lines a band above the counter's invoice, a QR at the foot and a named A4 page with real gutters. The
+ * layout cannot be proven from a node process, so these gates pin the contract the layout is built from, and
+ * pin the two things the rest of the app still needs from that same portal - the counter invoice's ruled grid
+ * and the thermal `@page { margin: 0 }`.
  */
 
 const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
@@ -48,6 +54,7 @@ const table = ruleBody(/\.receipt-duplicate \.dup-table\s*\{/);
 const cells = ruleBody(/\.receipt-duplicate \.dup-table th,\s*[\s\S]*?\{/);
 const headCells = ruleBody(/\.receipt-duplicate \.dup-table thead th\s*\{/);
 const totalLine = ruleBody(/\.receipt-duplicate \.dup-total-line\s*\{/);
+const close = ruleBody(/\.receipt-duplicate \.dup-close\s*\{/);
 const printedCells = ruleBody(/#receipt-print-area \.receipt\.invoice-a4\.receipt-duplicate td,[\s\S]*?\{/);
 const dupPage = ruleBody(/@page dup-a4\s*\{/);
 const dupHost = ruleBody(/body > #receipt-print-area:has\(\.receipt-duplicate\)\s*\{/);
@@ -113,8 +120,8 @@ describe('the sheet asks for A4 with balanced gutters', () => {
 
 describe('the items table is rows, not a grid', () => {
   it('pads every cell off the rule', () => {
-    expect(cells).toContain('padding: 8px 10px');
-    expect(printedCells).toContain('padding: 8px 10px !important');
+    expect(cells).toContain('padding: 10px 12px');
+    expect(printedCells).toContain('padding: 10px 12px !important');
   });
 
   it('keeps only the bottom edge, as a row hairline', () => {
@@ -169,22 +176,43 @@ describe('the heading and the foot', () => {
     expect(doc).toContain('className="dup-ref"');
   });
 
-  it('sizes the masthead for a document a buyer reads', () => {
-    expect(doc).toContain('pointsToPx(18)');
-    expect(doc).toContain('pointsToPx(9.5)');
+  it('sizes every line from a named band, never a hand-typed number', () => {
+    expect(doc).toContain('DUPLICATE_A4_POINTS.store_name');
+    expect(doc).toContain('DUPLICATE_A4_POINTS.item_name');
+    expect(doc).toContain('DUPLICATE_A4_POINTS.meta');
+    expect(doc).toContain('DUPLICATE_A4_POINTS.total');
     expect(doc).toContain('A4_POINTS.heading');
     expect(doc).toContain('A4_POINTS.body');
-    expect(doc).toContain('A4_POINTS.total');
     expect(doc).toContain('A4_POINTS.small_print');
+    expect(doc).not.toMatch(/pointsToPx\(\d/);
     expect(doc).not.toContain("fontSize: '12px'");
     expect(doc).not.toContain("fontSize: '13px'");
     expect(doc).toContain("letterSpacing: '1px'");
+  });
+
+  it('lifts the three lines a buyer comes back for above the counter invoice', () => {
+    expect(DUPLICATE_A4_POINTS.item_name).toBe(10.5);
+    expect(DUPLICATE_A4_POINTS.meta).toBe(9.5);
+    expect(DUPLICATE_A4_POINTS.total).toBe(13);
+    expect(pointsToPx(DUPLICATE_A4_POINTS.item_name)).toBeGreaterThan(pointsToPx(A4_POINTS.body));
+    expect(pointsToPx(DUPLICATE_A4_POINTS.meta)).toBeGreaterThan(pointsToPx(A4_POINTS.small_print));
+    expect(pointsToPx(DUPLICATE_A4_POINTS.total)).toBeGreaterThan(pointsToPx(A4_POINTS.total));
+  });
+
+  it('puts the bigger name on the item and the condition strip on the metadata band', () => {
+    expect(doc).toContain('<div style={{ fontWeight: 700, fontSize: type.itemName }}>{heading}</div>');
+    expect(doc).toContain('<div className="dup-spec" style={{ fontSize: type.meta }}>');
+    expect(doc).toContain('<div className="dup-total-line" style={{ fontSize: type.total }}>');
   });
 
   it('keeps the shared ramp it borrows from honest about points', () => {
     expect(paper).toMatch(/body: 10/);
     expect(paper).toMatch(/total: 12/);
     expect(paper).toMatch(/small_print: 8\.5/);
+    expect(paper).toMatch(/store_name: 18/);
+    expect(paper).toMatch(/item_name: 10\.5/);
+    expect(paper).toMatch(/meta: 9\.5/);
+    expect(paper).toMatch(/total: 13/);
   });
 
   it('gives total paid a rule and vertical room', () => {
@@ -207,6 +235,87 @@ describe('the heading and the foot', () => {
     expect(doc).toContain('Verify or reprint this receipt any time:');
     expect(doc).toContain('Please keep this copy.');
     expect(doc).toContain('IMEI / Serial');
+  });
+});
+
+describe('the code a buyer scans from a desk', () => {
+  it('is the counter code as an inline SVG, not a canvas that exports blank', () => {
+    expect(verifySource).toContain("import { QRCodeSVG } from 'qrcode.react';");
+    expect(doc).toContain('<QRCodeSVG');
+    expect(doc).toContain('value={verifyHref}');
+    expect(doc).not.toContain('canvas');
+    expect(doc).not.toContain('toDataURL');
+  });
+
+  /**
+   * The literal string a phone's PDF driver receives, rendered here the same way React renders it on the
+   * page. A raster canvas can come back blank from "Save as PDF"; two `<path>`s of pure vector ink cannot,
+   * and the quiet zone is drawn *inside* the box, so the printed footprint stays exactly the band.
+   */
+  const markup = renderToString(
+    createElement(QRCodeSVG, {
+      value: verifyUrl('RCP-MAIN-20261226-AOTF', 'https://uchpos.vercel.app'),
+      size: PRINT_QR_SIZE_PX.duplicate_a4,
+      marginSize: QR_QUIET_ZONE_MODULES,
+    }),
+  );
+
+  it('ships as vector ink on white, the markup a PDF driver cannot blank out', () => {
+    expect(markup.startsWith('<svg')).toBe(true);
+    expect(markup).not.toContain('canvas');
+    expect(markup).toContain(`width="${PRINT_QR_SIZE_PX.duplicate_a4}"`);
+    expect(markup).toContain(`height="${PRINT_QR_SIZE_PX.duplicate_a4}"`);
+    expect(markup).toContain('fill="#FFFFFF"');
+    expect(markup).toContain('fill="#000000"');
+    expect(markup).toContain('shape-rendering="crispEdges"');
+  });
+
+  it('draws the quiet zone inside the box, so the sheet keeps its full width', () => {
+    const modules = Number(markup.match(/viewBox="0 0 (\d+) \d+"/)?.[1]);
+    expect(Number.isFinite(modules)).toBe(true);
+    expect(modules).toBeGreaterThan(2 * QR_QUIET_ZONE_MODULES);
+    expect(PRINT_QR_SIZE_PX.duplicate_a4).toBeGreaterThanOrEqual(modules * 2.5);
+  });
+
+  it('lands in the 90-110px band and keeps the shared quiet zone', () => {
+    expect(PRINT_QR_SIZE_PX.duplicate_a4).toBeGreaterThanOrEqual(90);
+    expect(PRINT_QR_SIZE_PX.duplicate_a4).toBeLessThanOrEqual(110);
+    expect(doc).toContain('size={PRINT_QR_SIZE_PX.duplicate_a4}');
+    expect(doc).toContain('marginSize={QR_QUIET_ZONE_MODULES}');
+    expect(QR_QUIET_ZONE_MODULES).toBeGreaterThanOrEqual(2);
+  });
+
+  it('encodes the deployed verify address, once, the same one it prints beside it', () => {
+    expect(doc).toContain('const verifyHref = verifyUrl(receipt.receipt_no, window.location.origin)');
+    expect(doc.match(/verifyUrl\(/g)).toHaveLength(1);
+    expect(doc).toContain('Verify or reprint this receipt any time: {verifyHref}');
+    expect(verifyUrl('RCP-MAIN-20261226-AOTF', 'http://localhost:5173')).toBe(
+      'https://uchpos.vercel.app/#/verify/RCP-MAIN-20261226-AOTF',
+    );
+  });
+
+  it('says what the code is for, and keeps the sheet in black on white', () => {
+    expect(doc).toContain('Scan to verify receipt &amp; warranty');
+    expect(doc).toContain('Powered by UchPOS');
+    expect(doc).toContain('className="dup-qr-caption"');
+    expect(sheet).toContain('color: #000');
+    expect(sheet).toContain('background: #fff');
+  });
+
+  it('closes the sheet with one crisp rule and holds the code clear of the text', () => {
+    expect(doc).toContain('className="dup-close"');
+    expect(doc).toContain('className="dup-foot-lines"');
+    expect(close).toContain('border-top: 1px solid #000');
+    expect(close).toContain('display: flex');
+    expect(close).toContain('justify-content: space-between');
+    expect(close).toContain('padding-top: 5mm');
+    expect(ruleBody(/\.receipt-duplicate \.dup-qr\s*\{/)).toContain('flex: 0 0 auto');
+    expect(ruleBody(/\.receipt-duplicate \.dup-foot-lines\s*\{/)).toContain('min-width: 0');
+  });
+
+  it('travels inside the foot the one-page contract already refuses to split', () => {
+    expect(doc.indexOf('invoice-foot dup-foot')).toBeLessThan(doc.indexOf('<QRCodeSVG'));
+    expect(doc.indexOf('invoice-foot dup-foot')).toBeLessThan(doc.indexOf('<div className="dup-close">'));
   });
 });
 

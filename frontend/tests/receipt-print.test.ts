@@ -163,7 +163,7 @@ describe('receipt QR geometry', () => {
       const cells = modulesFor(payload) + QR_QUIET_ZONE_MODULES * 2;
       expect(size / cells).toBeGreaterThanOrEqual(2.5);
       expect(size).toBeGreaterThan(0);
-      expect(format).toMatch(/^thermal_58mm|thermal_80mm|invoice_a4$/);
+      expect(format).toMatch(/^(thermal_58mm|thermal_80mm|invoice_a4|duplicate_a4)$/);
     },
   );
 

@@ -30,6 +30,20 @@ export function pointsToPx(points: number): number {
 export const A4_BODY_PX = pointsToPx(A4_POINTS.body);
 
 /**
+ * The buyer's duplicate, saved from the verify portal rather than printed at the counter, is read at arm's
+ * length off a sheet nobody held in their hand while the sale was rung up. Its three load-bearing lines —
+ * what the item was, what condition it came in, what was paid — therefore sit a band above the invoice's
+ * own, and a single-item receipt does not come out looking like a receipt that shrank. Every other line on
+ * that page still borrows A4_POINTS, so the two documents keep one face.
+ */
+export const DUPLICATE_A4_POINTS = {
+  store_name: 18,
+  item_name: 10.5,
+  meta: 9.5,
+  total: 13,
+} as const;
+
+/**
  * One band from the ramp, moved by however far the till's font scale has carried the body. Scaling off
  * the body rather than adding a fixed offset is what keeps the store name a store name in Compact, and
  * keeps the whole receipt in step instead of one line frozen at the Normal bands.
